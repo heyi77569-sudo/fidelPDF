@@ -1,0 +1,1118 @@
+"""Pass 3: BlockAndTableRebuilder (lines -> paragraphs, XY-Cut N-col, vector table grids)."""
+
+from __future__ import annotations
+
+import math
+import re
+import statistics
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from fidelpdf.geometry import bbox_ioa, bbox_iou
+from fidelpdf.passes.pass3_vision_fusion import (
+    LABEL_TO_BLOCK_TYPE,
+    cluster_borderless_table_columns,
+    find_fragment_parents,
+    merge_same_row_lines,
+    partition_lines_with_vision,
+    sort_blocks_xy_order,
+)
+from fidelpdf.ir.schema import (
+    BlockIR,
+    BlockStyle,
+    CharMap,
+    FlowLink,
+    PageIR,
+    StreamOpRef,
+    TJSliceItem,
+    TableCell,
+    TableGrid,
+)
+from fidelpdf.passes.pass2_parser import VectorSegment
+
+_PAGE_NUM_RE = re.compile(
+    r"^(?:[-–—]?\s*\d{1,5}\s*[-–—]?|page\s+\d+(?:\s+of\s+\d+)?|第\s*\d+\s*页(?:\s*/\s*共\s*\d+\s*页)?)$",
+    re.IGNORECASE,
+)
+_SENTENCE_END_RE = re.compile(r"[.!?。？！:：…\"”’\)]$")
+_LIST_START_RE = re.compile(r"^(?:[•●▪■◆▲►➤]|(?:\(?[a-zA-Z]\)|\d{1,2}[\.\)])\s+)")
+_SPEC_KEY_RE = re.compile(r"^[A-Z][A-Za-z0-9 /\-]{1,22}:\s*")
+
+
+@dataclass
+class _TextLine:
+    chars: list[CharMap]
+    text: str
+    bbox: tuple[float, float, float, float]
+    baseline_y: float
+    font_size: float
+    font_name: str
+    font_family: str
+    is_bold: bool
+    is_italic: bool
+    fill_rgb: tuple[int, int, int]
+    fill_cmyk: Optional[tuple[float, float, float, float]]
+    table_cell_ref: Optional[str] = None
+    col_bbox: Optional[tuple[float, float, float, float]] = None
+
+
+def _merge_superscript_bands(ybands: list[tuple[float, list[CharMap]]]) -> list[tuple[float, list[CharMap]]]:
+    """Fold small superscript/subscript bands into overlapping parent text lines."""
+    if len(ybands) < 2:
+        return ybands
+    ordered = sorted(ybands, key=lambda b: b[0])
+    meta: list[tuple[float, float, float, float, float, int]] = []
+    for by, grp in ordered:
+        nws = [c for c in grp if not c.char.isspace()] or grp
+        fs_m = statistics.median(c.font_size for c in nws)
+        meta.append((
+            by,
+            fs_m,
+            min(c.src_bbox[0] for c in nws),
+            max(c.src_bbox[2] for c in nws),
+            min(c.src_bbox[1] for c in nws),
+            len(nws),
+        ))
+    y1s = [max(c.src_bbox[3] for c in ([ch for ch in grp if not ch.char.isspace()] or grp)) for _, grp in ordered]
+    merged_into: dict[int, int] = {}
+    for i, (by_i, fs_i, x0_i, x1_i, y0_i, cnt_i) in enumerate(meta):
+        best_j = -1
+        best_dy = 1e9
+        for j in range(max(0, i - 3), min(len(meta), i + 4)):
+            if i == j or j in merged_into:
+                continue
+            by_j, fs_j, x0_j, x1_j, y0_j, _ = meta[j]
+            if fs_i >= fs_j * 0.85 or fs_j > 24.0 or cnt_i > 8 or (x1_i - x0_i) > fs_j * 5.0:
+                continue
+            dy = abs(by_i - by_j)
+            v_ov = min(y1s[i], y1s[j]) - max(y0_i, y0_j)
+            h_ov = min(x1_i, x1_j + fs_j * 0.6) - max(x0_i, x0_j - fs_j * 0.6)
+            if h_ov > 0 and (v_ov > 0.5 or dy <= fs_j * 0.52) and dy < best_dy:
+                best_dy = dy
+                best_j = j
+        if best_j >= 0:
+            merged_into[i] = best_j
+    for i, target in merged_into.items():
+        while target in merged_into:
+            target = merged_into[target]
+        ordered[target][1].extend(ordered[i][1])
+    return [ordered[idx] for idx in range(len(ordered)) if idx not in merged_into]
+
+
+def _build_lines_from_chars(
+    chars: list[CharMap],
+    v_dividers: Optional[list[tuple[float, float, float]]] = None,
+) -> list[_TextLine]:
+    if not chars:
+        return []
+    ordered = sorted(chars, key=lambda c: c.baseline_y)
+    ybands: list[tuple[float, list[CharMap]]] = []
+    for ch in ordered:
+        tol = max(ch.font_size * 0.45, 3.0)
+        placed = False
+        for i in range(len(ybands) - 1, max(-1, len(ybands) - 8), -1):
+            by, grp = ybands[i]
+            if abs(ch.baseline_y - by) <= tol:
+                grp.append(ch)
+                ybands[i] = ((by * (len(grp) - 1) + ch.baseline_y) / len(grp), grp)
+                placed = True
+                break
+        if not placed:
+            ybands.append((ch.baseline_y, [ch]))
+
+    ybands = _merge_superscript_bands(ybands)
+    lines: list[_TextLine] = []
+    for _, grp in sorted(ybands, key=lambda b: b[0]):
+        grp.sort(key=lambda c: c.src_bbox[0])
+        # Split horizontal gaps (columns / table cells on same Y) or vertical divider lines
+        segments: list[list[CharMap]] = [[grp[0]]]
+        for ch in grp[1:]:
+            prev = segments[-1][-1]
+            fs_min = max(min(prev.font_size, ch.font_size), 6.0)
+            gap = ch.src_bbox[0] - prev.src_bbox[2]
+            crosses_v = False
+            if v_dividers and gap >= max(fs_min * 0.22, 1.8):
+                ym = (prev.src_bbox[1] + prev.src_bbox[3]) * 0.5
+                crosses_v = any(
+                    vy0 - 2.0 <= ym <= vy1 + 2.0 and prev.src_bbox[2] - 1.5 <= vx <= ch.src_bbox[0] + 1.5
+                    for vx, vy0, vy1 in v_dividers
+                )
+            if crosses_v or gap > max(fs_min * 1.15, 10.0) or (abs(prev.font_size - ch.font_size) > 1.5 and gap > 7.5):
+                segments.append([ch])
+            else:
+                segments[-1].append(ch)
+        for seg in segments:
+            # Build line text inserting virtual spaces where needed
+            parts: list[str] = []
+            for idx, ch in enumerate(seg):
+                if idx > 0 and not ch.char.isspace() and not seg[idx - 1].char.isspace():
+                    prev_ch = seg[idx - 1]
+                    fs_pair = max(ch.font_size, prev_ch.font_size)
+                    if prev_ch.advance_pt > 0:
+                        adv_gap = ch.src_bbox[0] - (prev_ch.src_bbox[0] + prev_ch.advance_pt)
+                        ink_gap = ch.src_bbox[0] - prev_ch.src_bbox[2]
+                        if adv_gap > fs_pair * 0.16 and ink_gap > fs_pair * 0.22:
+                            parts.append(" ")
+                    else:
+                        gap = ch.src_bbox[0] - prev_ch.src_bbox[2]
+                        if gap > fs_pair * 0.32:
+                            parts.append(" ")
+                parts.append(ch.char)
+            text = "".join(parts).strip()
+            if not text:
+                continue
+            non_ws = [c for c in seg if not c.char.isspace()] or seg
+            x0 = min(c.src_bbox[0] for c in non_ws)
+            y0 = min(c.src_bbox[1] for c in non_ws)
+            x1 = max(c.src_bbox[2] for c in non_ws)
+            y1 = max(c.src_bbox[3] for c in non_ws)
+            fs_med = statistics.median(c.font_size for c in non_ws)
+            by_med = statistics.median(c.baseline_y for c in non_ws)
+            bold_cnt = sum(1 for c in non_ws if c.is_bold)
+            ital_cnt = sum(1 for c in non_ws if c.is_italic)
+            rep = non_ws[0]
+            lines.append(
+                _TextLine(
+                    chars=seg,
+                    text=text,
+                    bbox=(x0, y0, x1, y1),
+                    baseline_y=by_med,
+                    font_size=fs_med,
+                    font_name=rep.font_name,
+                    font_family=rep.font_family,
+                    is_bold=bold_cnt > len(non_ws) * 0.5,
+                    is_italic=ital_cnt > len(non_ws) * 0.5,
+                    fill_rgb=rep.fill_rgb,
+                    fill_cmyk=rep.fill_cmyk,
+                )
+            )
+    return lines
+
+
+def _cluster_coords(vals: list[float], tol: float = 2.5) -> list[float]:
+    if not vals:
+        return []
+    s = sorted(vals)
+    clusters: list[list[float]] = [[s[0]]]
+    for v in s[1:]:
+        if v - clusters[-1][-1] <= tol:
+            clusters[-1].append(v)
+        else:
+            clusters.append([v])
+    return [sum(c) / len(c) for c in clusters]
+
+
+def _detect_table_grids(
+    page_index: int,
+    vectors: list[VectorSegment],
+) -> tuple[list[TableGrid], list[tuple[float, float, float, float]]]:
+    """Detect true multi-column/multi-row tables (>=2x2) and single-column framed boxes."""
+    h_segs = [v for v in vectors if v.orientation == "H" and (v.x1 - v.x0) >= 20.0]
+    v_segs = [v for v in vectors if v.orientation == "V" and (v.y1 - v.y0) >= 12.0]
+    if len(h_segs) < 2 or len(v_segs) < 2:
+        return [], []
+
+    adj: dict[tuple[str, int], list[tuple[str, int]]] = {}
+    for hi, h in enumerate(h_segs):
+        for vi, v in enumerate(v_segs):
+            if (h.x0 - 3.0) <= v.x0 <= (h.x1 + 3.0) and (v.y0 - 3.0) <= h.y0 <= (v.y1 + 3.0):
+                adj.setdefault(("H", hi), []).append(("V", vi))
+                adj.setdefault(("V", vi), []).append(("H", hi))
+
+    seen: set[tuple[str, int]] = set()
+    grids: list[TableGrid] = []
+    frame_boxes: list[tuple[float, float, float, float]] = []
+    for start in list(adj.keys()):
+        if start in seen:
+            continue
+        stack = [start]
+        comp_h: list[VectorSegment] = []
+        comp_v: list[VectorSegment] = []
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            if node[0] == "H":
+                comp_h.append(h_segs[node[1]])
+            else:
+                comp_v.append(v_segs[node[1]])
+            for nb in adj.get(node, ()):
+                if nb not in seen:
+                    stack.append(nb)
+
+        ys = _cluster_coords([s.y0 for s in comp_h], tol=2.5)
+        xs = _cluster_coords([s.x0 for s in comp_v], tol=2.5)
+        if len(ys) < 2 or len(xs) < 2:
+            continue
+        if (xs[-1] - xs[0]) < 40.0 or (ys[-1] - ys[0]) < 14.0:
+            continue
+        rows, cols = len(ys) - 1, len(xs) - 1
+        # Framed boxes / 1-column cards (e.g. 1x1 or 2x1) are containers, not multi-col tables
+        if rows < 2 or cols < 2:
+            for r in range(rows):
+                for c in range(cols):
+                    frame_boxes.append((xs[c], ys[r], xs[c + 1], ys[r + 1]))
+            continue
+        tbl_id = f"p{page_index}_tbl{len(grids) + 1}"
+        cells: list[TableCell] = []
+        for r in range(rows):
+            for c in range(cols):
+                cells.append(
+                    TableCell(
+                        cell_id=f"{tbl_id}_r{r}_c{c}",
+                        row=r,
+                        col=c,
+                        bbox=[round(xs[c], 2), round(ys[r], 2), round(xs[c + 1], 2), round(ys[r + 1], 2)],
+                        padding=[3.0, 5.0, 3.0, 5.0],
+                    )
+                )
+        grids.append(
+            TableGrid(
+                id=tbl_id,
+                bbox=[round(xs[0], 2), round(ys[0], 2), round(xs[-1], 2), round(ys[-1], 2)],
+                row_count=rows,
+                col_count=cols,
+                uniform_row_font_sync=True,
+                cells=cells,
+            )
+        )
+    return grids, frame_boxes
+
+
+def _find_best_gap_cut(
+    lines: list[_TextLine],
+    axis: int,
+    min_gap: float,
+) -> Optional[float]:
+    """Projection gap finder on axis 0 (X) or 1 (Y)."""
+    if len(lines) < 2:
+        return None
+    intervals = sorted((ln.bbox[axis], ln.bbox[axis + 2]) for ln in lines)
+    merged: list[tuple[float, float]] = [intervals[0]]
+    for s, e in intervals[1:]:
+        if s <= merged[-1][1] + 0.5:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    best_gap = 0.0
+    best_pos: Optional[float] = None
+    for i in range(len(merged) - 1):
+        gap = merged[i + 1][0] - merged[i][1]
+        if gap >= min_gap and gap > best_gap:
+            best_gap = gap
+            best_pos = (merged[i][1] + merged[i + 1][0]) * 0.5
+    return best_pos
+
+
+def _xy_cut_lines(
+    lines: list[_TextLine],
+    median_fs: float,
+    v_dividers: list[VectorSegment],
+    rtl: bool = False,
+    prefer_x: bool = True,
+) -> list[list[_TextLine]]:
+    if len(lines) <= 1:
+        return [lines] if lines else []
+
+    x_min_gap = max(min(12.0, 0.85 * median_fs), 7.0)
+    y_min_gap = max(median_fs * 1.15, 10.0)
+    y_banner_gap = max(median_fs * 0.65, 6.0)
+
+    def try_x_cut() -> Optional[list[list[_TextLine]]]:
+        xcut = _find_best_gap_cut(lines, 0, x_min_gap)
+        if xcut is None and v_dividers:
+            # Explicit vertical divider fallback when gutter is slightly narrower
+            ymin = min(ln.bbox[1] for ln in lines)
+            ymax = max(ln.bbox[3] for ln in lines)
+            for dv in v_dividers:
+                if (dv.y1 - dv.y0) >= (ymax - ymin) * 0.5:
+                    left = [ln for ln in lines if (ln.bbox[0] + ln.bbox[2]) * 0.5 < dv.x0]
+                    right = [ln for ln in lines if (ln.bbox[0] + ln.bbox[2]) * 0.5 >= dv.x0]
+                    if left and right and all(ln.bbox[2] <= dv.x0 + 2.0 for ln in left):
+                        xcut = dv.x0
+                        break
+        if xcut is not None:
+            left = [ln for ln in lines if (ln.bbox[0] + ln.bbox[2]) * 0.5 < xcut]
+            right = [ln for ln in lines if (ln.bbox[0] + ln.bbox[2]) * 0.5 >= xcut]
+            if left and right:
+                ordered_halves = [right, left] if rtl else [left, right]
+                out: list[list[_TextLine]] = []
+                for half in ordered_halves:
+                    out.extend(_xy_cut_lines(half, median_fs, v_dividers, rtl=rtl, prefer_x=True))
+                return out
+        return None
+
+    def try_y_cut() -> Optional[list[list[_TextLine]]]:
+        ycut = _find_best_gap_cut(lines, 1, y_min_gap)
+        if ycut is None:
+            # Allow tighter Y-cut when it separates a banner from a multi-column region
+            cand_cut = _find_best_gap_cut(lines, 1, y_banner_gap)
+            if cand_cut is not None:
+                t_part = [ln for ln in lines if (ln.bbox[1] + ln.bbox[3]) * 0.5 < cand_cut]
+                b_part = [ln for ln in lines if (ln.bbox[1] + ln.bbox[3]) * 0.5 >= cand_cut]
+                if t_part and b_part and (
+                    _find_best_gap_cut(t_part, 0, x_min_gap) is not None
+                    or _find_best_gap_cut(b_part, 0, x_min_gap) is not None
+                ):
+                    ycut = cand_cut
+        if ycut is not None:
+            top = [ln for ln in lines if (ln.bbox[1] + ln.bbox[3]) * 0.5 < ycut]
+            bot = [ln for ln in lines if (ln.bbox[1] + ln.bbox[3]) * 0.5 >= ycut]
+            if top and bot:
+                out: list[list[_TextLine]] = []
+                out.extend(_xy_cut_lines(top, median_fs, v_dividers, rtl=rtl, prefer_x=True))
+                out.extend(_xy_cut_lines(bot, median_fs, v_dividers, rtl=rtl, prefer_x=True))
+                return out
+        return None
+
+    if prefer_x:
+        res = try_x_cut() or try_y_cut()
+    else:
+        res = try_y_cut() or try_x_cut()
+    return res if res is not None else [sorted(lines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))]
+
+
+def _horiz_overlap_ratio(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    ov = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    min_w = max(min(a[2] - a[0], b[2] - b[0]), 1.0)
+    return ov / min_w
+
+
+def _rgb_dist(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _first_word_width(line: _TextLine, fs: float) -> float:
+    """Measure visual width of the leading token on `line` for hard-newline wrap testing."""
+    started = False
+    x0 = line.bbox[0]
+    x1 = x0
+    for ch in line.chars:
+        if ch.char.isspace():
+            if started:
+                break
+            continue
+        if not started:
+            x0 = ch.src_bbox[0]
+            x1 = ch.src_bbox[2]
+            started = True
+        else:
+            x1 = max(x1, ch.src_bbox[2])
+    if started and x1 > x0:
+        return x1 - x0
+    first_tok = line.text.strip().split(" ", 1)[0] if line.text.strip() else ""
+    return len(first_tok) * fs * 0.55
+
+
+def _should_merge_lines(
+    prev: _TextLine,
+    curr: _TextLine,
+    col_width: float,
+) -> bool:
+    if prev.table_cell_ref != curr.table_cell_ref:
+        return False
+    fs = max(prev.font_size, curr.font_size, 6.0)
+    dy = curr.bbox[1] - prev.bbox[3]
+    if dy < -fs * 0.4 or dy > fs * 0.85:
+        # Also check baseline-to-baseline <= 1.6 * fs
+        if (curr.baseline_y - prev.baseline_y) > 1.6 * fs or (curr.baseline_y - prev.baseline_y) < 0.3 * fs:
+            return False
+    if abs(prev.font_size - curr.font_size) > 1.5:
+        return False
+    if _rgb_dist(prev.fill_rgb, curr.fill_rgb) > 35.0:
+        return False
+    if _horiz_overlap_ratio(prev.bbox, curr.bbox) < 0.60:
+        # Allow centered multi-line headings if their X centers match closely
+        c_prev = (prev.bbox[0] + prev.bbox[2]) * 0.5
+        c_curr = (curr.bbox[0] + curr.bbox[2]) * 0.5
+        if abs(c_prev - c_curr) > fs * 1.2:
+            return False
+    curr_s = curr.text.strip()
+    prev_s = prev.text.strip()
+    if _LIST_START_RE.match(curr_s):
+        return False
+    eff_col_w = max(col_width, prev.bbox[2] - prev.bbox[0])
+    prev_w = prev.bbox[2] - prev.bbox[0]
+    if _SPEC_KEY_RE.match(curr_s) and (_SPEC_KEY_RE.match(prev_s) or prev_w < eff_col_w * 0.85):
+        return False
+    if _SENTENCE_END_RE.search(prev.text) and prev_w < eff_col_w * 0.72:
+        return False
+    if abs(prev.bbox[0] - curr.bbox[0]) <= fs * 1.2 and prev_w < eff_col_w * 0.72:
+        first_word_w = _first_word_width(curr, fs)
+        if prev_w + first_word_w + fs * 0.6 < eff_col_w * 0.88:
+            return False
+    return True
+
+
+def _join_lines_text(lines: list[_TextLine]) -> str:
+    if not lines:
+        return ""
+    out = lines[0].text
+    for ln in lines[1:]:
+        nxt = ln.text
+        if out.endswith(("-", "\xad", "\x02")) and len(out) >= 2 and out[-2].isalpha() and nxt and nxt[0].isalpha():
+            out = out[:-1] + nxt
+        elif out and nxt and out[-1].isascii() and out[-1].isalnum() and nxt[0].isascii() and nxt[0].isalnum():
+            out = out + " " + nxt
+        else:
+            out = out + nxt
+    return out.replace("\x02", "-").replace("\xad", "")
+
+
+def _chars_to_op_refs(chars: list[CharMap]) -> list[StreamOpRef]:
+    by_op: dict[tuple[str, int], list[TJSliceItem]] = {}
+    for ch in chars:
+        if ch.op_index >= 0 and not ch.is_ligature_extra:
+            key = (ch.stream_id, ch.op_index)
+            by_op.setdefault(key, []).append(
+                TJSliceItem(
+                    elem_index=ch.elem_index,
+                    code_index=ch.code_index,
+                    bytes_per_char=ch.bytes_per_char,
+                    code=ch.code,
+                    width_raw=ch.width_raw,
+                    em_scale=ch.em_scale,
+                )
+            )
+        for extra in getattr(ch, "extra_op_refs", ()) or ():
+            if extra.tj_slice:
+                for op_idx in extra.op_indices:
+                    by_op.setdefault((extra.stream_id, op_idx), []).extend(extra.tj_slice)
+    refs: list[StreamOpRef] = []
+    for (sid, op_idx), slices in by_op.items():
+        refs.append(StreamOpRef(stream_id=sid, op_indices=[op_idx], tj_slice=slices))
+    return refs
+
+
+def _infer_align(lines: list[_TextLine], col_x0: float, col_x1: float) -> str:
+    if len(lines) < 1:
+        return "left"
+    col_w = max(col_x1 - col_x0, 1.0)
+    b0 = min(ln.bbox[0] for ln in lines)
+    b1 = max(ln.bbox[2] for ln in lines)
+    left_margin = abs(b0 - col_x0)
+    right_margin = abs(col_x1 - b1)
+    if abs(left_margin - right_margin) <= col_w * 0.10 and left_margin >= col_w * 0.12:
+        return "center"
+    if right_margin <= 8.0 and left_margin > col_w * 0.20:
+        return "right"
+    return "left"
+
+
+def _make_block(
+    page_index: int,
+    block_idx: int,
+    lines: list[_TextLine],
+    col_x0: float,
+    col_x1: float,
+    cell: Optional[TableCell],
+    page_median_fs: float,
+    cell_multi: bool = False,
+    next_y0: Optional[float] = None,
+) -> BlockIR:
+    all_chars = [ch for ln in lines for ch in ln.chars]
+    x0 = min(ln.bbox[0] for ln in lines)
+    y0 = min(ln.bbox[1] for ln in lines)
+    x1 = max(ln.bbox[2] for ln in lines)
+    y1 = max(ln.bbox[3] for ln in lines)
+    src_bbox = [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)]
+
+    align = _infer_align(lines, col_x0, col_x1)
+    if cell is not None:
+        pt, pr, pb, pl = cell.padding
+        if not cell_multi:
+            lx0 = min(x0, cell.bbox[0] + pl)
+            ly0 = min(y0, cell.bbox[1] + pt)
+            lx1 = max(x1, cell.bbox[2] - pr)
+            ly1 = max(y1, cell.bbox[3] - pb)
+        else:
+            lx0 = max(cell.bbox[0] + pl, x0) if align != "center" else cell.bbox[0] + pl
+            ly0 = max(cell.bbox[1] + pt, y0)
+            lx1 = max(x1, cell.bbox[2] - pr)
+            max_y1 = cell.bbox[3] - pb
+            if next_y0 is not None:
+                max_y1 = min(max_y1, max(y1, next_y0 - 2.0))
+            ly1 = max(y1, max_y1)
+        if cell.bbox[2] - 1.0 > lx0 + 8.0:
+            lx1 = min(lx1, cell.bbox[2] - 1.0)
+        layout_bbox = [round(lx0, 2), round(ly0, 2), round(lx1, 2), round(ly1, 2)]
+    else:
+        lx0 = col_x0 if align == "center" else x0
+        lx1 = max(x1, col_x1)
+        layout_bbox = [round(lx0, 2), round(y0, 2), round(lx1, 2), round(y1, 2)]
+
+    rep = lines[0]
+    fs = statistics.median(ln.font_size for ln in lines)
+    lh = 1.2
+    if len(lines) >= 2:
+        dy_med = statistics.median(lines[i + 1].baseline_y - lines[i].baseline_y for i in range(len(lines) - 1))
+        if fs > 0 and 0.9 <= (dy_med / fs) <= 2.2:
+            lh = round(dy_med / fs, 3)
+
+    btype = "table_cell" if cell is not None else "paragraph"
+    if cell is None and fs >= page_median_fs * 1.25 and len(lines) <= 3:
+        btype = "title"
+
+    raw_text = _join_lines_text(lines)
+    style = BlockStyle(
+        original_font_name=rep.font_name,
+        font_family=rep.font_family,  # type: ignore[arg-type]
+        is_bold=rep.is_bold,
+        is_italic=rep.is_italic,
+        font_size=round(fs, 2),
+        color_rgb=list(rep.fill_rgb),
+        color_cmyk=list(rep.fill_cmyk) if rep.fill_cmyk else None,
+        align=align,  # type: ignore[arg-type]
+        valign="middle" if (cell is not None and not cell_multi) else "top",
+        line_height=lh,
+    )
+    return BlockIR(
+        id=f"p{page_index}_b{block_idx}",
+        source_layer="vector_text",
+        block_type=btype,  # type: ignore[arg-type]
+        table_cell_ref=cell.cell_id if cell else None,
+        reading_order=block_idx,
+        src_bbox=src_bbox,
+        layout_bbox=layout_bbox,
+        stream_op_refs=_chars_to_op_refs(all_chars),
+        raw_src_text=raw_text,
+        src_text=raw_text,
+        style=style,
+    )
+
+
+def _detect_and_expand_right_aligned_columns(blocks: list[BlockIR]) -> None:
+    """Detect right-aligned label columns (shared x1, varying x0) and borrow leftward space safely."""
+    cands = [b for b in blocks if not b.locked and b.table_cell_ref is None and not b.writing_mode == "vertical"]
+    if len(cands) < 4:
+        return
+    cands.sort(key=lambda b: b.src_bbox[2])
+    clusters: list[list[BlockIR]] = [[cands[0]]]
+    for b in cands[1:]:
+        if abs(b.src_bbox[2] - clusters[-1][-1].src_bbox[2]) <= 3.5:
+            clusters[-1].append(b)
+        else:
+            clusters.append([b])
+
+    for grp in clusters:
+        if len(grp) < 4:
+            continue
+        x0s = [b.src_bbox[0] for b in grp]
+        if (max(x0s) - min(x0s)) < 12.0 or statistics.pstdev(x0s) < 6.0:
+            continue
+        col_min_x0 = min(x0s)
+        anchor_x1 = max(b.src_bbox[2] for b in grp)
+        for b in grp:
+            b.style.align = "right"
+            safe_x0 = min(b.layout_bbox[0], col_min_x0)
+            for o in blocks:
+                if o.id == b.id:
+                    continue
+                if min(b.layout_bbox[3], o.layout_bbox[3]) - max(b.layout_bbox[1], o.layout_bbox[1]) > 1.0:
+                    if o.src_bbox[2] <= b.src_bbox[0] + 1.0:
+                        safe_x0 = max(safe_x0, o.src_bbox[2] + 4.0)
+            b.layout_bbox[0] = round(min(b.src_bbox[0], safe_x0), 2)
+            b.layout_bbox[2] = round(anchor_x1, 2)
+
+
+def _resolve_block_overlaps(blocks: list[BlockIR]) -> None:
+    """Prevent blocks from overlapping horizontally or vertically via layout_bbox."""
+    active = [b for b in blocks if not b.locked]
+    active.sort(key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]))
+    for _ in range(2):
+        for i, b1 in enumerate(active):
+            x0, y0, x1, y1 = b1.layout_bbox
+            for j in range(i + 1, len(active)):
+                b2 = active[j]
+                ox0, oy0, ox1, oy1 = b2.layout_bbox
+                if oy0 > y1 + 1.0:
+                    break
+                if bbox_iou((x0, y0, x1, y1), (ox0, oy0, ox1, oy1)) <= 0.02:
+                    continue
+                ov_y = min(y1, oy1) - max(y0, oy0)
+                min_h = max(min(y1 - y0, oy1 - oy0), 1.0)
+                if ov_y > min_h * 0.50:
+                    c1x = (b1.src_bbox[0] + b1.src_bbox[2]) * 0.5
+                    c2x = (b2.src_bbox[0] + b2.src_bbox[2]) * 0.5
+                    left, right = (b1, b2) if c1x <= c2x else (b2, b1)
+                    if left.src_bbox[2] <= right.src_bbox[0]:
+                        mid = (left.src_bbox[2] + right.src_bbox[0]) * 0.5
+                        left.layout_bbox[2] = round(min(left.layout_bbox[2], mid - 0.8), 2)
+                        right.layout_bbox[0] = round(max(right.layout_bbox[0], mid + 0.8), 2)
+                    else:
+                        src_w = max(left.src_bbox[2] - left.src_bbox[0], 10.0)
+                        min_w = min(src_w, max(left.style.font_size * 4.0, 18.0))
+                        left.layout_bbox[2] = round(
+                            min(left.layout_bbox[2], max(left.layout_bbox[0] + min_w, right.src_bbox[0] - 1.0)), 2
+                        )
+                    x0, y0, x1, y1 = b1.layout_bbox
+                elif y0 < oy0 - 0.5 and y1 > oy0 - 1.0:
+                    y1 = max(y0 + max(b1.style.font_size * 0.9, 6.0), oy0 - 1.5)
+                    b1.layout_bbox[3] = round(y1, 2)
+
+    # Strict final anti-overlap clamp across all unlocked pairs (handles small/wide low-IoU overlaps)
+    active.sort(key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]))
+    for i, b1 in enumerate(active):
+        x0, y0, x1, y1 = b1.layout_bbox
+        for j in range(i + 1, len(active)):
+            b2 = active[j]
+            ox0, oy0, ox1, oy1 = b2.layout_bbox
+            if oy0 >= y1 - 1.0:
+                break
+            ov_x = min(x1, ox1) - max(x0, ox0)
+            ov_y = min(y1, oy1) - max(y0, oy0)
+            if ov_x <= 1.5 or ov_y <= 1.5:
+                continue
+            min_h = max(min(y1 - y0, oy1 - oy0), 1.0)
+            if ov_y > min_h * 0.45:
+                c1x = (b1.src_bbox[0] + b1.src_bbox[2]) * 0.5
+                c2x = (b2.src_bbox[0] + b2.src_bbox[2]) * 0.5
+                left, right = (b1, b2) if c1x <= c2x else (b2, b1)
+                # Only clamp horizontally when source text is genuinely side-by-side
+                if left.src_bbox[2] <= right.src_bbox[0] + 2.0:
+                    new_rx0 = right.layout_bbox[0]
+                    if left.layout_bbox[2] > new_rx0 - 1.0:
+                        floor_x1 = max(left.layout_bbox[0] + 8.0, left.src_bbox[2])
+                        left.layout_bbox[2] = round(max(floor_x1, new_rx0 - 1.0), 2)
+                    if left.layout_bbox[2] > right.layout_bbox[0] - 1.0:
+                        ceil_x0 = min(right.layout_bbox[2] - 8.0, right.src_bbox[0])
+                        right.layout_bbox[0] = round(min(ceil_x0, left.layout_bbox[2] + 1.0), 2)
+                x0, y0, x1, y1 = b1.layout_bbox
+            elif y0 < oy0 - 0.5:
+                new_y1 = max(y0 + 6.0, oy0 - 1.0)
+                if new_y1 < y1:
+                    b1.layout_bbox[3] = round(new_y1, 2)
+                    y1 = b1.layout_bbox[3]
+
+
+def _enclosing_frame_x(
+    reg: list[_TextLine],
+    frame_boxes: list[tuple[float, float, float, float]],
+) -> Optional[tuple[float, float]]:
+    rx0 = min(ln.bbox[0] for ln in reg)
+    ry0 = min(ln.bbox[1] for ln in reg)
+    rx1 = max(ln.bbox[2] for ln in reg)
+    ry1 = max(ln.bbox[3] for ln in reg)
+    cx, cy = (rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5
+    best: Optional[tuple[float, float, float]] = None
+    for fx0, fy0, fx1, fy1 in frame_boxes:
+        if fx0 - 2.0 <= cx <= fx1 + 2.0 and fy0 - 2.0 <= cy <= fy1 + 2.0 and rx0 >= fx0 - 4.0 and rx1 <= fx1 + 4.0:
+            area = (fx1 - fx0) * (fy1 - fy0)
+            if best is None or area < best[0]:
+                best = (area, fx0 + 4.0, fx1 - 4.0)
+    return (best[1], best[2]) if best else None
+
+
+def _build_locked_vertical_blocks(page_index: int, start_idx: int, vert_chars: list[CharMap]) -> list[BlockIR]:
+    """Group 90/270-deg rotated vertical text into locked BlockIR entries to prevent horizontal fragmentation."""
+    if not vert_chars:
+        return []
+    ordered = sorted(vert_chars, key=lambda c: (c.src_bbox[0] + c.src_bbox[2]) * 0.5)
+    xbands: list[tuple[float, list[CharMap]]] = []
+    for ch in ordered:
+        cx = (ch.src_bbox[0] + ch.src_bbox[2]) * 0.5
+        tol = max(ch.font_size * 0.6, 4.0)
+        placed = False
+        for i in range(len(xbands) - 1, max(-1, len(xbands) - 6), -1):
+            bx, grp = xbands[i]
+            if abs(cx - bx) <= tol:
+                grp.append(ch)
+                xbands[i] = ((bx * (len(grp) - 1) + cx) / len(grp), grp)
+                placed = True
+                break
+        if not placed:
+            xbands.append((cx, [ch]))
+
+    out: list[BlockIR] = []
+    for _, grp in xbands:
+        grp.sort(key=lambda c: c.src_bbox[1])
+        non_ws = [c for c in grp if not c.char.isspace()] or grp
+        txt = "".join(c.char for c in grp).strip()
+        if not txt:
+            continue
+        bx = [
+            round(min(c.src_bbox[0] for c in non_ws), 2),
+            round(min(c.src_bbox[1] for c in non_ws), 2),
+            round(max(c.src_bbox[2] for c in non_ws), 2),
+            round(max(c.src_bbox[3] for c in non_ws), 2),
+        ]
+        rep = non_ws[0]
+        fs = round(statistics.median(c.font_size for c in non_ws), 2)
+        idx = start_idx + len(out)
+        out.append(
+            BlockIR(
+                id=f"p{page_index}_b{idx}",
+                source_layer="vector_text",
+                block_type="paragraph",
+                reading_order=idx,
+                src_bbox=bx,
+                layout_bbox=list(bx),
+                rotation=90.0,
+                writing_mode="vertical",
+                stream_op_refs=_chars_to_op_refs(grp),
+                raw_src_text=txt,
+                src_text=txt,
+                style=BlockStyle(
+                    original_font_name=rep.font_name,
+                    font_family=rep.font_family,  # type: ignore[arg-type]
+                    is_bold=rep.is_bold,
+                    is_italic=rep.is_italic,
+                    font_size=fs,
+                    color_rgb=list(rep.fill_rgb),
+                ),
+                base_locked=True,
+                locked=True,
+            )
+        )
+    return out
+
+
+def _emit_region_blocks(
+    page_index: int,
+    reg: list[_TextLine],
+    free_lines: list[_TextLine],
+    frame_boxes: list[tuple[float, float, float, float]],
+    median_fs: float,
+    blocks: list[BlockIR],
+    vr_label: Optional[str] = None,
+    vr_bbox: Optional[tuple[float, float, float, float]] = None,
+    line_map: Optional[dict[int, list[_TextLine]]] = None,
+) -> None:
+    col_x0 = min(ln.bbox[0] for ln in reg)
+    col_x1 = max(ln.bbox[2] for ln in reg)
+    frame_span = _enclosing_frame_x(reg, frame_boxes)
+    col_w = max(col_x1 - col_x0, 20.0)
+    groups: list[list[_TextLine]] = [[reg[0]]]
+    for ln in reg[1:]:
+        if _should_merge_lines(groups[-1][-1], ln, col_w):
+            groups[-1].append(ln)
+        else:
+            groups.append([ln])
+    for gi, grp in enumerate(groups):
+        gx0 = min(ln.bbox[0] for ln in grp)
+        gx1 = max(ln.bbox[2] for ln in grp)
+        is_centered_in_frame = False
+        if frame_span is not None and len(grp) == 1:
+            fx0, fx1 = frame_span
+            fw = fx1 - fx0
+            gy0 = min(ln.bbox[1] for ln in grp)
+            gy1 = max(ln.bbox[3] for ln in grp)
+            gcx, fcx = (gx0 + gx1) * 0.5, (fx0 + fx1) * 0.5
+            has_y_sibling = any(
+                ln not in grp
+                and min(gy1, ln.bbox[3]) - max(gy0, ln.bbox[1]) > 1.0
+                and ln.bbox[0] >= fx0 - 4.0
+                and ln.bbox[2] <= fx1 + 4.0
+                for ln in free_lines
+            )
+            if not has_y_sibling and fw > 0 and abs(gcx - fcx) <= fw * 0.08 and (gx1 - gx0) <= fw * 0.65:
+                is_centered_in_frame = True
+        if is_centered_in_frame and frame_span is not None:
+            eff_x0, eff_x1 = frame_span
+        else:
+            eff_x0 = col_x0 if abs(gx0 - col_x0) <= 20.0 else gx0
+            eff_x1 = frame_span[1] if (frame_span and col_x1 <= frame_span[1]) else col_x1
+        nxt_y0 = min(ln.bbox[1] for ln in groups[gi + 1]) if gi + 1 < len(groups) else None
+        blk = _make_block(page_index, len(blocks) + 1, grp, eff_x0, eff_x1, None, median_fs, next_y0=nxt_y0)
+        if vr_bbox is not None and not is_centered_in_frame:
+            blk.layout_bbox[0] = round(max(blk.layout_bbox[0], min(blk.src_bbox[0], vr_bbox[0])), 2)
+            blk.layout_bbox[2] = round(min(blk.layout_bbox[2], max(blk.src_bbox[2], vr_bbox[2])), 2)
+        if vr_label is not None:
+            if vr_label in LABEL_TO_BLOCK_TYPE:
+                blk.block_type = LABEL_TO_BLOCK_TYPE[vr_label]  # type: ignore[assignment]
+            if vr_label == "number" and _PAGE_NUM_RE.match(blk.raw_src_text.strip()):
+                blk.base_locked = True
+                blk.locked = True
+        if line_map is not None:
+            line_map[id(blk)] = list(grp)
+        blocks.append(blk)
+
+
+def _emit_borderless_table_blocks(
+    page_index: int,
+    slines: list[_TextLine],
+    vr_bbox: tuple[float, float, float, float],
+    median_fs: float,
+    blocks: list[BlockIR],
+) -> None:
+    for (cx0, cx1), col_lines in cluster_borderless_table_columns(slines, vr_bbox):
+        ordered = sorted(col_lines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))
+        cw = max(cx1 - cx0, 15.0)
+        groups: list[list[_TextLine]] = [[ordered[0]]]
+        for ln in ordered[1:]:
+            prev = groups[-1][-1]
+            vgap = ln.bbox[1] - prev.bbox[3]
+            if _should_merge_lines(prev, ln, cw) and vgap <= max(ln.font_size * 0.65, 4.0) and abs(ln.bbox[0] - prev.bbox[0]) <= ln.font_size * 2.0:
+                groups[-1].append(ln)
+            else:
+                groups.append([ln])
+        for gi, grp in enumerate(groups):
+            nxt_y0 = min(ln.bbox[1] for ln in groups[gi + 1]) if gi + 1 < len(groups) else None
+            blk = _make_block(page_index, len(blocks) + 1, grp, cx0, cx1, None, median_fs, next_y0=nxt_y0)
+            blk.block_type = "table_cell"
+            blk.layout_bbox[2] = round(min(blk.layout_bbox[2], max(blk.src_bbox[2], cx1)), 2)
+            blocks.append(blk)
+
+
+def _absorb_fragment_blocks(
+    page_index: int,
+    blocks: list[BlockIR],
+    line_map: dict[int, list[_TextLine]],
+    median_fs: float,
+) -> list[BlockIR]:
+    """Merge tiny fragment blocks lying inside a parent paragraph's src_bbox back into that parent."""
+    parent_of = find_fragment_parents(blocks)
+    parent_of = {f: p for f, p in parent_of.items() if id(blocks[f]) in line_map and id(blocks[p]) in line_map}
+    if not parent_of:
+        return blocks
+    children: dict[int, list[int]] = {}
+    for f, p in parent_of.items():
+        children.setdefault(p, []).append(f)
+    out: list[BlockIR] = []
+    for i, blk in enumerate(blocks):
+        if i in parent_of:
+            continue
+        if i not in children:
+            out.append(blk)
+            continue
+        all_lines = list(line_map[id(blk)])
+        for f in children[i]:
+            all_lines.extend(line_map[id(blocks[f])])
+        merged = merge_same_row_lines(all_lines, _TextLine)
+        cx0 = min(ln.bbox[0] for ln in merged)
+        cx1 = max(ln.bbox[2] for ln in merged)
+        nb = _make_block(page_index, len(out) + 1, merged, cx0, max(cx1, blk.layout_bbox[2]), None, median_fs)
+        nb.block_type = blk.block_type
+        nb.layout_bbox[0] = round(min(nb.layout_bbox[0], blk.layout_bbox[0]), 2)
+        nb.layout_bbox[2] = round(max(nb.layout_bbox[2], blk.layout_bbox[2]), 2)
+        nb.reading_order = blk.reading_order
+        line_map[id(nb)] = merged
+        out.append(nb)
+    for idx, b in enumerate(out):
+        b.id = f"p{page_index}_b{idx + 1}"
+    return out
+
+
+def rebuild_page_blocks(
+    page_index: int,
+    chars: list[CharMap],
+    vectors: list[VectorSegment],
+    rtl: bool = False,
+    visual_regions: Optional[list[Any]] = None,
+    page_size: Optional[tuple[float, float]] = None,
+) -> tuple[list[TableGrid], list[BlockIR]]:
+    """Run Pass 3 on a single page: vector tables, optional vision fusion, XY-Cut order, merge."""
+    grids, frame_boxes = _detect_table_grids(page_index, vectors)
+    grid_v_divs = [(v.x0, v.y0, v.y1) for v in vectors if v.orientation == "V" and (v.y1 - v.y0) >= 12.0]
+    vert_chars = [c for c in chars if getattr(c, "is_vertical", False)]
+    horiz_chars = [c for c in chars if not getattr(c, "is_vertical", False)]
+
+    lines = _build_lines_from_chars(horiz_chars, v_dividers=grid_v_divs)
+    if not lines:
+        return grids, _build_locked_vertical_blocks(page_index, 1, vert_chars)
+    cell_map: dict[str, TableCell] = {}
+    cell_lines: dict[str, list[_TextLine]] = {}
+    free_lines: list[_TextLine] = []
+
+    for grid in grids:
+        for cell in grid.cells:
+            cell_map[cell.cell_id] = cell
+
+    for ln in lines:
+        cx = (ln.bbox[0] + ln.bbox[2]) * 0.5
+        cy = (ln.bbox[1] + ln.bbox[3]) * 0.5
+        matched_cid: Optional[str] = None
+        for cid, cell in cell_map.items():
+            if cell.bbox[0] - 2.0 <= cx <= cell.bbox[2] + 2.0 and cell.bbox[1] - 2.0 <= cy <= cell.bbox[3] + 2.0:
+                matched_cid = cid
+                break
+        if matched_cid:
+            ln.table_cell_ref = matched_cid
+            cell_lines.setdefault(matched_cid, []).append(ln)
+        else:
+            free_lines.append(ln)
+
+    median_fs = statistics.median(ln.font_size for ln in lines)
+    v_divs = [v for v in vectors if v.orientation == "V" and (v.y1 - v.y0) >= 60.0]
+    blocks: list[BlockIR] = []
+    line_map: dict[int, list[_TextLine]] = {}
+
+    def _emit_grid(grid: TableGrid) -> None:
+        for cell in grid.cells:
+            clines = sorted(cell_lines.get(cell.cell_id, []), key=lambda ln: (ln.bbox[1], ln.bbox[0]))
+            if not clines:
+                continue
+            cw = max(cell.bbox[2] - cell.bbox[0], 10.0)
+            groups = [[clines[0]]]
+            for ln in clines[1:]:
+                if _should_merge_lines(groups[-1][-1], ln, cw):
+                    groups[-1].append(ln)
+                else:
+                    groups.append([ln])
+            c_multi = len(groups) > 1
+            for gi, grp in enumerate(groups):
+                nxt_y0 = min(ln.bbox[1] for ln in groups[gi + 1]) if gi + 1 < len(groups) else None
+                blocks.append(
+                    _make_block(
+                        page_index,
+                        len(blocks) + 1,
+                        grp,
+                        cell.bbox[0] + cell.padding[3],
+                        cell.bbox[2] - cell.padding[1],
+                        cell,
+                        median_fs,
+                        cell_multi=c_multi,
+                        next_y0=nxt_y0,
+                    )
+                )
+
+    if visual_regions and free_lines:
+        pw = page_size[0] if page_size else max((ln.bbox[2] for ln in lines), default=595.0)
+        ph = page_size[1] if page_size else max((ln.bbox[3] for ln in lines), default=842.0)
+        locked_groups, semantic_groups, unassigned = partition_lines_with_vision(
+            free_lines, visual_regions, pw, ph, median_fs
+        )
+        for grid in sorted(grids, key=lambda g: (g.bbox[1], g.bbox[0])):
+            _emit_grid(grid)
+        for vr, llines in locked_groups:
+            llines.sort(key=lambda ln: (ln.bbox[1], ln.bbox[0]))
+            blk = _make_block(page_index, len(blocks) + 1, llines, vr.bbox[0], vr.bbox[2], None, median_fs)
+            blk.block_type = "display_math" if vr.label == "display_formula" else "caption"  # type: ignore[assignment]
+            blk.layout_bbox = list(blk.src_bbox)
+            blk.base_locked = True
+            blk.locked = True
+            blocks.append(blk)
+        for vr, slines in semantic_groups:
+            has_vec_grid = any(bbox_ioa(vr.bbox, g.bbox) >= 0.50 or bbox_iou(vr.bbox, g.bbox) >= 0.35 for g in grids)
+            if vr.label == "table" and not has_vec_grid:
+                _emit_borderless_table_blocks(page_index, slines, vr.bbox, median_fs, blocks)
+            else:
+                sub_regs = (
+                    _xy_cut_lines(slines, median_fs, v_divs, rtl=rtl, prefer_x=True)
+                    if (vr.bbox[2] - vr.bbox[0]) > pw * 0.55
+                    else [sorted(slines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))]
+                )
+                for sreg in sub_regs:
+                    _emit_region_blocks(
+                        page_index,
+                        sreg,
+                        free_lines,
+                        frame_boxes,
+                        median_fs,
+                        blocks,
+                        vr_label=vr.label,
+                        vr_bbox=vr.bbox,
+                        line_map=line_map,
+                    )
+        for reg in _xy_cut_lines(unassigned, median_fs, v_divs, rtl=rtl, prefer_x=True):
+            _emit_region_blocks(page_index, reg, free_lines, frame_boxes, median_fs, blocks, line_map=line_map)
+        blocks = sort_blocks_xy_order(blocks, median_fs, rtl=rtl)
+        for idx, b in enumerate(blocks):
+            b.id = f"p{page_index}_b{idx + 1}"
+    else:
+        regions = _xy_cut_lines(free_lines, median_fs, v_divs, rtl=rtl, prefer_x=True)
+        items_ordered: list[tuple[float, float, str, object]] = []
+        sorted_grids = sorted(grids, key=lambda g: (g.bbox[1], g.bbox[0]))
+        g_idx = 0
+        for reg in regions:
+            rx0 = min(ln.bbox[0] for ln in reg)
+            ry0 = min(ln.bbox[1] for ln in reg)
+            while g_idx < len(sorted_grids) and sorted_grids[g_idx].bbox[1] <= ry0:
+                g = sorted_grids[g_idx]
+                items_ordered.append((g.bbox[1], g.bbox[0], "table", g))
+                g_idx += 1
+            items_ordered.append((ry0, rx0, "region", reg))
+        while g_idx < len(sorted_grids):
+            g = sorted_grids[g_idx]
+            items_ordered.append((g.bbox[1], g.bbox[0], "table", g))
+            g_idx += 1
+        for _, _, kind, payload in items_ordered:
+            if kind == "region":
+                _emit_region_blocks(page_index, payload, free_lines, frame_boxes, median_fs, blocks, line_map=line_map)  # type: ignore[arg-type]
+            else:
+                _emit_grid(payload)  # type: ignore[arg-type]
+
+    blocks = _absorb_fragment_blocks(page_index, blocks, line_map, median_fs)
+    _detect_and_expand_right_aligned_columns(blocks)
+    _resolve_block_overlaps(blocks)
+    if vert_chars:
+        blocks.extend(_build_locked_vertical_blocks(page_index, len(blocks) + 1, vert_chars))
+    return grids, blocks
+
+
+def finalize_cross_page_layout(pages: list[PageIR]) -> None:
+    """Detect repeated headers/footers across pages and link cross-column/cross-page sentences."""
+    top_bands: dict[int, list[BlockIR]] = {}
+    bot_bands: dict[int, list[BlockIR]] = {}
+
+    for page in pages:
+        if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        top_lim = page.height * 0.08
+        bot_lim = page.height * 0.92
+        for blk in page.blocks:
+            if blk.table_cell_ref is not None:
+                continue
+            txt = blk.raw_src_text.strip()
+            if _PAGE_NUM_RE.match(txt) and (blk.src_bbox[1] <= top_lim * 1.4 or blk.src_bbox[3] >= page.height * 0.88):
+                blk.block_type = "footer" if blk.src_bbox[1] > page.height * 0.5 else "header"
+                blk.base_locked = True
+                blk.locked = True
+                continue
+            y_bucket = int(round(blk.src_bbox[1] / 5.0))
+            if blk.src_bbox[3] <= top_lim:
+                top_bands.setdefault(y_bucket, []).append(blk)
+            elif blk.src_bbox[1] >= bot_lim:
+                bot_bands.setdefault(y_bucket, []).append(blk)
+
+    for bucket_map, kind in ((top_bands, "header"), (bot_bands, "footer")):
+        for blks in bucket_map.values():
+            if len(blks) >= 3:
+                for blk in blks:
+                    blk.block_type = kind  # type: ignore[assignment]
+                    if _PAGE_NUM_RE.match(blk.raw_src_text.strip()):
+                        blk.base_locked = True
+                        blk.locked = True
+
+    # Build flow_link chains across adjacent paragraphs (cross-column / cross-page)
+    ordered_paras: list[BlockIR] = []
+    for page in pages:
+        if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        for blk in page.blocks:
+            if blk.block_type == "paragraph" and not blk.locked and blk.table_cell_ref is None:
+                ordered_paras.append(blk)
+
+    flow_idx = 1
+    i = 0
+    while i < len(ordered_paras) - 1:
+        chain = [ordered_paras[i]]
+        while i < len(ordered_paras) - 1:
+            curr = ordered_paras[i]
+            nxt = ordered_paras[i + 1]
+            c_txt = curr.raw_src_text.strip()
+            n_txt = nxt.raw_src_text.strip()
+            if not c_txt or not n_txt or _SENTENCE_END_RE.search(c_txt):
+                break
+            starts_cont = n_txt[0].islower() or ("\u4e00" <= n_txt[0] <= "\u9fff")
+            same_fs = abs(curr.style.font_size - nxt.style.font_size) <= 1.2
+            # Only link across columns or across page boundaries (or column jumps)
+            cross_col_or_page = (curr.id.split("_")[0] != nxt.id.split("_")[0]) or (nxt.src_bbox[1] < curr.src_bbox[1] - 20.0)
+            if starts_cont and same_fs and cross_col_or_page:
+                chain.append(nxt)
+                i += 1
+            else:
+                break
+        if len(chain) >= 2:
+            total_len = max(sum(len(b.raw_src_text) for b in chain), 1)
+            gid = f"flow_{flow_idx}"
+            flow_idx += 1
+            for p_idx, blk in enumerate(chain):
+                blk.flow_link = FlowLink(
+                    group_id=gid,
+                    part_index=p_idx,
+                    total_parts=len(chain),
+                    char_ratio=round(len(blk.raw_src_text) / total_len, 4),
+                )
+        i += 1

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fidelpdf"
+version = "0.1.0"
+description = "Zero-AGPL surgical PDF translation engine with clean base PDF, IR v1.2, and live canvas workbench"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pikepdf>=9.0.0",
+    "pypdfium2>=4.30.0",
+    "uharfbuzz>=0.39.0",
+    "fonttools>=4.53.0",
+    "pydantic>=2.7.0",
+    "fastapi>=0.111.0",
+    "uvicorn>=0.30.0",
+    "sse-starlette>=2.1.0",
+    "python-multipart>=0.0.9",
+    "httpx>=0.27.0",
+    "typer>=0.12.0",
+    "rich>=13.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+]
+vision = [
+    "onnxruntime>=1.18.0",
+    "rapid-layout>=0.1.0",
+    "rapidocr>=2.0.0",
+]
+
+[project.scripts]
+fidelpdf = "fidelpdf.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+fidelpdf = ["server/static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

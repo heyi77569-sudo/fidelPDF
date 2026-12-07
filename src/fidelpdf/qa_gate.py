@@ -1,0 +1,246 @@
+"""Automated CI QA Gate evaluating clean_base ghosts, layout overlaps, and real rendered PDFium charboxes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_raw
+from pydantic import BaseModel, Field
+
+from fidelpdf.errors import WARN_OVERFLOW, WARN_TRANSLATE_FALLBACK
+from fidelpdf.fonts.resolver import resolve_font
+from fidelpdf.geometry import pdf_to_visual_bbox
+from fidelpdf.ir.schema import IRDocument, PageIR
+from fidelpdf.passes.pass7_typesetter import _wrap_and_measure, expand_display_tokens
+from fidelpdf.pdfium_guard import PDFIUM_LOCK
+
+
+class PageQAMetrics(BaseModel):
+    page_index: int
+    route_channel: str
+    blocks_total: int = 0
+    blocks_unlocked: int = 0
+    ghost_chars: int = 0
+    layout_box_overlaps: int = 0
+    rendered_glyph_collisions: int = 0
+    width_oob_blocks: int = 0
+    overflow_blocks: int = 0
+    fallback_blocks: int = 0
+    min_font_scale: float = 1.0
+
+
+class DocQAReport(BaseModel):
+    pdf_name: str
+    lang: str
+    pages_evaluated: int = 0
+    total_ghost_chars: int = 0
+    ghost_pages: int = 0
+    total_layout_overlaps: int = 0
+    total_rendered_collisions: int = 0
+    total_width_oob: int = 0
+    total_overflow_blocks: int = 0
+    total_fallback_blocks: int = 0
+    min_font_scale: float = 1.0
+    passed: bool = True
+    pages: list[PageQAMetrics] = Field(default_factory=list)
+
+
+def _extract_charboxes(
+    pdf_path: Path,
+    page_crop_rot: dict[int, tuple[tuple[float, float, float, float], int]],
+) -> dict[int, list[tuple[float, float, float, float, str, int]]]:
+    out: dict[int, list[tuple[float, float, float, float, str, int]]] = {}
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            for p_idx, (cbox, rot) in page_crop_rot.items():
+                if p_idx < 0 or p_idx >= len(doc):
+                    out[p_idx] = []
+                    continue
+                page = doc[p_idx]
+                try:
+                    tp = page.get_textpage()
+                    try:
+                        chars: list[tuple[float, float, float, float, str, int]] = []
+                        n_chars = tp.count_chars()
+                        for i in range(n_chars):
+                            uni = pdfium_raw.FPDFText_GetUnicode(tp.raw, i)
+                            ch = chr(uni) if uni > 0 else ""
+                            if not ch or ch.isspace():
+                                continue
+                            vb = pdf_to_visual_bbox(tp.get_charbox(i), cbox, rot)
+                            chars.append((vb[0], vb[1], vb[2], vb[3], ch, i))
+                        out[p_idx] = chars
+                    finally:
+                        tp.close()
+                finally:
+                    page.close()
+        finally:
+            doc.close()
+    return out
+
+
+def _point_in_box(cx: float, cy: float, box: list[float], pad: float) -> bool:
+    return (box[0] - pad) <= cx <= (box[2] + pad) and (box[1] - pad) <= cy <= (box[3] + pad)
+
+
+def _count_ghost_chars(chars: list[tuple[float, float, float, float, str, int]], page: PageIR) -> int:
+    unlocked_boxes = [b.src_bbox for b in page.blocks if not b.locked]
+    locked_boxes = [b.src_bbox for b in page.blocks if b.locked]
+    if not unlocked_boxes:
+        return 0
+    ghosts = 0
+    for x0, y0, x1, y1, ch, _ in chars:
+        if not ch.isalnum():
+            continue
+        cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        if any(_point_in_box(cx, cy, lb, 2.0) for lb in locked_boxes):
+            continue
+        if any(_point_in_box(cx, cy, ub, 1.0) for ub in unlocked_boxes):
+            ghosts += 1
+    return ghosts
+
+
+def _count_layout_overlaps(page: PageIR) -> int:
+    boxes = [b.layout_bbox for b in page.blocks if not b.locked]
+    cnt = 0
+    for i in range(len(boxes)):
+        ax0, ay0, ax1, ay1 = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            bx0, by0, bx1, by1 = boxes[j]
+            if min(ax1, bx1) - max(ax0, bx0) > 2.0 and min(ay1, by1) - max(ay0, by0) > 2.0:
+                cnt += 1
+    return cnt
+
+
+def _count_rendered_collisions(chars: list[tuple[float, float, float, float, str, int]], page: PageIR) -> int:
+    locked_boxes = [b.src_bbox for b in page.blocks if b.locked]
+    filt = [(x0, y0, x1, y1, idx) for x0, y0, x1, y1, _, idx in chars if (x1 - x0) >= 1.5 and (y1 - y0) >= 2.0]
+    filt.sort(key=lambda c: c[1])
+    cnt = 0
+    n = len(filt)
+    for i in range(n):
+        ax0, ay0, ax1, ay1, ia = filt[i]
+        acx, acy = (ax0 + ax1) * 0.5, (ay0 + ay1) * 0.5
+        a_area = max((ax1 - ax0) * (ay1 - ay0), 1e-3)
+        for j in range(i + 1, n):
+            bx0, by0, bx1, by1, ib = filt[j]
+            if by0 >= ay1:
+                break
+            if abs(ia - ib) <= 4:
+                continue
+            ov_w = min(ax1, bx1) - max(ax0, bx0)
+            ov_h = min(ay1, by1) - max(ay0, by0)
+            if ov_w < 1.5 or ov_h < 2.0:
+                continue
+            b_area = max((bx1 - bx0) * (by1 - by0), 1e-3)
+            if (ov_w * ov_h) / min(a_area, b_area) < 0.30:
+                continue
+            bcx, bcy = (bx0 + bx1) * 0.5, (by0 + by1) * 0.5
+            if any(_point_in_box(acx, acy, lb, 2.0) and _point_in_box(bcx, bcy, lb, 2.0) for lb in locked_boxes):
+                continue
+            cnt += 1
+    return cnt
+
+
+def _count_width_oob(page: PageIR) -> int:
+    oob = 0
+    for blk in page.blocks:
+        if blk.locked or blk.typeset_result is None:
+            continue
+        txt = blk.dst_text if blk.dst_text is not None else blk.src_text
+        if not txt or not txt.strip():
+            continue
+        plain = "".join(v for k, v in expand_display_tokens(blk, txt) if k == "text")
+        spec = resolve_font(blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain or txt)
+        box_w = max(blk.layout_bbox[2] - blk.layout_bbox[0], 10.0)
+        tr = blk.typeset_result
+        _, _, max_lw = _wrap_and_measure(
+            blk,
+            spec,
+            txt,
+            tr.fitted_font_size,
+            tr.letter_spacing,
+            box_w,
+            allow_word_break=True,
+        )
+        if max_lw > box_w * 1.03 + 2.0:
+            oob += 1
+    return oob
+
+
+def evaluate_rendered_pdf(
+    source_pdf: Path | str,
+    clean_base_pdf: Path | str,
+    output_pdf: Path | str,
+    ir: IRDocument,
+    page_indices: Optional[list[int]] = None,
+) -> DocQAReport:
+    """Evaluate rendered PDFium charboxes, clean-base ghost residuals, and IR invariants."""
+    _ = source_pdf
+    idx_set = set(page_indices) if page_indices is not None else None
+    eval_pages = [
+        p for p in ir.pages if (idx_set is None or p.page_index in idx_set) and p.preflight.route_channel in ("native_vector", "ocr_inpainted")
+    ]
+    crop_rot = {
+        p.page_index: ((float(p.crop_box[0]), float(p.crop_box[1]), float(p.crop_box[2]), float(p.crop_box[3])), int(p.page_rotation))
+        for p in eval_pages
+    }
+    vec_crop_rot = {p.page_index: crop_rot[p.page_index] for p in eval_pages if p.preflight.route_channel == "native_vector"}
+    clean_chars = _extract_charboxes(Path(clean_base_pdf), vec_crop_rot) if vec_crop_rot else {}
+    out_chars = _extract_charboxes(Path(output_pdf), crop_rot) if eval_pages else {}
+
+    metrics: list[PageQAMetrics] = []
+    min_scale_all = 1.0
+    for p in eval_pages:
+        ghosts = _count_ghost_chars(clean_chars.get(p.page_index, []), p) if p.preflight.route_channel == "native_vector" else 0
+        box_ov = _count_layout_overlaps(p)
+        ren_col = _count_rendered_collisions(out_chars.get(p.page_index, []), p)
+        w_oob = _count_width_oob(p)
+        unlocked = [b for b in p.blocks if not b.locked]
+        ov_blks = sum(1 for b in unlocked if WARN_OVERFLOW in b.warnings or (b.typeset_result and b.typeset_result.warning == WARN_OVERFLOW))
+        fb_blks = sum(1 for b in unlocked if WARN_TRANSLATE_FALLBACK in b.warnings)
+        scales = [
+            b.typeset_result.fitted_font_size / max(b.style.font_size, 1.0)
+            for b in unlocked
+            if b.typeset_result is not None
+        ]
+        p_min_scale = round(min(scales), 3) if scales else 1.0
+        min_scale_all = min(min_scale_all, p_min_scale)
+        metrics.append(
+            PageQAMetrics(
+                page_index=p.page_index,
+                route_channel=p.preflight.route_channel,
+                blocks_total=len(p.blocks),
+                blocks_unlocked=len(unlocked),
+                ghost_chars=ghosts,
+                layout_box_overlaps=box_ov,
+                rendered_glyph_collisions=ren_col,
+                width_oob_blocks=w_oob,
+                overflow_blocks=ov_blks,
+                fallback_blocks=fb_blks,
+                min_font_scale=p_min_scale,
+            )
+        )
+
+    tot_ghosts = sum(m.ghost_chars for m in metrics)
+    tot_fb = sum(m.fallback_blocks for m in metrics)
+    tot_oob = sum(m.width_oob_blocks for m in metrics)
+    tot_ren = sum(m.rendered_glyph_collisions for m in metrics)
+    return DocQAReport(
+        pdf_name=Path(output_pdf).name,
+        lang=ir.doc_meta.target_lang or "unknown",
+        pages_evaluated=len(metrics),
+        total_ghost_chars=tot_ghosts,
+        ghost_pages=sum(1 for m in metrics if m.ghost_chars > 0),
+        total_layout_overlaps=sum(m.layout_box_overlaps for m in metrics),
+        total_rendered_collisions=tot_ren,
+        total_width_oob=tot_oob,
+        total_overflow_blocks=sum(m.overflow_blocks for m in metrics),
+        total_fallback_blocks=tot_fb,
+        min_font_scale=round(min_scale_all, 3),
+        passed=(tot_ghosts == 0 and tot_fb == 0 and tot_oob == 0 and tot_ren == 0),
+        pages=metrics,
+    )

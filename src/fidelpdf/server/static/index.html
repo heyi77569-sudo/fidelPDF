@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FidelPDF 双栏微调工作台</title>
+<style>
+  :root { --bg: #0f172a; --panel: #1e293b; --border: #334155; --accent: #38bdf8; --warn: #ef4444; --text: #f8fafc; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; flex-shrink: 0; }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; color: var(--accent); }
+  select, input, button, textarea { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; font-size: 12px; }
+  button { cursor: pointer; background: #0284c7; border-color: #0284c7; font-weight: 600; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.secondary { background: #334155; border-color: #475569; }
+  button.warn-btn { background: #991b1b; border-color: #dc2626; }
+  label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #cbd5e1; cursor: pointer; user-select: none; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; min-height: 0; }
+  .pane { overflow: auto; padding: 14px; border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .page-wrap { position: relative; background: #fff; box-shadow: 0 6px 24px rgba(0,0,0,.45); flex-shrink: 0; }
+  .page-wrap img.page-img { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+  .overlay-layer { position: absolute; inset: 0; pointer-events: none; }
+  .src-box { position: absolute; border: 1px solid transparent; transition: background .1s, border-color .1s; pointer-events: auto; cursor: pointer; }
+  .src-box:hover { border-color: rgba(56,189,248,0.65); background: rgba(56,189,248,0.12); }
+  .src-box.active { border-color: #0284c7; background: rgba(56,189,248,0.22); }
+  .dst-box { position: absolute; border: 1px solid transparent; background: rgba(255,255,255,0.005); color: #111; pointer-events: auto; cursor: move; overflow: visible; user-select: none; }
+  .show-boxes .dst-box { border: 1px dashed rgba(56,189,248,0.28); }
+  .dst-box:hover { border: 1px solid rgba(56,189,248,0.85); z-index: 15; background: rgba(255,255,255,0.92); }
+  .dst-box.warn { border: 1px dashed rgba(239,68,68,0.55); }
+  .show-boxes .dst-box.warn { background: rgba(254,226,226,0.22); }
+  .dst-box.locked { border: 1px dotted transparent; }
+  .show-boxes .dst-box.locked { border-color: #16a34a; background: rgba(220,252,231,0.16); }
+  .dst-box.selected { border: 1.5px solid #0284c7 !important; background: rgba(224,242,254,0.92) !important; z-index: 30; }
+  .dst-text-preview { width: 100%; height: 100%; overflow: hidden; white-space: pre; line-height: 1.15; padding: 0; }
+  .handle { position: absolute; width: 8px; height: 8px; background: #0284c7; border: 1px solid #fff; border-radius: 2px; display: none; }
+  .dst-box.selected .handle { display: block; }
+  .h-nw { left: -4px; top: -4px; cursor: nwse-resize; } .h-ne { right: -4px; top: -4px; cursor: nesw-resize; }
+  .h-sw { left: -4px; bottom: -4px; cursor: nesw-resize; } .h-se { right: -4px; bottom: -4px; cursor: nwse-resize; }
+  #inspector { display: none; background: var(--panel); border-top: 1px solid var(--border); padding: 10px 14px; gap: 12px; align-items: stretch; flex-shrink: 0; }
+  #inspector.open { display: grid; grid-template-columns: 1fr 1.3fr auto; }
+  .ins-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .ins-label { font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; gap: 8px; }
+  #insSrc { flex: 1; background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; color: #cbd5e1; overflow-y: auto; max-height: 76px; white-space: pre-wrap; }
+  #insText { flex: 1; min-height: 64px; max-height: 82px; resize: vertical; font-family: inherit; line-height: 1.35; }
+  .ins-tools { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
+  .tool-row { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+  #status { font-size: 12px; color: #94a3b8; margin-left: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>FidelPDF 活画布</h1>
+  <input type="file" id="pdfFile" accept=".pdf" />
+  <select id="dstLang"><option value="zh">译为中文 (zh)</option><option value="en">Translate to English (en)</option><option value="de">Deutsch (de)</option></select>
+  <select id="preset"><option value="general">通用文档</option><option value="brochure_manual">外贸画册/说明书</option><option value="academic">学术论文</option><option value="contract_finance">合同/财报</option></select>
+  <input type="text" id="pagesSpec" placeholder="页码如 1-3 (可选)" style="width:110px" />
+  <button id="btnStart">解析并翻译</button>
+  <button class="secondary" onclick="adjustZoom(-0.2)">−</button>
+  <select id="zoomSelect"><option value="fit">适应栏宽</option><option value="1.0">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2.0">200%</option></select>
+  <button class="secondary" onclick="adjustZoom(0.2)">+</button>
+  <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
+  <button id="btnWarn" class="warn-btn" style="display:none">预警: <span id="warnCount">0</span></button>
+  <select id="exportMode"><option value="mono">单语覆盖 (mono)</option><option value="dual_side">左右对照 (dual_side)</option><option value="dual_alt">逐页交替 (dual_alt)</option></select>
+  <button id="btnExport" class="secondary" disabled>1秒固化导出</button>
+  <span id="status">请上传 PDF 开始</span>
+</header>
+<main id="workspaceMain">
+  <div class="pane" id="leftPane"></div>
+  <div class="pane" id="rightPane"></div>
+</main>
+<section id="inspector">
+  <div class="ins-col">
+    <div class="ins-label"><span id="insId" style="color:#38bdf8;font-weight:600">未选中</span><span id="insMeta"></span></div>
+    <div id="insSrc"></div>
+  </div>
+  <div class="ins-col">
+    <div class="ins-label"><span>译文内容（可直接编辑，Cmd/Ctrl+Enter 应用）</span><button onclick="applyInspectorText()">应用文本</button></div>
+    <textarea id="insText"></textarea>
+  </div>
+  <div class="ins-tools">
+    <div class="tool-row">
+      <button class="secondary" onclick="adjustFont(-0.5)">字号-</button>
+      <button class="secondary" onclick="adjustFont(0.5)">字号+</button>
+      <button class="secondary" onclick="adjustLH(-0.08)">行距-</button>
+      <button class="secondary" onclick="adjustLH(0.08)">行距+</button>
+      <button class="secondary" onclick="setAlign('left')">左</button>
+      <button class="secondary" onclick="setAlign('center')">中</button>
+      <button class="secondary" onclick="setAlign('right')">右</button>
+    </div>
+    <div class="tool-row">
+      <button class="secondary" onclick="nudgeBlock(-4,0,0,0)">←</button>
+      <button class="secondary" onclick="nudgeBlock(0,-4,0,0)">↑</button>
+      <button class="secondary" onclick="nudgeBlock(0,4,0,0)">↓</button>
+      <button class="secondary" onclick="nudgeBlock(4,0,0,0)">→</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,-8,0)">宽-</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,8,0)">宽+</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,0,-4)">高-</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,0,4)">高+</button>
+    </div>
+    <div class="tool-row">
+      <button class="secondary" onclick="toggleLock()">锁定恢复原文</button>
+      <button onclick="retranslateSelected()">AI重译</button>
+      <button class="secondary" onclick="resetAutoFit()">自动排版</button>
+      <button class="secondary" onclick="closeInspector()">关闭</button>
+    </div>
+  </div>
+</section>
+<script>
+const IMG_SCALE = 2.0;
+let viewScale = 1.0, zoomMode = "fit", pagesMetaCache = [];
+let jobId = null, dstLang = "zh", irDoc = null, selectedBlock = null, warnCursor = 0, activeES = null;
+const leftPane = document.getElementById("leftPane");
+const rightPane = document.getElementById("rightPane");
+const mainEl = document.getElementById("workspaceMain");
+let syncingScroll = false;
+leftPane.onscroll = () => { if (!syncingScroll) { syncingScroll = true; rightPane.scrollTop = leftPane.scrollTop; rightPane.scrollLeft = leftPane.scrollLeft; syncingScroll = false; } };
+rightPane.onscroll = () => { if (!syncingScroll) { syncingScroll = true; leftPane.scrollTop = rightPane.scrollTop; leftPane.scrollLeft = rightPane.scrollLeft; syncingScroll = false; } };
+
+document.getElementById("chkBoxes").onchange = (e) => {
+  mainEl.classList.toggle("show-boxes", e.target.checked);
+};
+
+function computeViewScale(pagesMeta) {
+  if (zoomMode !== "fit") {
+    viewScale = Math.min(3.0, Math.max(0.4, parseFloat(zoomMode) || 1.0));
+    return;
+  }
+  const maxW = (pagesMeta && pagesMeta.length) ? Math.max(...pagesMeta.map(p => p.width || 595)) : 612;
+  const paneW = leftPane.clientWidth || (window.innerWidth * 0.48);
+  viewScale = Math.min(1.25, Math.max(0.5, (paneW - 36) / maxW));
+}
+
+function applyZoom() {
+  if (!pagesMetaCache.length) return;
+  computeViewScale(pagesMetaCache);
+  for (const el of document.querySelectorAll(".page-wrap")) {
+    const w = parseFloat(el.dataset.pageWidth || "0");
+    const h = parseFloat(el.dataset.pageHeight || "0");
+    if (w > 0 && h > 0) {
+      el.style.width = (w * viewScale) + "px";
+      el.style.height = (h * viewScale) + "px";
+    }
+  }
+  drawAllOverlays();
+}
+
+document.getElementById("zoomSelect").onchange = (e) => { zoomMode = e.target.value; applyZoom(); };
+function adjustZoom(delta) {
+  const next = Math.min(3.0, Math.max(0.5, Math.round((viewScale + delta) * 20) / 20));
+  zoomMode = String(next);
+  const sel = document.getElementById("zoomSelect");
+  if (![...sel.options].some(o => o.value === zoomMode)) {
+    const opt = new Option(Math.round(next * 100) + "%", zoomMode);
+    sel.add(opt);
+  }
+  sel.value = zoomMode;
+  applyZoom();
+}
+
+function setStatus(msg) { document.getElementById("status").textContent = msg; }
+
+function expandTokenText(b, raw) {
+  let txt = raw ?? "";
+  if (b.protected_tokens) {
+    for (const [k, tok] of Object.entries(b.protected_tokens)) {
+      if (tok && tok.text) txt = txt.split(k).join(tok.text);
+    }
+  }
+  return txt;
+}
+
+function expandTypesetLines(b) {
+  if (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) {
+    return b.typeset_result.lines.map(ln => expandTokenText(b, ln)).join("\n");
+  }
+  return expandTokenText(b, b.dst_text ?? b.src_text ?? "");
+}
+
+function buildPageContainers(pagesMeta, container, role, variant) {
+  container.innerHTML = "";
+  for (const pm of pagesMeta) {
+    const idx = pm.page_index;
+    const wrap = document.createElement("div");
+    wrap.className = "page-wrap";
+    wrap.dataset.pageIndex = String(idx);
+    wrap.dataset.pageWidth = String(pm.width);
+    wrap.dataset.pageHeight = String(pm.height);
+    wrap.style.width = (pm.width * viewScale) + "px";
+    wrap.style.height = (pm.height * viewScale) + "px";
+    const img = document.createElement("img");
+    img.className = "page-img";
+    img.id = `${role}-img-${idx}`;
+    img.loading = idx < 4 ? "eager" : "lazy";
+    img.src = `/api/v1/jobs/${jobId}/pages/${idx}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${IMG_SCALE}`;
+    const overlay = document.createElement("div");
+    overlay.className = "overlay-layer";
+    overlay.id = `${role}-ov-${idx}`;
+    wrap.appendChild(img);
+    wrap.appendChild(overlay);
+    container.appendChild(wrap);
+  }
+}
+
+let resizeTimer = null;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(applyZoom, 120); });
+function drawPageOverlay(p) {
+  const lov = document.getElementById(`left-ov-${p.page_index}`);
+  const rov = document.getElementById(`right-ov-${p.page_index}`);
+  if (!lov || !rov) return;
+  lov.innerHTML = ""; rov.innerHTML = "";
+  for (const b of p.blocks) {
+    const sb = document.createElement("div");
+    sb.className = "src-box" + (selectedBlock && selectedBlock.id === b.id ? " active" : "");
+    sb.id = `src-${b.id}`;
+    sb.style.left = (b.src_bbox[0] * viewScale) + "px"; sb.style.top = (b.src_bbox[1] * viewScale) + "px";
+    sb.style.width = ((b.src_bbox[2] - b.src_bbox[0]) * viewScale) + "px";
+    sb.style.height = ((b.src_bbox[3] - b.src_bbox[1]) * viewScale) + "px";
+    sb.onclick = () => selectBlock(b);
+    lov.appendChild(sb);
+
+    const db = document.createElement("div");
+    const hasWarn = (b.warnings && b.warnings.length > 0) || (b.typeset_result && b.typeset_result.warning);
+    db.className = "dst-box" + (hasWarn && !b.locked ? " warn" : "") + (b.locked ? " locked" : "") + (selectedBlock && selectedBlock.id === b.id ? " selected" : "");
+    db.dataset.blockId = b.id;
+    db.style.left = (b.layout_bbox[0] * viewScale) + "px"; db.style.top = (b.layout_bbox[1] * viewScale) + "px";
+    db.style.width = ((b.layout_bbox[2] - b.layout_bbox[0]) * viewScale) + "px";
+    db.style.height = ((b.layout_bbox[3] - b.layout_bbox[1]) * viewScale) + "px";
+
+    const txt = document.createElement("div");
+    txt.className = "dst-text-preview";
+    const fittedFs = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
+    const fs = fittedFs * viewScale;
+    const lh = b.typeset_result ? b.typeset_result.fitted_line_height : b.style.line_height;
+    txt.style.fontSize = fs + "px";
+    txt.style.fontWeight = b.style.is_bold ? "700" : "400";
+    txt.style.lineHeight = String(lh || 1.15);
+    txt.style.letterSpacing = (b.typeset_result && b.typeset_result.letter_spacing) ? (b.typeset_result.letter_spacing + "em") : "normal";
+    if ((b.layout_bbox[3] - b.layout_bbox[1]) < fittedFs * 1.45) {
+      txt.style.overflow = "visible";
+    }
+    txt.style.color = b.locked ? "transparent" : `rgb(${b.style.color_rgb.join(",")})`;
+    txt.style.textAlign = b.style.align;
+    txt.textContent = b.locked ? "" : expandTypesetLines(b);
+    db.appendChild(txt);
+    for (const hc of ["h-nw", "h-ne", "h-sw", "h-se"]) {
+      const h = document.createElement("div"); h.className = "handle " + hc;
+      h.onmousedown = (ev) => startDragOrResize(ev, b, db, hc);
+      db.appendChild(h);
+    }
+    db.onmouseenter = () => sb.classList.add("active");
+    db.onmouseleave = () => { if (!selectedBlock || selectedBlock.id !== b.id) sb.classList.remove("active"); };
+    db.onmousedown = (ev) => {
+      if (ev.target.classList.contains("handle")) return;
+      selectBlock(b);
+      startDragOrResize(ev, b, db, "move");
+    };
+    rov.appendChild(db);
+  }
+}
+
+function updateWarnBadge() {
+  if (!irDoc) return;
+  let warns = 0;
+  for (const p of irDoc.pages) {
+    for (const b of p.blocks) {
+      if (!b.locked && ((b.warnings && b.warnings.length > 0) || (b.typeset_result && b.typeset_result.warning))) warns++;
+    }
+  }
+  document.getElementById("warnCount").textContent = String(warns);
+  document.getElementById("btnWarn").style.display = warns > 0 ? "inline-block" : "none";
+}
+
+function drawAllOverlays() {
+  if (!irDoc) return;
+  for (const p of irDoc.pages) drawPageOverlay(p);
+  updateWarnBadge();
+}
+
+function syncInspector(b) {
+  const ins = document.getElementById("inspector");
+  if (!b) { ins.classList.remove("open"); return; }
+  ins.classList.add("open");
+  const fitted = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
+  document.getElementById("insId").textContent = b.id + (b.locked ? " [已锁定]" : "");
+  document.getElementById("insMeta").textContent = `${fitted}pt · ${b.style.align}` + ((b.typeset_result && b.typeset_result.warning) ? " · ⚠溢出" : "");
+  document.getElementById("insSrc").textContent = expandTokenText(b, b.src_text || "");
+  document.getElementById("insText").value = b.dst_text ?? b.src_text ?? "";
+}
+
+function selectBlock(b) {
+  selectedBlock = b;
+  syncInspector(b);
+  drawAllOverlays();
+}
+function closeInspector() { selectedBlock = null; syncInspector(null); drawAllOverlays(); }
+function startDragOrResize(ev, b, el, mode) {
+  ev.stopPropagation();
+  const sx = ev.clientX, sy = ev.clientY, orig = [...b.layout_bbox];
+  let moved = false;
+  const onMove = (me) => {
+    const dx = (me.clientX - sx) / viewScale, dy = (me.clientY - sy) / viewScale;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) moved = true;
+    const nb = [...orig];
+    if (mode === "move") { nb[0] += dx; nb[2] += dx; nb[1] += dy; nb[3] += dy; }
+    if (mode.includes("e")) nb[2] = Math.max(nb[0] + 12, orig[2] + dx);
+    if (mode.includes("s")) nb[3] = Math.max(nb[1] + 8, orig[3] + dy);
+    if (mode.includes("w")) nb[0] = Math.min(nb[2] - 12, orig[0] + dx);
+    if (mode.includes("n")) nb[1] = Math.min(nb[3] - 8, orig[1] + dy);
+    b.layout_bbox = nb;
+    el.style.left = (nb[0] * viewScale) + "px"; el.style.top = (nb[1] * viewScale) + "px";
+    el.style.width = ((nb[2] - nb[0]) * viewScale) + "px"; el.style.height = ((nb[3] - nb[1]) * viewScale) + "px";
+  };
+  const onUp = async () => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    if (moved) await sendPatch([{ id: b.id, layout_bbox: b.layout_bbox }]);
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+}
+
+async function sendPatch(blocks) {
+  try {
+    const res = await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ir_revision: irDoc.ir_revision, blocks }),
+    });
+    const data = await res.json();
+    if (!res.ok) return setStatus("保存失败: " + (data.message || res.status));
+    irDoc.ir_revision = data.ir_revision;
+    for (const up of data.updated_pages) {
+      const idx = irDoc.pages.findIndex(p => p.page_index === up.page_index);
+      if (idx >= 0) irDoc.pages[idx] = up;
+      if (selectedBlock) {
+        const nb = up.blocks.find(x => x.id === selectedBlock.id);
+        if (nb) { selectedBlock = nb; syncInspector(nb); }
+      }
+      if (data.base_pdf_updated) {
+        const img = document.getElementById(`right-img-${up.page_index}`);
+        if (img) img.src = `/api/v1/jobs/${jobId}/pages/${up.page_index}/image?variant=base&lang=${encodeURIComponent(dstLang)}&scale=${IMG_SCALE}&t=${Date.now()}`;
+      }
+      drawPageOverlay(up);
+    }
+    updateWarnBadge();
+  } catch (err) { setStatus("微调请求异常: " + err.message); }
+}
+
+document.getElementById("insText").addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); applyInspectorText(); }
+});
+async function applyInspectorText() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, dst_text: document.getElementById("insText").value }]); }
+async function adjustFont(delta) {
+  if (!selectedBlock) return;
+  const cur = selectedBlock.typeset_result ? selectedBlock.typeset_result.fitted_font_size : selectedBlock.style.font_size;
+  await sendPatch([{ id: selectedBlock.id, font_size: Math.max(4.0, Math.round((cur + delta) * 10) / 10) }]);
+}
+async function adjustLH(delta) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, line_height: Math.max(1.0, selectedBlock.style.line_height + delta) }]); }
+async function setAlign(align) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, align }]); }
+async function toggleLock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, locked: !selectedBlock.locked }]); }
+async function resetAutoFit() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, reset_auto_fit: true }]); }
+async function nudgeBlock(dx, dy, dw, dh) {
+  if (!selectedBlock) return;
+  const b = [...selectedBlock.layout_bbox];
+  b[0] += dx; b[1] += dy; b[2] = Math.max(b[0] + 12, b[2] + dx + dw); b[3] = Math.max(b[1] + 8, b[3] + dy + dh);
+  await sendPatch([{ id: selectedBlock.id, layout_bbox: b }]);
+}
+async function retranslateSelected() {
+  if (!selectedBlock) return;
+  try {
+    setStatus(`AI 重译 ${selectedBlock.id}...`);
+    const res = await fetch(`/api/v1/jobs/${jobId}/blocks/${selectedBlock.id}/retranslate`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lang: dstLang, instruction: "concise to fit original box cleanly" }),
+    });
+    const data = await res.json();
+    if (!res.ok) return setStatus("重译失败: " + (data.message || res.status));
+    irDoc.ir_revision = data.ir_revision;
+    for (const p of irDoc.pages) {
+      const i = p.blocks.findIndex(x => x.id === data.block.id);
+      if (i >= 0) { p.blocks[i] = data.block; selectBlock(data.block); break; }
+    }
+    setStatus("重译完成");
+  } catch (err) { setStatus("重译异常: " + err.message); }
+}
+
+document.getElementById("btnWarn").onclick = () => {
+  const els = Array.from(document.querySelectorAll(".dst-box.warn"));
+  if (!els.length) return;
+  const el = els[warnCursor % els.length]; warnCursor++;
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  const blk = irDoc.pages.flatMap(p => p.blocks).find(b => b.id === el.dataset.blockId);
+  if (blk) selectBlock(blk);
+};
+
+document.getElementById("btnStart").onclick = async () => {
+  const file = document.getElementById("pdfFile").files[0];
+  if (!file) return alert("请先选择 PDF 文件");
+  if (activeES) { activeES.close(); activeES = null; }
+  closeInspector();
+  dstLang = document.getElementById("dstLang").value;
+  const fd = new FormData();
+  fd.append("file", file); fd.append("dst_lang", dstLang);
+  fd.append("preset", document.getElementById("preset").value);
+  fd.append("pages", document.getElementById("pagesSpec").value);
+  document.getElementById("btnExport").disabled = true;
+  document.getElementById("btnStart").disabled = true;
+  setStatus("正在剥离底板并解析...");
+  try {
+    const res = await fetch("/api/v1/jobs", { method: "POST", body: fd });
+    const job = await res.json();
+    if (!res.ok) { document.getElementById("btnStart").disabled = false; return setStatus("解析失败: " + (job.message || res.status)); }
+    jobId = job.job_id;
+    pagesMetaCache = job.pages_meta || [];
+    computeViewScale(pagesMetaCache);
+    buildPageContainers(pagesMetaCache, leftPane, "left", "source");
+    buildPageContainers(pagesMetaCache, rightPane, "right", "base");
+    irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
+    drawAllOverlays();
+    setStatus(`底板就绪 (${job.page_count} 页)，正在启动翻译...`);
+
+    const donePages = new Set();
+    const es = new EventSource(`/api/v1/jobs/${jobId}/events?lang=${encodeURIComponent(dstLang)}`);
+    activeES = es;
+    es.addEventListener("stage_changed", (ev) => {
+      const st = JSON.parse(ev.data).stage;
+      const map = { prescan_glossary: "正在抽取文档术语表...", translating_pages: "正在并发翻译各页...", pass6_translate: "正在初始化翻译队列..." };
+      if (map[st]) setStatus(map[st]);
+    });
+    es.addEventListener("page_ready", (ev) => {
+      const d = JSON.parse(ev.data); donePages.add(d.page_index);
+      if (irDoc && irDoc.pages && d.page) {
+        const idx = irDoc.pages.findIndex(p => p.page_index === d.page_index);
+        if (idx >= 0) irDoc.pages[idx] = d.page;
+        drawPageOverlay(d.page); updateWarnBadge();
+      }
+      setStatus(`已完成翻译 ${donePages.size} / ${job.page_count} 页`);
+    });
+    es.addEventListener("job_completed", async () => {
+      es.close(); activeES = null;
+      irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
+      drawAllOverlays();
+      document.getElementById("btnExport").disabled = false;
+      document.getElementById("btnStart").disabled = false;
+      setStatus("翻译完成，点击左/右侧任意文本即可编辑");
+    });
+    es.addEventListener("error", (ev) => {
+      if (ev.data) { es.close(); activeES = null; document.getElementById("btnStart").disabled = false; setStatus("翻译出错: " + ev.data); }
+    });
+  } catch (err) { document.getElementById("btnStart").disabled = false; setStatus("请求异常: " + err.message); }
+};
+
+document.getElementById("btnExport").onclick = async () => {
+  if (!jobId) return;
+  try {
+    setStatus("正在重压导出矢量 PDF...");
+    const res = await fetch(`/api/v1/jobs/${jobId}/export`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lang: dstLang, mode: document.getElementById("exportMode").value }),
+    });
+    const data = await res.json();
+    if (!res.ok) return setStatus("导出失败: " + (data.message || res.status));
+    setStatus("导出完成");
+    window.open(data.download_url, "_blank");
+  } catch (err) { setStatus("导出异常: " + err.message); }
+};
+</script>
+</body>
+</html>

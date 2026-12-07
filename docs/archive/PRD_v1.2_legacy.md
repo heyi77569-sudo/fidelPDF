@@ -1,9 +1,13 @@
-# FidelPDF — 核心 PDF 翻译引擎产品需求文档（PRD v1.2）
+# [已归档废弃] FidelPDF — 早期核心引擎草案（Legacy PRD v1.2）
 
-> [!NOTE]
+> [!WARNING]
+> **归档与合规声明（请勿作为现行开发依据）**：
+> 1. 本文档为项目早期单文件草案备份，其 8 步流水线、旧版 IR v1.0 及阶段划分已被现行文档体系完全替代：商业战略请见 [REQUIREMENTS_AND_STRATEGY.md](../REQUIREMENTS_AND_STRATEGY.md)，Phase 1 施工规格请见 [ENGINE_PRD_v1.md](../ENGINE_PRD_v1.md)，分诊与持久层契约请见 [SPEC_PREFLIGHT_AND_IR.md](../SPEC_PREFLIGHT_AND_IR.md)。
+> 2. **开源协议合规勘误**：本历史草案第 5 节曾误将 `DocLayout-YOLO` 标为宽松协议；经合规审计确认 `DocLayout-YOLO` 实为 **`AGPL-3.0`（严禁引入生产依赖）**，现行架构已统一替换为 `PP-DocLayout (Apache 2.0)` / `docling-layout (MIT + Apache 2.0)`。
+
 > - **产品名称**：FidelPDF
 > - **预留域名**：`FidelPDF.glance-tech.cn`
-> - **当前阶段定位**：**纯粹聚焦于核心 PDF 翻译引擎本身**。现阶段**不做任何付费/商业化逻辑，不考虑桌面端封装与云端分布式架构**，集中全部精力将底层解析、排版保真、语义翻译与无损回写做到极致。
+> - **早期阶段定位**：纯粹聚焦于核心 PDF 翻译引擎本身。
 
 ---
 

@@ -3,7 +3,7 @@
 > [!NOTE]
 > - **产品名称**：FidelPDF
 > - **预留域名**：`FidelPDF.glance-tech.cn`
-> - **文档定位**：本文档为**市场需求分析、商业价值评估与多期演进战略（MRD）**。具体的 Phase 1 引擎施工接口、数据结构、算法阈值与异常规范，请查阅 [ENGINE_PRD_v1.md](./ENGINE_PRD_v1.md)。
+> - **文档定位**：本文档为**市场需求分析、商业价值评估与多期演进战略（MRD）**。具体的 Phase 1 引擎施工接口、数据结构、算法阈值与异常规范，请查阅 [ENGINE_PRD_v1.md](./ENGINE_PRD_v1.md)（v1.2）及底层分诊/持久层下钻契约 [SPEC_PREFLIGHT_AND_IR.md](./SPEC_PREFLIGHT_AND_IR.md)（v1.2）。
 
 ---
 

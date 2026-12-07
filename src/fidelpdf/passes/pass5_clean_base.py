@@ -1,0 +1,565 @@
+"""Pass 5: CleanBaseExtractor (per-glyph -Width TJ surgery, CoW XObjects, inline math XObjects)."""
+
+from __future__ import annotations
+
+import decimal
+import io
+from pathlib import Path
+from typing import Any, Optional
+
+import pikepdf
+from PIL import Image
+
+from fidelpdf.geometry import Matrix, bbox_ioa, pdf_to_visual_bbox
+from fidelpdf.ir.schema import BlockIR, PageIR, StreamOpRef, TJSliceItem
+from fidelpdf.passes.pass2_parser import is_pdf_number
+from fidelpdf.pdfium_guard import render_page_png
+from fidelpdf.vision.ocr_inpaint import inpaint_page_image, replace_page_with_raster_image
+
+
+def _split_string_element(
+    raw_bytes: bytes,
+    deleted_items: list[TJSliceItem],
+) -> list[Any]:
+    """Split a pikepdf.String into kept byte chunks and -Width Decimal offsets."""
+    if not deleted_items:
+        return [pikepdf.String(raw_bytes)]
+    bpc = 2 if any(it.bytes_per_char == 2 for it in deleted_items) and len(raw_bytes) % 2 == 0 else 1
+    total_codes = len(raw_bytes) // bpc
+    if total_codes == 0:
+        return [pikepdf.String(raw_bytes)]
+
+    del_by_idx = {it.code_index: it for it in deleted_items}
+    # If all codes deleted, emit empty string + single negative width compensation
+    if len(del_by_idx) >= total_codes:
+        total_comp = sum((it.width_raw * 1000.0 / max(it.em_scale, 1e-6)) for it in del_by_idx.values())
+        return [pikepdf.String(b""), decimal.Decimal(str(round(-total_comp, 3)))]
+
+    out: list[Any] = []
+    kept_buf = bytearray()
+    del_comp = 0.0
+
+    def flush_kept() -> None:
+        if kept_buf:
+            out.append(pikepdf.String(bytes(kept_buf)))
+            kept_buf.clear()
+
+    def flush_del() -> None:
+        nonlocal del_comp
+        if abs(del_comp) > 1e-6:
+            out.append(decimal.Decimal(str(round(-del_comp, 3))))
+            del_comp = 0.0
+
+    for c_idx in range(total_codes):
+        chunk = raw_bytes[c_idx * bpc : (c_idx + 1) * bpc]
+        if c_idx in del_by_idx:
+            flush_kept()
+            it = del_by_idx[c_idx]
+            del_comp += it.width_raw * 1000.0 / max(it.em_scale, 1e-6)
+        else:
+            flush_del()
+            kept_buf.extend(chunk)
+    flush_kept()
+    flush_del()
+    return out
+
+
+def _apply_deletions_to_stream(
+    stream_source: Any,
+    op_deletions: dict[int, list[TJSliceItem]],
+    neutralize_paint_ops: set[int] | None = None,
+    parsed_ops: list[Any] | None = None,
+) -> bytes | None:
+    """Apply glyph-level deletions + -Width compensation (and faux-bold path neutralization)."""
+    if not op_deletions and not neutralize_paint_ops:
+        return None
+    ops = parsed_ops if parsed_ops is not None else pikepdf.parse_content_stream(stream_source)
+    new_ops: list[tuple[list[Any], pikepdf.Operator]] = []
+    modified = False
+    neutralize = neutralize_paint_ops or set()
+
+    for op_idx, inst in enumerate(ops):
+        op_name = str(inst.operator)
+        args = list(inst.operands)
+        if op_idx in neutralize and not op_deletions.get(op_idx):
+            new_ops.append(([], pikepdf.Operator("n")))
+            modified = True
+            continue
+        items = op_deletions.get(op_idx)
+        if not items:
+            new_ops.append((args, inst.operator))
+            continue
+
+        if op_name == "TJ" and len(args) >= 1 and isinstance(args[0], pikepdf.Array):
+            arr = list(args[0])
+            by_elem: dict[int, list[TJSliceItem]] = {}
+            for it in items:
+                if it.elem_index >= 0:
+                    by_elem.setdefault(it.elem_index, []).append(it)
+            for elem_idx in sorted(by_elem.keys(), reverse=True):
+                if 0 <= elem_idx < len(arr) and isinstance(arr[elem_idx], pikepdf.String):
+                    replacement = _split_string_element(bytes(arr[elem_idx]), by_elem[elem_idx])
+                    arr[elem_idx : elem_idx + 1] = replacement
+                    modified = True
+            # Merge consecutive numbers in TJ array for cleaner stream
+            merged_arr: list[Any] = []
+            for el in arr:
+                if is_pdf_number(el) and merged_arr and is_pdf_number(merged_arr[-1]):
+                    merged_arr[-1] = decimal.Decimal(str(round(float(merged_arr[-1]) + float(el), 3)))
+                else:
+                    merged_arr.append(el)
+            new_ops.append(([pikepdf.Array(merged_arr)], inst.operator))
+        elif op_name in ("Tj", "'", '"'):
+            str_idx = 2 if op_name == '"' else 0
+            if len(args) > str_idx and isinstance(args[str_idx], pikepdf.String):
+                if op_name == "'":
+                    new_ops.append(([], pikepdf.Operator("T*")))
+                elif op_name == '"':
+                    new_ops.append(([args[0]], pikepdf.Operator("Tw")))
+                    new_ops.append(([args[1]], pikepdf.Operator("Tc")))
+                    new_ops.append(([], pikepdf.Operator("T*")))
+                tj_parts = _split_string_element(bytes(args[str_idx]), items)
+                new_ops.append(([pikepdf.Array(tj_parts)], pikepdf.Operator("TJ")))
+                modified = True
+            else:
+                new_ops.append((args, inst.operator))
+        else:
+            new_ops.append((args, inst.operator))
+
+    if not modified:
+        return None
+    return pikepdf.unparse_content_stream(new_ops)
+
+
+def _count_form_refs(pdf: pikepdf.Pdf) -> dict[tuple[int, int], int]:
+    counts: dict[tuple[int, int], int] = {}
+
+    def walk_res(res: Any, page_seen: set[tuple[int, int]]) -> None:
+        if not isinstance(res, pikepdf.Dictionary):
+            return
+        xobjs = res.get("/XObject")
+        if not isinstance(xobjs, pikepdf.Dictionary):
+            return
+        for _, xobj in xobjs.items():
+            if isinstance(xobj, pikepdf.Stream) and str(xobj.get("/Subtype", "")) == "/Form":
+                og = xobj.objgen
+                if og != (0, 0) and og not in page_seen:
+                    page_seen.add(og)
+                    counts[og] = counts.get(og, 0) + 1
+                    walk_res(xobj.get("/Resources"), page_seen)
+
+    for page in pdf.pages:
+        walk_res(page.get("/Resources"), set())
+    return counts
+
+
+def _clone_form_stream(pdf: pikepdf.Pdf, src: pikepdf.Stream) -> pikepdf.Stream:
+    cloned = pdf.make_stream(src.read_bytes())
+    for k, v in src.items():
+        if str(k) not in ("/Length", "/Filter", "/DecodeParms"):
+            cloned[k] = pdf.copy_foreign(v) if getattr(v, "is_indirect", False) else v
+    return cloned
+
+
+def _resolve_writable_form(
+    pdf: pikepdf.Pdf,
+    page: pikepdf.Page,
+    stream_id: str,
+    ref_counts: dict[tuple[int, int], int],
+    already_cloned: set[tuple[int, str]],
+) -> pikepdf.Stream | None:
+    """Walk stream_id like 'main/Fm0/Fm1', performing Copy-on-Write if shared >1 page."""
+    parts = stream_id.split("/")[1:]
+    curr: Any = page
+    for depth, name in enumerate(parts):
+        res = curr.get("/Resources")
+        if not isinstance(res, pikepdf.Dictionary):
+            return None
+        xobjs = res.get("/XObject")
+        if not isinstance(xobjs, pikepdf.Dictionary):
+            return None
+        key = pikepdf.Name("/" + name.lstrip("/"))
+        if key not in xobjs:
+            return None
+        target = xobjs[key]
+        if not isinstance(target, pikepdf.Stream):
+            return None
+        og = target.objgen
+        if ref_counts.get(og, 1) > 1 and (og, stream_id) not in already_cloned:
+            cloned = _clone_form_stream(pdf, target)
+            xobjs[key] = cloned
+            ref_counts[og] = ref_counts.get(og, 1) - 1
+            already_cloned.add((cloned.objgen, stream_id))
+            target = cloned
+        curr = target
+    return curr if isinstance(curr, pikepdf.Stream) else None
+
+
+def _mount_inline_math_xobjects(pdf: pikepdf.Pdf, page: pikepdf.Page, page_ir: PageIR) -> None:
+    """Create private Form XObjects /Fm_{block_id}_keep{n} for inline_formula tokens."""
+    res = page.get("/Resources")
+    if not isinstance(res, pikepdf.Dictionary):
+        res = pikepdf.Dictionary()
+        page["/Resources"] = res
+    if "/XObject" not in res or not isinstance(res["/XObject"], pikepdf.Dictionary):
+        res["/XObject"] = pikepdf.Dictionary()
+    xobjs = res["/XObject"]
+
+    # Cache parsed ops for main stream to copy exact font & glyph bytes
+    try:
+        main_ops = pikepdf.parse_content_stream(page)
+    except Exception:
+        main_ops = []
+
+    for blk in page_ir.blocks:
+        if blk.locked:
+            continue
+        for tok in blk.protected_tokens.values():
+            if tok.kind != "inline_formula" or not tok.xobj_id or not tok.src_op_refs:
+                continue
+            xname = pikepdf.Name("/" + tok.xobj_id.lstrip("/"))
+            if xname in xobjs:
+                continue
+            w = tok.bbox_size[0] if tok.bbox_size and len(tok.bbox_size) >= 2 else 12.0
+            h = tok.bbox_size[1] if tok.bbox_size and len(tok.bbox_size) >= 2 else blk.style.font_size
+            # Find active Tf before the first inline math op_index
+            first_ref = tok.src_op_refs[0]
+            first_op = first_ref.op_indices[0] if first_ref.op_indices else 0
+            font_key = None
+            font_sz = blk.style.font_size
+            if first_ref.stream_id == "main":
+                for oi in range(min(first_op, len(main_ops) - 1), -1, -1):
+                    if str(main_ops[oi].operator) == "Tf" and len(main_ops[oi].operands) >= 2:
+                        font_key = str(main_ops[oi].operands[0])
+                        font_sz = abs(float(main_ops[oi].operands[1])) or font_sz
+                        break
+            # Build compact mini Form XObject drawing the kept formula bytes at (0, 0)
+            glyph_bytes = bytearray()
+            for ref in tok.src_op_refs:
+                if ref.stream_id == "main" and ref.op_indices and ref.tj_slice:
+                    oi = ref.op_indices[0]
+                    if 0 <= oi < len(main_ops):
+                        op_args = main_ops[oi].operands
+                        if str(main_ops[oi].operator) == "TJ" and isinstance(op_args[0], pikepdf.Array):
+                            for sl in ref.tj_slice:
+                                if 0 <= sl.elem_index < len(op_args[0]) and isinstance(op_args[0][sl.elem_index], pikepdf.String):
+                                    rb = bytes(op_args[0][sl.elem_index])
+                                    bpc = sl.bytes_per_char
+                                    glyph_bytes.extend(rb[sl.code_index * bpc : (sl.code_index + 1) * bpc])
+                        elif str(main_ops[oi].operator) == "Tj" and isinstance(op_args[0], pikepdf.String):
+                            rb = bytes(op_args[0])
+                            for sl in ref.tj_slice:
+                                bpc = sl.bytes_per_char
+                                glyph_bytes.extend(rb[sl.code_index * bpc : (sl.code_index + 1) * bpc])
+            if not glyph_bytes or not font_key:
+                continue
+            xstream_ops = [
+                ([], pikepdf.Operator("BT")),
+                ([pikepdf.Name(font_key), decimal.Decimal(str(round(font_sz, 2)))], pikepdf.Operator("Tf")),
+                ([pikepdf.String(bytes(glyph_bytes))], pikepdf.Operator("Tj")),
+                ([], pikepdf.Operator("ET")),
+            ]
+            form = pdf.make_stream(pikepdf.unparse_content_stream(xstream_ops))
+            form["/Type"] = pikepdf.Name("/XObject")
+            form["/Subtype"] = pikepdf.Name("/Form")
+            form["/BBox"] = pikepdf.Array([0, -h * 0.25, w, h * 0.85])
+            if "/Font" in res:
+                form["/Resources"] = pikepdf.Dictionary({"/Font": res["/Font"]})
+            xobjs[xname] = form
+
+
+def _has_hollow_type3_font(page: pikepdf.Page) -> bool:
+    """Detect Figma/Canva-style hollow Type3 fonts whose CharProcs contain only d0/d1 metrics."""
+    res = page.get("/Resources")
+    if not isinstance(res, pikepdf.Dictionary):
+        return False
+    fonts = res.get("/Font")
+    if not isinstance(fonts, pikepdf.Dictionary):
+        return False
+    paint_tokens = {b"f", b"F", b"f*", b"S", b"s", b"B", b"B*", b"b", b"b*", b"Do", b"sh"}
+    for fobj in fonts.values():
+        if not isinstance(fobj, pikepdf.Dictionary) or str(fobj.get("/Subtype", "")) != "/Type3":
+            continue
+        cprocs = fobj.get("/CharProcs")
+        if not isinstance(cprocs, pikepdf.Dictionary) or len(cprocs) < 3:
+            continue
+        sampled = 0
+        painted = False
+        for stream in cprocs.values():
+            if not isinstance(stream, pikepdf.Stream):
+                continue
+            sampled += 1
+            tokens = set(stream.read_bytes().split())
+            if tokens & paint_tokens:
+                painted = True
+                break
+            if sampled >= 8:
+                break
+        if sampled >= 3 and not painted:
+            return True
+    return False
+
+
+def _color_from_ops(op_name: str, args: list[Any], cur: tuple[int, int, int]) -> tuple[int, int, int]:
+    try:
+        nums = [float(a) for a in args if is_pdf_number(a)]
+        if op_name in ("rg",) and len(nums) >= 3:
+            return tuple(int(round(max(0.0, min(1.0, v)) * 255)) for v in nums[:3])  # type: ignore[return-value]
+        if op_name in ("g",) and len(nums) >= 1:
+            g = int(round(max(0.0, min(1.0, nums[0])) * 255))
+            return (g, g, g)
+        if op_name in ("k",) and len(nums) >= 4:
+            c, m, y, k = [max(0.0, min(1.0, v)) for v in nums[:4]]
+            return (
+                int(round(255 * (1.0 - c) * (1.0 - k))),
+                int(round(255 * (1.0 - m) * (1.0 - k))),
+                int(round(255 * (1.0 - y) * (1.0 - k))),
+            )
+        if op_name in ("sc", "scn"):
+            if len(nums) == 3:
+                return tuple(int(round(max(0.0, min(1.0, v)) * 255)) for v in nums)  # type: ignore[return-value]
+            if len(nums) == 1:
+                g = int(round(max(0.0, min(1.0, nums[0])) * 255))
+                return (g, g, g)
+            if len(nums) == 4:
+                c, m, y, k = [max(0.0, min(1.0, v)) for v in nums]
+                return (
+                    int(round(255 * (1.0 - c) * (1.0 - k))),
+                    int(round(255 * (1.0 - m) * (1.0 - k))),
+                    int(round(255 * (1.0 - y) * (1.0 - k))),
+                )
+    except Exception:
+        pass
+    return cur
+
+
+def _find_faux_bold_paint_ops(
+    ops: list[Any],
+    page_ir: PageIR,
+    use_base_locked: bool,
+    has_hollow_type3: bool = False,
+) -> set[int]:
+    """Identify stroked faux-bold outlines & hollow-Type3 filled glyph compound paths."""
+    cbox = (
+        page_ir.crop_box[0],
+        page_ir.crop_box[1],
+        page_ir.crop_box[2],
+        page_ir.crop_box[3],
+    )
+    rot = page_ir.page_rotation
+    ctm = Matrix.identity()
+    fill_rgb: tuple[int, int, int] = (0, 0, 0)
+    stack: list[tuple[Matrix, tuple[int, int, int]]] = []
+    pts: list[tuple[float, float]] = []
+    seg_count = 0
+    has_re = False
+    painted_paths: list[tuple[int, str, tuple[float, float, float, float], int, bool, tuple[int, int, int]]] = []
+
+    for op_idx, inst in enumerate(ops):
+        op_name = str(inst.operator)
+        args = inst.operands
+        if op_name == "q":
+            stack.append((ctm, fill_rgb))
+        elif op_name == "Q":
+            if stack:
+                ctm, fill_rgb = stack.pop()
+        elif op_name in ("rg", "g", "k", "sc", "scn"):
+            fill_rgb = _color_from_ops(op_name, list(args), fill_rgb)
+        elif op_name == "cm" and len(args) == 6:
+            m = Matrix(*(float(x) for x in args))
+            ctm = m.matmul(ctm)
+        elif op_name in ("m", "l") and len(args) == 2:
+            pts.append(ctm.transform_point(float(args[0]), float(args[1])))
+            if op_name == "l":
+                seg_count += 1
+        elif op_name == "c" and len(args) == 6:
+            for k in (0, 2, 4):
+                pts.append(ctm.transform_point(float(args[k]), float(args[k + 1])))
+            seg_count += 1
+        elif op_name in ("v", "y") and len(args) == 4:
+            for k in (0, 2):
+                pts.append(ctm.transform_point(float(args[k]), float(args[k + 1])))
+            seg_count += 1
+        elif op_name == "re" and len(args) == 4:
+            rx, ry, rw, rh = [float(v) for v in args]
+            for px, py in ((rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)):
+                pts.append(ctm.transform_point(px, py))
+            has_re = True
+        elif op_name in ("S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n"):
+            if pts and op_name != "n":
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                vb = pdf_to_visual_bbox((min(xs), min(ys), max(xs), max(ys)), cbox, rot)
+                painted_paths.append((op_idx, op_name, vb, seg_count, has_re, fill_rgb))
+            pts = []
+            seg_count = 0
+            has_re = False
+
+    if not painted_paths:
+        return set()
+
+    neutralize: set[int] = set()
+    for blk in page_ir.blocks:
+        is_locked = blk.base_locked if use_base_locked else blk.locked
+        if is_locked or len(blk.src_bbox) < 4:
+            continue
+        expanded = blk.src_text
+        for k, tok in blk.protected_tokens.items():
+            if tok and tok.text:
+                expanded = expanded.replace(k, tok.text)
+        n_non_ws = sum(1 for ch in expanded if not ch.isspace())
+        if n_non_ws <= 0:
+            continue
+
+        bx0, by0, bx1, by1 = blk.src_bbox[:4]
+        fs = max(blk.style.font_size, 6.0)
+        max_w, max_h = max(fs * 1.8, 28.0), max(fs * 1.6, 26.0)
+        glyph_cands = [
+            p
+            for p in painted_paths
+            if p[1] in ("S", "s")
+            and (
+                not p[4]
+                or ((p[2][2] - p[2][0]) <= fs * 0.9 and (p[2][3] - p[2][1]) <= fs * 0.35)
+            )
+            and p[2][0] >= bx0 - 3.5
+            and p[2][1] >= by0 - 3.5
+            and p[2][2] <= bx1 + 3.5
+            and p[2][3] <= by1 + 3.5
+            and (p[2][2] - p[2][0]) <= max_w
+            and (p[2][3] - p[2][1]) <= max_h
+        ]
+        complex_cands = [p for p in glyph_cands if p[3] >= 6]
+        if len(complex_cands) >= 2 and len(complex_cands) >= max(2, int(n_non_ws * 0.45)):
+            for p in glyph_cands:
+                neutralize.add(p[0])
+            blk.style.is_bold = True
+
+        if has_hollow_type3:
+            bw = max(bx1 - bx0, 6.0)
+            bh = max(by1 - by0, 6.0)
+            blk_pad = (bx0 - 4.0, by0 - 4.0, bx1 + 4.0, by1 + 4.0)
+            filled_cands = [
+                p
+                for p in painted_paths
+                if p[1] in ("f", "F", "f*")
+                and not p[4]
+                and p[3] >= 12
+                and (p[2][2] - p[2][0]) <= bw * 1.30 + 10.0
+                and (p[2][3] - p[2][1]) <= bh * 1.65 + 10.0
+                and bbox_ioa(p[2], blk_pad) >= 0.85
+            ]
+            if filled_cands:
+                for p in filled_cands:
+                    neutralize.add(p[0])
+                for p in filled_cands:
+                    if p[5] != (0, 0, 0):
+                        blk.style.color_rgb = list(p[5])
+                        break
+    return neutralize
+
+
+def _collect_page_deletions(page_ir: PageIR, use_base_locked: bool) -> dict[str, dict[int, list[TJSliceItem]]]:
+    """Group StreamOpRefs to delete by stream_id -> op_index -> list[TJSliceItem]."""
+    per_stream: dict[str, dict[int, list[TJSliceItem]]] = {}
+    for blk in page_ir.blocks:
+        is_locked = blk.base_locked if use_base_locked else blk.locked
+        if is_locked:
+            continue
+        for ref in blk.stream_op_refs:
+            if not ref.op_indices or not ref.tj_slice:
+                continue
+            op_map = per_stream.setdefault(ref.stream_id, {})
+            for op_idx in ref.op_indices:
+                op_map.setdefault(op_idx, []).extend(ref.tj_slice)
+    return per_stream
+
+
+def strip_page_in_pdf(
+    pdf: pikepdf.Pdf,
+    page_idx: int,
+    page_ir: PageIR,
+    ref_counts: dict[tuple[int, int], int],
+    use_base_locked: bool = True,
+    source_ref_path: Optional[Path | str] = None,
+) -> None:
+    """Mutate one page in `pdf` in place to strip unlocked blocks, inpaint OCR raster pages, and mount math XObjects."""
+    if page_ir.preflight.route_channel == "ocr_inpainted":
+        if source_ref_path is None:
+            return
+        png_bytes = render_page_png(source_ref_path, page_idx, scale=2.0)
+        with Image.open(io.BytesIO(png_bytes)) as src_img:
+            clean_img = inpaint_page_image(
+                src_img,
+                page_ir.width,
+                page_ir.height,
+                page_ir.blocks,
+                use_base_locked=use_base_locked,
+            )
+        replace_page_with_raster_image(pdf, page_idx, clean_img, page_ir)
+        return
+    if page_ir.preflight.route_channel != "native_vector":
+        return
+    page = pdf.pages[page_idx]
+    _mount_inline_math_xobjects(pdf, page, page_ir)
+    per_stream = _collect_page_deletions(page_ir, use_base_locked=use_base_locked)
+
+    try:
+        main_ops = list(pikepdf.parse_content_stream(page))
+    except Exception:
+        main_ops = []
+    hollow_t3 = _has_hollow_type3_font(page)
+    faux_bold_ops = _find_faux_bold_paint_ops(
+        main_ops, page_ir, use_base_locked=use_base_locked, has_hollow_type3=hollow_t3
+    )
+
+    if not per_stream and not faux_bold_ops:
+        return
+
+    if "main" in per_stream or faux_bold_ops:
+        new_main = _apply_deletions_to_stream(
+            page,
+            per_stream.get("main", {}),
+            neutralize_paint_ops=faux_bold_ops,
+            parsed_ops=main_ops if main_ops else None,
+        )
+        if new_main is not None:
+            page.Contents = pdf.make_stream(new_main)
+
+    cloned_set: set[tuple[int, str]] = set()
+    for sid, op_map in per_stream.items():
+        if sid == "main":
+            continue
+        target_xobj = _resolve_writable_form(pdf, page, sid, ref_counts, cloned_set)
+        if target_xobj is not None:
+            new_sub = _apply_deletions_to_stream(target_xobj, op_map)
+            if new_sub is not None:
+                target_xobj.write(new_sub)
+
+
+def run_pass5_clean_base(
+    source_ref_path: Path | str,
+    clean_base_path: Path | str,
+    pages_ir: list[PageIR],
+) -> Path:
+    """Generate clean_base.pdf from source_ref.pdf using base_locked flags."""
+    with pikepdf.open(source_ref_path) as pdf:
+        ref_counts = _count_form_refs(pdf)
+        for p_ir in pages_ir:
+            strip_page_in_pdf(pdf, p_ir.page_index, p_ir, ref_counts, use_base_locked=True, source_ref_path=source_ref_path)
+        pdf.save(clean_base_path)
+    return Path(clean_base_path)
+
+
+def rebuild_single_page_base(
+    source_ref_path: Path | str,
+    target_base_path: Path | str,
+    page_ir: PageIR,
+) -> Path:
+    """Fast (<30ms/page) single-page re-strip from source_ref.pdf onto target_base_path."""
+    with pikepdf.open(source_ref_path) as src_pdf, pikepdf.open(target_base_path, allow_overwriting_input=True) as dst_pdf:
+        ref_counts = _count_form_refs(src_pdf)
+        strip_page_in_pdf(src_pdf, page_ir.page_index, page_ir, ref_counts, use_base_locked=False, source_ref_path=source_ref_path)
+        dst_pdf.pages[page_ir.page_index] = src_pdf.pages[page_ir.page_index]
+        dst_pdf.save(target_base_path)
+    return Path(target_base_path)

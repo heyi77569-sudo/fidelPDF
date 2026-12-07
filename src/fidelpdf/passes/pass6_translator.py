@@ -1,0 +1,593 @@
+"""Pass 6: ContextTranslator (OpenAI-compatible & mock providers, glossary pre-scan, validation)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any, Callable, Optional, Protocol
+
+import httpx
+
+from fidelpdf.config import LLMConfig
+from fidelpdf.errors import WARN_PAGE_TRANSLATE_FAILED, WARN_TRANSLATE_FALLBACK
+from fidelpdf.ir.schema import IRDocument, OutlineNode
+
+_KEEP_SPACE_RE = re.compile(r"\{\{\s*(KEEP_\d+)\s*\}\}")
+_NUM_RE = re.compile(
+    r"(?<![A-Za-z_\d.])\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:万|亿|兆|thousand|million|billion))?",
+    re.IGNORECASE,
+)
+
+
+class TranslatorProvider(Protocol):
+    model_name: str
+
+    async def complete(self, system_prompt: str, user_prompt: str) -> str: ...
+
+
+class OpenAICompatibleProvider:
+    """Async OpenAI-compatible chat completion client (pooled keep-alive + non-thinking fast mode)."""
+
+    def __init__(self, config: LLMConfig) -> None:
+        self.config = config
+        self.model_name = config.model
+        self._client: Optional[httpx.AsyncClient] = None
+        self._thinking_supported: bool = bool(config.disable_thinking)
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                trust_env=self.config.trust_env,
+                timeout=self.config.timeout,
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=16),
+            )
+        return self._client
+
+    async def complete(self, system_prompt: str, user_prompt: str) -> str:
+        url = f"{self.config.base_url}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.config.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload: dict[str, Any] = {
+            "model": self.config.model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if self._thinking_supported:
+            payload["enable_thinking"] = False
+            payload["thinking"] = {"type": "disabled"}
+
+        client = self._get_client()
+        resp = await client.post(url, headers=headers, json=payload)
+        if resp.status_code == 400 and self._thinking_supported:
+            self._thinking_supported = False
+            payload.pop("enable_thinking", None)
+            payload.pop("thinking", None)
+            resp = await client.post(url, headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+        return str(data["choices"][0]["message"]["content"])
+
+
+class MockTranslatorProvider:
+    """Deterministic offline provider for CI tests and no-network verification."""
+
+    def __init__(self, target_lang: str = "zh") -> None:
+        self.target_lang = target_lang
+        self.model_name = "mock-deterministic"
+
+    async def complete(self, system_prompt: str, user_prompt: str) -> str:
+        if "terminology extractor" in system_prompt.lower():
+            return json.dumps({"doc_summary": "Technical Document", "glossary": {}}, ensure_ascii=False)
+        if "shorten" in system_prompt.lower():
+            m = re.search(r"TEXT:\s*(.*)", user_prompt, re.S)
+            raw = (m.group(1).strip() if m else user_prompt).strip()
+            keeps = re.findall(r"\{\{KEEP_\d+\}\}", raw)
+            kept_str = " ".join(keeps)
+            return f"Short: {kept_str}".strip()
+
+        # Expect JSON object mapping block_id -> src_text inside user_prompt
+        m = re.search(r"\{.*\}", user_prompt, re.S)
+        if not m:
+            return "{}"
+        src_map: dict[str, str] = json.loads(m.group(0))
+        out: dict[str, str] = {}
+        tag = "[译]" if self.target_lang.startswith("zh") else f"[{self.target_lang}]"
+        for k, v in src_map.items():
+            # Preserve all {{KEEP_n}} placeholders verbatim
+            out[k] = f"{tag} {v}"
+        return json.dumps(out, ensure_ascii=False)
+
+
+def normalize_keep_tokens(text: str) -> str:
+    return _KEEP_SPACE_RE.sub(r"{{\1}}", text)
+
+
+def _extract_numeric_values(text: str) -> list[float]:
+    cleaned = re.sub(r"\{\{KEEP_\d+\}\}", " ", text)
+    vals: list[float] = []
+    for tok in _NUM_RE.findall(cleaned):
+        low = tok.strip().lower()
+        mult = 1.0
+        for suf, m in (
+            ("万", 1e4),
+            ("亿", 1e8),
+            ("兆", 1e12),
+            ("thousand", 1e3),
+            ("million", 1e6),
+            ("billion", 1e9),
+        ):
+            if low.endswith(suf):
+                mult = m
+                low = low[: -len(suf)].strip()
+                break
+        try:
+            vals.append(float(low.replace(",", "")) * mult)
+        except ValueError:
+            pass
+    return vals
+
+
+def _token_literal(tok: Any) -> str:
+    if tok is None:
+        return ""
+    if isinstance(tok, dict):
+        return str(tok.get("text") or "")
+    return str(getattr(tok, "text", "") or "")
+
+
+def validate_translation_detail(
+    src_text: str,
+    dst_text: str,
+    protected_tokens: Optional[dict[str, Any]] = None,
+) -> tuple[bool, str, str]:
+    """Validate & self-heal {{KEEP_n}} preservation and numeric/CJK-magnitude equivalence."""
+    norm_dst = normalize_keep_tokens(dst_text)
+    req_keeps = re.findall(r"\{\{KEEP_\d+\}\}", src_text)
+
+    if protected_tokens:
+        for k in req_keeps:
+            if k in norm_dst:
+                continue
+            lit = _token_literal(protected_tokens.get(k))
+            if lit and lit in norm_dst:
+                norm_dst = norm_dst.replace(lit, k, 1)
+                continue
+            # Also repair if LLM duplicated an identical-value sibling token (e.g. two {{KEEP_0}} instead of {{KEEP_1}})
+            if lit:
+                for k_other, tok_other in protected_tokens.items():
+                    if k_other != k and _token_literal(tok_other) == lit and norm_dst.count(k_other) >= 2:
+                        first_pos = norm_dst.find(k_other)
+                        second_pos = norm_dst.find(k_other, first_pos + len(k_other))
+                        if second_pos >= 0:
+                            norm_dst = norm_dst[:second_pos] + k + norm_dst[second_pos + len(k_other) :]
+                            break
+
+    missing = [k for k in req_keeps if k not in norm_dst]
+    if missing:
+        return False, norm_dst, f"missing placeholders {', '.join(missing)}"
+
+    src_nums = _extract_numeric_values(src_text)
+    if src_nums:
+        dst_nums = _extract_numeric_values(norm_dst)
+        for sv in src_nums:
+            if not any(abs(dv - sv) <= max(1e-3, abs(sv) * 1e-4) for dv in dst_nums):
+                return False, norm_dst, f"missing numeric value {sv:g}"
+    return True, norm_dst, ""
+
+
+def validate_translation(src_text: str, dst_text: str) -> tuple[bool, str]:
+    """Validate {{KEEP_n}} preservation and numeric/CJK-magnitude equivalence."""
+    ok, norm, _ = validate_translation_detail(src_text, dst_text)
+    return ok, norm
+
+
+def _extract_json_object(raw: str) -> dict[str, str]:
+    txt = raw.strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.S).strip()
+    try:
+        parsed = json.loads(txt)
+        if isinstance(parsed, dict):
+            return {str(k): str(v) for k, v in parsed.items()}
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", txt, re.S)
+    if m:
+        parsed = json.loads(m.group(0))
+        if isinstance(parsed, dict):
+            return {str(k): str(v) for k, v in parsed.items()}
+    raise ValueError("LLM response did not contain a valid JSON object")
+
+
+def _split_flow_translation(text: str, ratios: list[float]) -> list[str]:
+    """Split merged flow_link translation by ratios at word/punctuation boundaries, never cutting {{KEEP_n}}."""
+    if len(ratios) <= 1:
+        return [text]
+    # Protect {{KEEP_n}} spans as atomic ranges
+    protected = [(m.start(), m.end()) for m in re.finditer(r"\{\{KEEP_\d+\}\}", text)]
+
+    def is_inside_protected(idx: int) -> bool:
+        return any(s < idx < e for s, e in protected)
+
+    total_len = len(text)
+    if total_len == 0:
+        return [""] * len(ratios)
+
+    cuts: list[int] = [0]
+    acc = 0.0
+    for r in ratios[:-1]:
+        acc += r
+        target = max(cuts[-1], min(total_len, int(round(acc * total_len))))
+        # Search nearby whitespace or CJK boundary
+        best = target
+        for delta in range(0, min(40, total_len)):
+            for cand in (target + delta, target - delta):
+                if cuts[-1] < cand < total_len and not is_inside_protected(cand):
+                    if text[cand - 1].isspace() or text[cand - 1] in ",.;:，。；：":
+                        best = cand
+                        break
+            else:
+                continue
+            break
+        while best < total_len and is_inside_protected(best):
+            best += 1
+        cuts.append(best)
+    cuts.append(total_len)
+    return [text[cuts[i] : cuts[i + 1]].strip() for i in range(len(ratios))]
+
+
+class _DiskCache:
+    def __init__(self, path: Optional[Path]) -> None:
+        self.path = path
+        self.data: dict[str, str] = {}
+        if path and path.is_file():
+            try:
+                self.data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                self.data = {}
+
+    @staticmethod
+    def make_key(model: str, src: str, dst: str, preset: str, g_hash: str, text: str) -> str:
+        raw = f"{model}|{src}|{dst}|{preset}|{g_hash}|{text}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    def get(self, key: str) -> Optional[str]:
+        return self.data.get(key)
+
+    def put(self, key: str, val: str) -> None:
+        self.data[key] = val
+
+    def flush(self) -> None:
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+async def _call_with_backoff(fn: Callable[[], Any], retries: int = 3) -> Any:
+    delays = [2.0, 5.0, 10.0]
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries):
+        try:
+            return await fn()
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries - 1:
+                await asyncio.sleep(delays[min(attempt, len(delays) - 1)])
+    raise last_exc  # type: ignore[misc]
+
+
+async def _prescan_glossary(
+    ir: IRDocument,
+    provider: TranslatorProvider,
+    user_glossary: Optional[dict[str, str]],
+) -> None:
+    sample_lines: list[str] = [o.src_title for o in ir.outlines[:30]]
+    for page in ir.pages[:3]:
+        for blk in page.blocks[:15]:
+            if not blk.locked and blk.src_text.strip():
+                sample_lines.append(blk.src_text.strip())
+    if sample_lines:
+        sys_p = (
+            "You are a terminology extractor. Return ONLY a JSON object with keys "
+            "`doc_summary` (string) and `glossary` (object mapping 10-40 domain terms "
+            f"from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang}). "
+            "Keep standard alphanumeric sensor, standard, or protocol codes (such as Pt100, HART, RS485) verbatim."
+        )
+        usr_p = "\n".join(sample_lines[:40])
+        try:
+            raw = await _call_with_backoff(lambda: provider.complete(sys_p, usr_p), retries=2)
+            data = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))  # type: ignore[union-attr]
+            if isinstance(data.get("doc_summary"), str):
+                ir.doc_meta.doc_summary = data["doc_summary"]
+            if isinstance(data.get("glossary"), dict):
+                merged = {str(k): str(v) for k, v in data["glossary"].items()}
+                merged.update(ir.doc_meta.glossary)
+                ir.doc_meta.glossary = merged
+        except Exception:
+            pass
+    if user_glossary:
+        ir.doc_meta.glossary.update(user_glossary)
+
+
+async def _translate_outlines(ir: IRDocument, provider: TranslatorProvider) -> None:
+    flat: list[OutlineNode] = []
+
+    def collect(nodes: list[OutlineNode]) -> None:
+        for n in nodes:
+            flat.append(n)
+            collect(n.children)
+
+    collect(ir.outlines)
+    if not flat:
+        return
+    src_map = {n.id: n.src_title for n in flat if n.src_title.strip()}
+    if not src_map:
+        return
+    sys_p = (
+        f"Translate PDF bookmark titles from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang}. "
+        f"Glossary: {json.dumps(ir.doc_meta.glossary, ensure_ascii=False)}. Return ONLY valid JSON mapping the exact same keys."
+    )
+    try:
+        raw = await _call_with_backoff(lambda: provider.complete(sys_p, json.dumps(src_map, ensure_ascii=False)), retries=2)
+        res = _extract_json_object(raw)
+        for n in flat:
+            n.dst_title = res.get(n.id, n.src_title)
+    except Exception:
+        for n in flat:
+            n.dst_title = n.src_title
+
+
+def _estimate_char_budget(blk: Any, target_lang: Optional[str]) -> Optional[int]:
+    """Estimate character budget for tight containers (table cells, titles, headers/footers, single-line)."""
+    src = (getattr(blk, "src_text", "") or "").strip()
+    if len(src) <= 4:
+        return None
+    bbox = getattr(blk, "layout_bbox", None)
+    style = getattr(blk, "style", None)
+    if not bbox or len(bbox) < 4 or style is None:
+        return None
+    bw = max(float(bbox[2]) - float(bbox[0]), 10.0)
+    bh = max(float(bbox[3]) - float(bbox[1]), 8.0)
+    fs = max(float(getattr(style, "font_size", 10.0)), 6.0)
+    role = str(getattr(blk, "block_type", "paragraph"))
+    if role not in ("table_cell", "title", "header", "footer") and bh >= max(fs * 2.4, 18.0):
+        return None
+    est_lines = 1 if bh < fs * 1.9 else max(1, int(bh / (fs * 1.15)))
+    cjk = (target_lang or "").lower().startswith(("zh", "ja", "ko"))
+    avg_cw = fs * (0.95 if cjk else 0.54)
+    raw_cap = int((bw / max(avg_cw, 3.0)) * est_lines * 1.15)
+    return max(raw_cap, 8)
+
+
+async def shorten_text_with_llm(
+    provider: TranslatorProvider,
+    src_text: str,
+    dst_text: str,
+    target_lang: str,
+    max_chars: int,
+    protected_tokens: Optional[dict[str, Any]] = None,
+) -> str:
+    """Tier-4 overflow shortening while preserving all {{KEEP_n}} tokens."""
+    sys_p = (
+        f"Shorten the {target_lang} translation so it fits within {max_chars} characters. "
+        "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim. Return ONLY the shortened text."
+    )
+    usr_p = f"SOURCE: {src_text}\nTEXT: {dst_text}"
+    try:
+        cand = await _call_with_backoff(lambda: provider.complete(sys_p, usr_p), retries=2)
+        cand = cand.strip().strip('"')
+        ok, norm, _ = validate_translation_detail(src_text, cand, protected_tokens=protected_tokens)
+        return norm if ok and norm and len(norm) < len(dst_text) else dst_text
+    except Exception:
+        return dst_text
+
+
+async def retranslate_block_text(
+    provider: TranslatorProvider,
+    ir: IRDocument,
+    src_text: str,
+    instruction: str = "",
+) -> str:
+    sys_p = (
+        f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
+        f"(preset={ir.doc_meta.preset}). Glossary: {json.dumps(ir.doc_meta.glossary, ensure_ascii=False)}. "
+        "Preserve ALL {{KEEP_n}} placeholders and numbers verbatim. Return ONLY JSON {\"b\": \"...\"}."
+    )
+    if instruction:
+        sys_p += f" Style instruction: {instruction}."
+    raw = await _call_with_backoff(
+        lambda: provider.complete(sys_p, json.dumps({"b": src_text}, ensure_ascii=False)),
+        retries=2,
+    )
+    parsed = _extract_json_object(raw)
+    cand = parsed.get("b", src_text)
+    ok, norm = validate_translation(src_text, cand)
+    return norm if ok else cand
+
+
+async def run_pass6_translate(
+    ir: IRDocument,
+    provider: TranslatorProvider,
+    user_glossary: Optional[dict[str, str]] = None,
+    cache_path: Optional[Path] = None,
+    max_concurrency: int = 4,
+    on_page_done: Optional[Callable[[int], Any]] = None,
+    on_stage: Optional[Callable[[str, dict[str, Any]], Any]] = None,
+) -> IRDocument:
+    """Run Pass 6a (glossary), 6b (concurrent batch translation + flow_link), 6c (outlines)."""
+    cache = _DiskCache(cache_path)
+    if on_stage:
+        on_stage("stage_changed", {"stage": "prescan_glossary", "lang": ir.doc_meta.target_lang})
+    await _prescan_glossary(ir, provider, user_glossary)
+    await _translate_outlines(ir, provider)
+
+    glossary_json = json.dumps(ir.doc_meta.glossary, ensure_ascii=False, sort_keys=True)
+    g_hash = hashlib.sha256(glossary_json.encode("utf-8")).hexdigest()[:12]
+
+    # Collect flow_link groups across pages
+    flow_groups: dict[str, list[tuple[int, Any]]] = {}
+    for page in ir.pages:
+        if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        for blk in page.blocks:
+            if not blk.locked and blk.flow_link is not None:
+                flow_groups.setdefault(blk.flow_link.group_id, []).append((page.page_index, blk))
+
+    sem = asyncio.Semaphore(max(1, max_concurrency))
+    flow_results: dict[str, list[str]] = {}
+
+    async def translate_flow(gid: str, members: list[tuple[int, Any]]) -> None:
+        members.sort(key=lambda t: t[1].flow_link.part_index)
+        merged_src = " ".join(m[1].src_text for m in members)
+        ratios = [m[1].flow_link.char_ratio for m in members]
+        ckey = _DiskCache.make_key(provider.model_name, ir.doc_meta.source_lang, ir.doc_meta.target_lang or "en", ir.doc_meta.preset, g_hash, merged_src)
+        cached = cache.get(ckey)
+        if cached is not None:
+            flow_results[gid] = _split_flow_translation(cached, ratios)
+            return
+        sys_p = (
+            f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
+            f"(domain={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
+            f"Glossary: {glossary_json}. Preserve ALL {{{{KEEP_n}}}} placeholders and numbers verbatim. "
+            'Return ONLY JSON {"flow": "..."}.'
+        )
+        translated = merged_src
+        async with sem:
+            for _ in range(3):
+                try:
+                    raw = await _call_with_backoff(lambda: provider.complete(sys_p, json.dumps({"flow": merged_src}, ensure_ascii=False)), retries=2)
+                    cand = _extract_json_object(raw).get("flow", "")
+                    ok, norm = validate_translation(merged_src, cand)
+                    if ok and norm:
+                        translated = norm
+                        cache.put(ckey, translated)
+                        break
+                except Exception:
+                    pass
+        flow_results[gid] = _split_flow_translation(translated, ratios)
+
+    if flow_groups:
+        await asyncio.gather(*(translate_flow(gid, members) for gid, members in flow_groups.items()))
+
+    if on_stage:
+        on_stage("stage_changed", {"stage": "translating_pages", "lang": ir.doc_meta.target_lang})
+
+    async def translate_page(page_idx: int) -> None:
+        page = ir.pages[page_idx]
+        if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            if on_page_done:
+                on_page_done(page_idx)
+            return
+
+        pending: list[Any] = []
+        for blk in page.blocks:
+            if blk.locked or not blk.src_text.strip():
+                continue
+            if blk.flow_link is not None:
+                parts = flow_results.get(blk.flow_link.group_id, [])
+                if blk.flow_link.part_index < len(parts):
+                    blk.dst_text = parts[blk.flow_link.part_index]
+                else:
+                    blk.dst_text = blk.src_text
+                continue
+            bud = _estimate_char_budget(blk, ir.doc_meta.target_lang)
+            preset_key = f"{ir.doc_meta.preset}|b{bud}" if bud is not None else ir.doc_meta.preset
+            ckey = _DiskCache.make_key(provider.model_name, ir.doc_meta.source_lang, ir.doc_meta.target_lang or "en", preset_key, g_hash, blk.src_text)
+            cached = cache.get(ckey)
+            if cached is not None:
+                blk.dst_text = cached
+            else:
+                pending.append(blk)
+
+        # Translate page batches concurrently under shared semaphore
+        batches = [pending[start : start + 15] for start in range(0, len(pending), 15)]
+
+        async def run_batch(batch: list[Any]) -> None:
+            req_map = {b.id: b.src_text for b in batch}
+            budgets: dict[str, int] = {}
+            for b in batch:
+                bud = _estimate_char_budget(b, ir.doc_meta.target_lang)
+                if bud is not None:
+                    budgets[b.id] = bud
+            budget_hint = (
+                f" Keep translations concise for tight boxes (max chars per block ID): {json.dumps(budgets, ensure_ascii=False)}."
+                if budgets
+                else ""
+            )
+            sys_p = (
+                f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
+                f"(preset={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
+                f"Glossary: {glossary_json}. "
+                "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
+                f"{budget_hint} "
+                "Return ONLY a valid JSON object mapping the EXACT same block IDs."
+            )
+            try:
+                async with sem:
+                    raw = await _call_with_backoff(
+                        lambda: provider.complete(sys_p, json.dumps(req_map, ensure_ascii=False)),
+                        retries=3,
+                    )
+                res_map = _extract_json_object(raw)
+            except Exception:
+                if WARN_PAGE_TRANSLATE_FAILED not in page.runtime_warnings:
+                    page.runtime_warnings.append(WARN_PAGE_TRANSLATE_FAILED)
+                for b in batch:
+                    b.dst_text = b.src_text
+                    if WARN_TRANSLATE_FALLBACK not in b.warnings:
+                        b.warnings.append(WARN_TRANSLATE_FALLBACK)
+                return
+
+            for b in batch:
+                cand = res_map.get(b.id)
+                ok, norm, reason = (
+                    validate_translation_detail(b.src_text, cand, b.protected_tokens)
+                    if cand is not None
+                    else (False, "", "missing block ID in JSON output")
+                )
+                if not ok:
+                    for _ in range(2):
+                        try:
+                            retry_sys = (
+                                f"{sys_p} Previous output was rejected ({reason}). "
+                                "You MUST include every exact {{KEEP_n}} placeholder and numeric value."
+                            )
+                            async with sem:
+                                r_raw = await _call_with_backoff(
+                                    lambda rs=retry_sys: provider.complete(rs, json.dumps({b.id: b.src_text}, ensure_ascii=False)),
+                                    retries=2,
+                                )
+                            r_map = _extract_json_object(r_raw)
+                            r_cand = r_map.get(b.id, "")
+                            ok, norm, reason = validate_translation_detail(b.src_text, r_cand, b.protected_tokens)
+                            if ok and norm:
+                                break
+                        except Exception:
+                            pass
+                if ok and norm:
+                    b.dst_text = norm
+                    b_bud = budgets.get(b.id)
+                    p_key = f"{ir.doc_meta.preset}|b{b_bud}" if b_bud is not None else ir.doc_meta.preset
+                    ckey = _DiskCache.make_key(provider.model_name, ir.doc_meta.source_lang, ir.doc_meta.target_lang or "en", p_key, g_hash, b.src_text)
+                    cache.put(ckey, norm)
+                else:
+                    b.dst_text = b.src_text
+                    if WARN_TRANSLATE_FALLBACK not in b.warnings:
+                        b.warnings.append(WARN_TRANSLATE_FALLBACK)
+
+        if batches:
+            await asyncio.gather(*(run_batch(b) for b in batches))
+        if on_page_done:
+            on_page_done(page_idx)
+
+    await asyncio.gather(*(translate_page(i) for i in range(len(ir.pages))))
+    cache.flush()
+    return ir

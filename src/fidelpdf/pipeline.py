@@ -1,0 +1,526 @@
+"""FidelPDFEngine: 9-pass compiler pipeline orchestrator & incremental edit API."""
+
+from __future__ import annotations
+
+import asyncio
+import gc
+import os
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import pikepdf
+import pypdfium2 as pdfium
+
+from fidelpdf.config import LLMConfig
+from fidelpdf.errors import ERR_BLOCK_NOT_FOUND, WARN_OVERFLOW, FidelPDFError
+from fidelpdf.geometry import visual_dimensions
+from fidelpdf.ir.schema import DocMeta, IRDocument, PageIR
+from fidelpdf.ir.workspace import JobWorkspace
+from fidelpdf.pdfium_guard import PDFIUM_LOCK
+from fidelpdf.passes.pass0_gatekeeper import run_pass0_gatekeeper
+from fidelpdf.passes.pass1_preflight import preflight_page
+from fidelpdf.passes.pass2_parser import parse_page_stream_and_layout
+from fidelpdf.passes.pass3_layout import finalize_cross_page_layout, rebuild_page_blocks
+from fidelpdf.passes.pass4_guard import apply_pass4_guard
+from fidelpdf.passes.pass5_clean_base import rebuild_single_page_base, run_pass5_clean_base
+from fidelpdf.passes.pass6_translator import (
+    MockTranslatorProvider,
+    OpenAICompatibleProvider,
+    TranslatorProvider,
+    retranslate_block_text,
+    run_pass6_translate,
+    shorten_text_with_llm,
+)
+from fidelpdf.passes.pass7_typesetter import run_pass7_typeset, typeset_page
+from fidelpdf.passes.pass9_writer import run_pass9_write
+from fidelpdf.vision.layout_detector import detect_layout_pil, vision_layout_available
+from fidelpdf.vision.ocr_inpaint import extract_ocr_blocks_from_pil, vision_ocr_available
+
+
+def parse_page_range(spec: Optional[str], page_count: int) -> Optional[set[int]]:
+    """Parse 1-based range string like '1-3,5' into 0-based page indices."""
+    if not spec or not spec.strip():
+        return None
+    pages: set[int] = set()
+    for part in spec.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        if "-" in p:
+            a_s, b_s = p.split("-", 1)
+            a = max(1, int(a_s))
+            b = min(page_count, int(b_s))
+            for k in range(a, b + 1):
+                pages.add(k - 1)
+        else:
+            k = int(p)
+            if 1 <= k <= page_count:
+                pages.add(k - 1)
+    return pages
+
+
+def build_provider(
+    provider_name: str = "openai",
+    target_lang: str = "zh",
+    model: Optional[str] = None,
+    llm_config: Optional[LLMConfig] = None,
+) -> TranslatorProvider:
+    if provider_name == "mock":
+        return MockTranslatorProvider(target_lang=target_lang)
+    cfg = llm_config or LLMConfig.from_env()
+    if model:
+        cfg.model = model
+    if not cfg.api_key:
+        raise ValueError("Missing FIDELPDF_API_KEY / OPENAI_API_KEY for OpenAI-compatible provider")
+    return OpenAICompatibleProvider(cfg)
+
+
+EventCallback = Optional[Callable[[str, dict[str, Any]], Any]]
+
+_UI_BLOCK_EXCLUDE = {
+    "stream_op_refs": True,
+    "protected_tokens": {"__all__": {"src_op_refs": True}},
+}
+
+
+def serialize_page_for_ui(page: PageIR) -> dict[str, Any]:
+    return page.model_dump(exclude={"blocks": {"__all__": _UI_BLOCK_EXCLUDE}})
+
+
+def serialize_ir_for_ui(ir: IRDocument) -> dict[str, Any]:
+    return ir.model_dump(exclude={"pages": {"__all__": {"blocks": {"__all__": _UI_BLOCK_EXCLUDE}}}})
+
+
+class FidelPDFEngine:
+    """High-level orchestrator for Pass 0..9, incremental patch_ir, and multi-language export."""
+
+    def parse(
+        self,
+        input_pdf: Path | str,
+        workspace_dir: Path | str,
+        job_id: Optional[str] = None,
+        src_lang: str = "auto",
+        preset: str = "general",
+        pages_spec: Optional[str] = None,
+        custom_guard_patterns: Optional[list[str]] = None,
+        on_event: EventCallback = None,
+        use_vision_layout: Optional[bool] = None,
+        use_vision_ocr: Optional[bool] = None,
+    ) -> IRDocument:
+        jid = job_id or f"job_{uuid.uuid4().hex[:10]}"
+        ws = JobWorkspace(workspace_dir)
+        vision_on = (
+            use_vision_layout
+            if use_vision_layout is not None
+            else (os.getenv("FIDELPDF_VISION_LAYOUT", "1") != "0")
+        ) and vision_layout_available()
+        ocr_on = (
+            use_vision_ocr
+            if use_vision_ocr is not None
+            else (os.getenv("FIDELPDF_VISION_OCR", "1") != "0")
+        ) and vision_ocr_available()
+        if on_event:
+            on_event("stage_changed", {"stage": "pass0_gatekeeper"})
+        doc_preflight, outlines, page_count = run_pass0_gatekeeper(input_pdf, ws)
+        target_pages = parse_page_range(pages_spec, page_count)
+
+        if on_event:
+            on_event("stage_changed", {"stage": "pass1_to_4_parse"})
+
+        pages_ir: list[PageIR] = []
+        batch_size = 20 if doc_preflight.chunked_execution else page_count
+        src_str = str(ws.source_ref_path)
+
+        for start in range(0, page_count, max(1, batch_size)):
+            end = min(page_count, start + max(1, batch_size))
+            with PDFIUM_LOCK:
+                with pikepdf.open(src_str) as pike_pdf:
+                    pdfium_doc = pdfium.PdfDocument(src_str)
+                    try:
+                        for idx in range(start, end):
+                            in_range = target_pages is None or idx in target_pages
+                            p_page = pdfium_doc[idx]
+                            try:
+                                preflight, image_blocks, mbox, cbox, rot = preflight_page(
+                                    idx, pike_pdf.pages[idx], p_page, in_page_range=in_range
+                                )
+                                cbox_t = (cbox[0], cbox[1], cbox[2], cbox[3])
+                                vw, vh = visual_dimensions(cbox_t, rot)
+                                grids = []
+                                blocks = []
+                                if preflight.route_channel == "native_vector":
+                                    chars, vectors = parse_page_stream_and_layout(
+                                        pike_pdf.pages[idx], p_page, cbox_t, rot
+                                    )
+                                    vis_regions = None
+                                    if vision_on:
+                                        bmp = p_page.render(scale=1.5)
+                                        try:
+                                            pil_img = bmp.to_pil().convert("RGB")
+                                        finally:
+                                            bmp.close()
+                                        vis_regions = detect_layout_pil(pil_img, vw, vh)
+                                    grids, blocks = rebuild_page_blocks(
+                                        idx,
+                                        chars,
+                                        vectors,
+                                        visual_regions=vis_regions,
+                                        page_size=(vw, vh),
+                                    )
+                                    p_ir = PageIR(
+                                        page_index=idx,
+                                        width=round(vw, 2),
+                                        height=round(vh, 2),
+                                        media_box=mbox,
+                                        crop_box=cbox,
+                                        page_rotation=rot,
+                                        preflight=preflight,
+                                        image_blocks=image_blocks,
+                                        table_grids=grids,
+                                        blocks=blocks,
+                                    )
+                                    apply_pass4_guard(p_ir, chars, custom_patterns=custom_guard_patterns)
+                                elif preflight.route_channel == "bypass_visual" and ocr_on:
+                                    bmp = p_page.render(scale=2.0)
+                                    try:
+                                        pil_img = bmp.to_pil().convert("RGB")
+                                    finally:
+                                        bmp.close()
+                                    vis_regions = detect_layout_pil(pil_img, vw, vh) if vision_on else None
+                                    src_layer = "ocr_outlined" if preflight.page_type == "outlined_curves" else "ocr_image"
+                                    ocr_blocks = extract_ocr_blocks_from_pil(
+                                        pil_img,
+                                        idx,
+                                        vw,
+                                        vh,
+                                        source_layer=src_layer,
+                                        visual_regions=vis_regions,
+                                    )
+                                    if any(not b.locked for b in ocr_blocks):
+                                        preflight.route_channel = "ocr_inpainted"
+                                        norm_box = [0.0, 0.0, round(vw, 2), round(vh, 2)]
+                                        p_ir = PageIR(
+                                            page_index=idx,
+                                            width=round(vw, 2),
+                                            height=round(vh, 2),
+                                            media_box=list(norm_box),
+                                            crop_box=list(norm_box),
+                                            page_rotation=0,
+                                            preflight=preflight,
+                                            image_blocks=image_blocks,
+                                            blocks=ocr_blocks,
+                                        )
+                                        apply_pass4_guard(p_ir, [], custom_patterns=custom_guard_patterns)
+                                    else:
+                                        p_ir = PageIR(
+                                            page_index=idx,
+                                            width=round(vw, 2),
+                                            height=round(vh, 2),
+                                            media_box=mbox,
+                                            crop_box=cbox,
+                                            page_rotation=rot,
+                                            preflight=preflight,
+                                            image_blocks=image_blocks,
+                                        )
+                                else:
+                                    p_ir = PageIR(
+                                        page_index=idx,
+                                        width=round(vw, 2),
+                                        height=round(vh, 2),
+                                        media_box=mbox,
+                                        crop_box=cbox,
+                                        page_rotation=rot,
+                                        preflight=preflight,
+                                        image_blocks=image_blocks,
+                                    )
+                                pages_ir.append(p_ir)
+                            finally:
+                                p_page.close()
+                    finally:
+                        pdfium_doc.close()
+            if doc_preflight.chunked_execution:
+                gc.collect()
+
+        finalize_cross_page_layout(pages_ir)
+        if on_event:
+            on_event("stage_changed", {"stage": "pass5_clean_base"})
+        run_pass5_clean_base(ws.source_ref_path, ws.shared_clean_base_path, pages_ir)
+
+        base_ir = IRDocument(
+            schema_version="1.2",
+            ir_kind="base_template",
+            ir_revision=1,
+            job_id=jid,
+            doc_meta=DocMeta(
+                source_pdf="source_ref.pdf",
+                clean_base_pdf="clean_base.pdf",
+                source_lang=src_lang,
+                target_lang=None,
+                preset=preset,
+                page_count=page_count,
+                preflight=doc_preflight,
+            ),
+            outlines=outlines,
+            pages=pages_ir,
+        )
+        ws.save_base_ir(base_ir)
+        return base_ir
+
+
+    async def translate_lang_async(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        provider: TranslatorProvider,
+        user_glossary: Optional[dict[str, str]] = None,
+        on_event: EventCallback = None,
+        on_ir_init: Optional[Callable[[IRDocument], Any]] = None,
+        enable_tier4_shorten: Optional[bool] = None,
+    ) -> IRDocument:
+        ws = JobWorkspace(workspace_dir)
+        base_ir = ws.load_base_ir()
+        ir = base_ir.derive_for_language(target_lang, user_glossary)
+        if on_ir_init:
+            on_ir_init(ir)
+        ws.save_lang_ir(target_lang, ir)
+        if on_event:
+            on_event("stage_changed", {"stage": "pass6_translate", "lang": target_lang})
+
+        def _on_page(p_idx: int) -> None:
+            typeset_page(ir.pages[p_idx])
+            if on_event:
+                on_event(
+                    "page_ready",
+                    {"page_index": p_idx, "lang": target_lang, "page": serialize_page_for_ui(ir.pages[p_idx])},
+                )
+
+        max_conc = getattr(getattr(provider, "config", None), "max_concurrency", 8)
+        await run_pass6_translate(
+            ir,
+            provider,
+            user_glossary=user_glossary,
+            cache_path=ws.root / "tx_cache.json",
+            max_concurrency=max_conc,
+            on_page_done=_on_page,
+            on_stage=on_event,
+        )
+        run_pass7_typeset(ir)
+
+        run_shorten = (
+            enable_tier4_shorten
+            if enable_tier4_shorten is not None
+            else getattr(provider, "model_name", "") != "mock-deterministic"
+        )
+        if run_shorten:
+            cands: list[tuple[float, Any, Any, float, float]] = []
+            for p in ir.pages:
+                if p.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+                    continue
+                for b in p.blocks:
+                    if b.locked or not b.dst_text or len(b.dst_text) < 18:
+                        continue
+                    tr = b.typeset_result
+                    if tr is None or tr.warning != WARN_OVERFLOW:
+                        continue
+                    bh = max(b.layout_bbox[3] - b.layout_bbox[1], 8.0)
+                    needed_h = len(tr.lines) * tr.fitted_font_size * tr.fitted_line_height
+                    if needed_h > bh * 1.20 or tr.fitted_font_size < b.style.font_size * 0.65:
+                        cands.append((needed_h / bh, p, b, bh, needed_h))
+            if cands:
+                cands.sort(key=lambda x: x[0], reverse=True)
+                sem = asyncio.Semaphore(max(1, max_conc))
+                touched_pages: set[int] = set()
+
+                async def _shorten_one(p_obj: Any, b_obj: Any, bh_v: float, nh_v: float) -> None:
+                    dst_now = b_obj.dst_text or ""
+                    max_chars = max(10, int(len(dst_now) * min(0.75, bh_v / max(nh_v, 1.0))))
+                    async with sem:
+                        shortened = await shorten_text_with_llm(
+                            provider,
+                            b_obj.src_text,
+                            dst_now,
+                            target_lang,
+                            max_chars,
+                            protected_tokens=b_obj.protected_tokens,
+                        )
+                    if shortened and shortened != dst_now and len(shortened) < len(dst_now):
+                        b_obj.dst_text = shortened
+                        b_obj.warnings = [w for w in b_obj.warnings if w != WARN_OVERFLOW]
+                        touched_pages.add(p_obj.page_index)
+
+                await asyncio.gather(*(_shorten_one(p, b, bh, nh) for _, p, b, bh, nh in cands[:20]))
+                for p_idx in sorted(touched_pages):
+                    typeset_page(ir.pages[p_idx])
+
+        ws.save_lang_ir(target_lang, ir)
+        return ir
+
+    def translate_lang(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        provider: TranslatorProvider,
+        user_glossary: Optional[dict[str, str]] = None,
+        on_event: EventCallback = None,
+    ) -> IRDocument:
+        return asyncio.run(
+            self.translate_lang_async(workspace_dir, target_lang, provider, user_glossary, on_event)
+        )
+
+    def render(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        output_path: Path | str,
+        mode: str = "mono",
+        slice_only: bool = False,
+        encryption: Optional[dict[str, Any]] = None,
+        on_event: EventCallback = None,
+    ) -> Path:
+        ws = JobWorkspace(workspace_dir)
+        ir = ws.load_lang_ir(target_lang)
+        if on_event:
+            on_event("stage_changed", {"stage": "pass7_typeset"})
+        run_pass7_typeset(ir)
+        ws.save_lang_ir(target_lang, ir)
+
+        if on_event:
+            on_event("stage_changed", {"stage": "pass8_9_write"})
+        base_path = ws.active_clean_base_path(ir)
+        out = run_pass9_write(
+            base_path,
+            ws.source_ref_path,
+            ir,
+            output_path,
+            mode=mode,
+            slice_only=slice_only,
+            encryption=encryption,
+        )
+        if on_event:
+            on_event("job_completed", {"output_pdf": str(out), "lang": target_lang})
+        return out
+
+    def patch_ir(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        expected_revision: Optional[int],
+        block_patches: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Apply incremental UI edits with optimistic locking & <30ms CoW single-page lock-restore."""
+        ws = JobWorkspace(workspace_dir)
+        ir = ws.load_lang_ir(target_lang)
+        block_map = {blk.id: (page, blk) for page in ir.pages for blk in page.blocks}
+        touched_pages: set[int] = set()
+        lock_changed_pages: set[int] = set()
+
+        for patch in block_patches:
+            bid = str(patch.get("id", ""))
+            if bid not in block_map:
+                raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Block {bid} not found", 404)
+            page, blk = block_map[bid]
+            touched_pages.add(page.page_index)
+            if "layout_bbox" in patch and isinstance(patch["layout_bbox"], list) and len(patch["layout_bbox"]) == 4:
+                blk.layout_bbox = [float(v) for v in patch["layout_bbox"]]
+                blk.user_edited = True
+            if "dst_text" in patch and patch["dst_text"] is not None:
+                blk.dst_text = str(patch["dst_text"])
+                blk.user_edited = True
+            if "font_size" in patch and patch["font_size"] is not None:
+                blk.style.font_size = max(4.0, float(patch["font_size"]))
+                blk.custom_font_size = True
+                blk.user_edited = True
+            if "line_height" in patch and patch["line_height"] is not None:
+                blk.style.line_height = max(1.0, float(patch["line_height"]))
+                blk.user_edited = True
+            if "align" in patch and patch["align"] in ("left", "center", "right", "justify"):
+                blk.style.align = patch["align"]
+                blk.user_edited = True
+            if patch.get("reset_auto_fit"):
+                blk.custom_font_size = False
+                blk.user_edited = False
+            if "locked" in patch and patch["locked"] is not None:
+                new_lock = bool(patch["locked"])
+                if new_lock != blk.locked:
+                    blk.locked = new_lock
+                    lock_changed_pages.add(page.page_index)
+
+        base_pdf_updated = False
+        if lock_changed_pages:
+            for p_idx in sorted(lock_changed_pages):
+                p_ir = ir.pages[p_idx]
+                p_ir.has_custom_lock_override = any(b.locked != b.base_locked for b in p_ir.blocks)
+            if any(p.has_custom_lock_override for p in ir.pages):
+                target_base = ws.ensure_lang_clean_base(target_lang, ir)
+                for p_idx in sorted(lock_changed_pages):
+                    rebuild_single_page_base(ws.source_ref_path, target_base, ir.pages[p_idx])
+            else:
+                ws.revert_lang_clean_base_if_clean(target_lang, ir)
+                if ws.lang_clean_base_path(target_lang).exists():
+                    for p_idx in sorted(lock_changed_pages):
+                        rebuild_single_page_base(ws.source_ref_path, ws.lang_clean_base_path(target_lang), ir.pages[p_idx])
+            base_pdf_updated = True
+
+        for p_idx in touched_pages:
+            typeset_page(ir.pages[p_idx])
+
+        ws.save_lang_ir(target_lang, ir, expected_revision=expected_revision)
+        return {
+            "ir_revision": ir.ir_revision,
+            "base_pdf_updated": base_pdf_updated,
+            "clean_base_pdf": ir.doc_meta.clean_base_pdf,
+            "updated_pages": [serialize_page_for_ui(ir.pages[i]) for i in sorted(touched_pages)],
+        }
+
+    async def retranslate_block_async(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        block_id: str,
+        instruction: str,
+        provider: TranslatorProvider,
+    ) -> dict[str, Any]:
+        ws = JobWorkspace(workspace_dir)
+        ir = ws.load_lang_ir(target_lang)
+        for page in ir.pages:
+            for blk in page.blocks:
+                if blk.id == block_id:
+                    new_dst = await retranslate_block_text(provider, ir, blk.src_text, instruction=instruction)
+                    blk.dst_text = new_dst
+                    blk.user_edited = True
+                    typeset_page(page)
+                    ir.ir_revision += 1
+                    ws.save_lang_ir(target_lang, ir)
+                    return {"ir_revision": ir.ir_revision, "block": blk.model_dump(exclude=_UI_BLOCK_EXCLUDE)}
+        raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Block {block_id} not found", 404)
+
+    def translate_pdf(
+        self,
+        input_pdf: Path | str,
+        output_pdf: Path | str,
+        workspace_dir: Path | str,
+        src_lang: str = "auto",
+        dst_lang: str = "zh",
+        preset: str = "general",
+        mode: str = "mono",
+        pages_spec: Optional[str] = None,
+        slice_only: bool = False,
+        user_glossary: Optional[dict[str, str]] = None,
+        provider_name: str = "openai",
+        model: Optional[str] = None,
+        encryption: Optional[dict[str, Any]] = None,
+        on_event: EventCallback = None,
+    ) -> Path:
+        self.parse(input_pdf, workspace_dir, src_lang=src_lang, preset=preset, pages_spec=pages_spec, on_event=on_event)
+        provider = build_provider(provider_name=provider_name, target_lang=dst_lang, model=model)
+        self.translate_lang(workspace_dir, dst_lang, provider, user_glossary=user_glossary, on_event=on_event)
+        return self.render(
+            workspace_dir,
+            dst_lang,
+            output_pdf,
+            mode=mode,
+            slice_only=slice_only,
+            encryption=encryption,
+            on_event=on_event,
+        )

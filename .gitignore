@@ -10,3 +10,4 @@ build/
 node_modules/
 .next/
 workspace/
+.pytest_cache/
