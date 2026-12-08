@@ -199,6 +199,7 @@ class BlockIR(BaseModel):
     reading_order: int = 0
     src_bbox: list[float]
     layout_bbox: list[float]
+    ocr_line_bboxes: list[list[float]] = Field(default_factory=list)
     rotation: float = 0.0
     writing_mode: Literal["horizontal", "vertical"] = "horizontal"
     stream_op_refs: list[StreamOpRef] = Field(default_factory=list)
@@ -229,6 +230,7 @@ class PageIR(BaseModel):
     foreground_overlays: list[str] = Field(default_factory=list)
     image_blocks: list[ImageBlock] = Field(default_factory=list)
     table_grids: list[TableGrid] = Field(default_factory=list)
+    h_dividers: list[list[float]] = Field(default_factory=list)
     blocks: list[BlockIR] = Field(default_factory=list)
 
 

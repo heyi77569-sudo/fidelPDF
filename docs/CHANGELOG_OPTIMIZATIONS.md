@@ -1,0 +1,94 @@
+# FidelPDF 改动与优化清单（基于基线 `b590872 init`）
+
+> 本文档按模块完整汇总自初始提交（`b590872`）以来全部 **16 个源码/测试文件（+2780/-287 行级别规模演进）** 的根因定位、通用修复与排版优化细节，每项均附代码定位与回归用例依据。
+
+---
+
+## 一、Pass 2 解析与色彩修复（`src/fidelpdf/passes/pass2_parser.py`）
+
+1. **专色与 Pattern 真实颜色保真**
+   - **问题**：采用 Separation / DeviceN / Pattern / ICC 色彩空间渲染的文本或表头文字颜色在底流读取失真。
+   - **方案**：主轨解析遇非标准 Device 色彩空间时自动标红回落 PDFium `FPDFTextObj_GetFillColor` 真值 RGB（见 `tests/test_milestone1_pillars.py::test_spot_color_preserves_pdfium_rgb_and_records_filled_rect`）。
+2. **底图填充色块与梯度条识别（`FilledRect` & `annotate_block_backgrounds`）**
+   - **问题**：无边框彩色卡片/反白表头缺少矢量线段时，易与相邻文本混并或排版时下滑偏移。
+   - **方案**：在 `_interpret_stream` 收集连续填充色块 `FilledRect`，通过 `annotate_block_backgrounds` 为落于其内的文本块写入 `style.bg_color_rgb`，并与 Pass 7 联动锁定彩色块锚点；同时将着色表格背景框发射为等价 `VectorSegment` 供表格网格检测。
+
+---
+
+## 二、Pass 3 版面重建与视觉融合（`pass3_layout.py` / `pass3_vision_fusion.py`）
+
+1. **统一向量与 OCR 的多栏/表单聚类引擎（`cluster_lines_into_blocks`）**
+   - **问题**：扫描/拍照件按行直出时出现两栏错位交叉（comb interleaving，垂直重叠 `vgap < 0` 强行合段）、表单“键值”列粘连错排，以及无线框照片简历左栏向右漂移进证件照。
+   - **方案**：抽取共用入口 `cluster_lines_into_blocks`；在 `_should_merge_lines` 增加字号容差（`fs_tol`）、RGB 颜色容差（`color_tol`）、键值冒号分割（`_SPEC_KEY_RE`）与严格同行中心对齐（`row_siblings`）防斜线梳齿交叉；在 `cluster_borderless_table_columns` 固定第 0 列左边界（`span_x0 = cx0`）严防拖入空白边距/头像区。
+2. **同行右邻边界锁定与重叠消解（`_resolve_block_overlaps`）**
+   - **问题**：同一行左栏段落向外借宽撞向右邻列；上下堆叠块误走左右劈分。
+   - **方案**：`_emit_region_blocks` 自动按同排右邻左缘收敛 `layout_bbox` 右界；`_resolve_block_overlaps` 先判定 `is_side_by_side` 再决定水平还是垂直拆分；`_absorb_fragment_blocks` 同步保留 `source_layer`、`ocr_line_bboxes` 与 `bg_color_rgb`。
+3. **STIX 学术正文识别与标题/副标题拆分**
+   - **方案**：避免将使用 STIX/Symbol 字体的常规英语/科学词汇误当作整块 `inline_formula`；按字号突变与基线跳跃分离主标题与副标题（见 `test_stix_prose_not_inline_math_and_heading_subtitle_separated`）。
+
+---
+
+## 三、Pass 5 底板清理与矢量/注释手术（`src/fidelpdf/passes/pass5_clean_base.py`）
+
+1. **WPS / Word 假粗体（Faux Bold）与透明蒙版轮廓清理（`_find_faux_bold_paint_ops`）**
+   - **问题**：办公软件导出 PDF 常以 `Tr=0` 正文叠加一次描边路径或透明 `ca=0` + `12+` 段填充轮廓模拟加粗，Pass 5 仅删字流导致 `clean_base.pdf` 残留黑色/彩色轮廓重影，且空心 Type3 字体色彩丢失。
+   - **方案**：扫描 `S/s/f/F/f*` 路径，`ca <= 0.01` 或 `Tr == 3` 叠加 `>= 12` 段路径或匹配字符数的描边轮廓一并置空为 `n`，同步恢复 `style.is_bold = True` 与填充色 `color_rgb`。
+2. **内联文本与超链接下划线精准清理（`is_inline_underline_rect` + `_strip_link_underline_annots`）**
+   - **问题**：英文原文中的内联下划线（如 `Advisor Registration`）与蓝色超链接下划线（如 `www.mcmcontest.org`）为独立矢量 `re f` / `m l S` 或 `/Link` 注释 `/BS /S /U`；删去原字后下划线留在原坐标，导致中文译文被横线贯穿或底下悬空遗留，且长下划线还误混入 `PageIR.h_dividers`。
+   - **方案**：判定位于未锁定原生矢量块内部水平边距与基线下划线纵带内的细水平路径并置空为 `n`；同步过滤 `PageIR.h_dividers`；对 `/Link` 注释清零下划线边宽。**严格豁免保护** `table_grids` 表格框线、段落外通栏分割线及含公式短横线。
+
+---
+
+## 四、视觉 OCR、手写签名保护与光栅底板修复（`vision/ocr_inpaint.py` / `pipeline.py` / `ir/schema.py`）
+
+1. **RapidOCR 参数调优与行框保真（`_get_ocr_engine` / `_quad_line_height`）**
+   - **问题**：默认开启 `use_cls=True` 时，模型会将宽幅正立英文行随机误判翻转 `180°` 导致文字撕裂成乱码（如 `sc=0.53`）；默认 `Det.box_thresh=0.5` 会漏检含长省略号或虚线填空的表单行（如 `I/We, ......, hereby declare that:`）。
+   - **方案**：全局配置 `Global.use_cls=False`、`Det.box_thresh=0.30`、`Det.thresh=0.20`；新增 `_is_valid_ocr_line` 拦截低置信度单字图标与页面边缘重影碎字符；利用四顶点真实旋转边缘计算行高 `_quad_line_height` 并通过垂直墨迹分位数 `_estimate_ink_height_pt` 校准字号，再经 `_harmonize_ocr_font_sizes` 统一正文主体字号。
+2. **手写签名自动识别与锁定保留（`_is_handwritten_signature_line` / `_has_signature_rule_below`）**
+   - **方案**：对印刷体高清晰页面（`page_med_sc >= 0.85`）上出现的低置信度短花体行（结合字高膨胀或下方签字横线探测），自动置为 `base_locked=True, locked=True`，在 `clean_base.pdf` 完整保留手写签名原迹与横线。
+3. **无涂抹表格保色填充与填空横线桥接（`inpaint_page_image` / `_merge_fill_blank_ocr_lines`）**
+   - **问题**：直接大框 TELEA 修复导致表格竖/横线出现灰色涂抹噪斑，且 JPEG 振铃噪点被误判为复杂纹理反色；被 OCR 漏检的短横线把完整一句 `(a)`/`(b)` 割裂并在底图残留贯穿中文的扫描黑线。
+   - **方案**：IR 引入 `BlockIR.ocr_line_bboxes` 做逐行精准边界；`_dominant_bg_color` 按 16-bin 量化 RGB 主簇众数识别均匀/微振铃背景（`bg_frac >= 0.30` 时干净实色填充）；`inpaint_page_image` 外 `3px` 边界仅保留 `table_cell` 边框及向盒外延伸的底线，净除段落内联下划线；`_merge_fill_blank_ocr_lines` 扫描基线横线像素将断句和左缩进横线重连为 `______` 完整语义句。
+4. **PP-DocLayoutV3 视觉障碍物与内嵌图文字补充（`pipeline.py`）**
+   - **方案**：`ocr_inpainted` 页把非文本视觉区（`image`/`chart`/`seal` 等）注入 `PageIR.image_blocks` 作为排版禁区；`native_mixed` 页通过 `extract_embedded_image_prose_blocks` 对海报图/插图内嵌文字 OCR 并由 Pass 5 独立贴片擦除回填。
+
+---
+
+## 五、Pass 6 并发翻译稳定性与多语种校验（`src/fidelpdf/passes/pass6_translator.py`）
+
+1. **防思维链超时、字符预算分批与自动二分拆批（`_build_char_budget_batches` / `run_pass6_translate`）**
+   - **问题**：长段落整页打包或默认开启推理模型 `thinking` 时，易触发超时或 JSON 截断，引起单页失败或回退漏翻；固定块数分批会造成过长或拆散上下文。
+   - **方案**：`OpenAICompatibleProvider` 默认关闭思考模式（遇 `400` 自动降级）；改为按 **段落原子字符预算（`max_chars=2200, max_blocks=10`）** 并发分批，随批传递前批尾部 `180` 字只读语境（`prev_tail`），遇截断/超时异常自动触发递归二分拆批（`mid = len(batch) // 2`）重发。
+2. **多语种数字等价与 OCR 代词误识容错（`validate_translation_detail` / `run_pass6_translate`）**
+   - **问题**：OCR 将 `"I am/We are"` 误识为 `"1 am/We are"` 或将 `"Terminal 2"` 译为 `"二号航站楼"` 后，强数字比对找不到阿拉伯数字 `"1"` / `"2"`，导致多次重试仍将整段优质译文回退为英文原文（`WARN_TRANSLATE_FALLBACK`）。
+   - **方案**：在 `_normalize_ocr_line_text` 与源数字抽离阶段过滤 `1 am` / `1/We`；目标侧补充中文数词（`一~九百九十九`）、英文数词/序数词与字母粘连编号（`T2` → `2`）解析；两次精准重试后若 `{{KEEP_n}}` 占位符 100% 完整且译文有效，不再因软数字失配整段丢弃回退原文。
+
+---
+
+## 六、Pass 7 自适应排版与多语种重排优化（`src/fidelpdf/passes/pass7_typesetter.py`）
+
+1. **硬锚点保护与照片避障（`_is_hard_anchor` / `_non_bg_images`）**
+   - **问题**：表格单元格、带色底纹块以及扫描件印刷框内字段在译文略长时被 `_elastic_push_down` 下推滑出印刷边框；光栅页正文向左/右扩宽会压到人像照。
+   - **方案**：`table_cell` 与 `bg_color_rgb` 块划为硬锚点不可移动；`ocr_inpainted` 页禁止整页下推；扩宽与下扩严格检测 `PageIR.image_blocks` 障碍盒（过滤占页 `> 55%` 的整页底图）。
+2. **右缘窄栏向左借宽与对齐真伪甄别（`_left_horizontal_clearance`）**
+   - **问题**：右侧角色栏（如 `"New Media Operations"`）英文译文比中文长，向右越出页边或被强制折成 3 行，同时传统两端对齐（`justify`）右边缘行易被误标为右对齐。
+   - **方案**：右对齐或右侧角色窄框优先向左侧安全空白区域借宽保持单行优雅呈现，并严格限定右对齐检测条件不误伤两端对齐段落。
+3. **多语种脚本舒适行距（`_script_leading_candidates`）**
+   - **问题**：译文（尤其英文论文译成中文、或德语/阿语混排）若沿用原紧凑行距（`1.05~1.18`）会显得拥挤压迫，而固定 CJK 行距无法覆盖多语言扩展。
+   - **方案**：按译文字符占比自动匹配脚本档位（CJK `>= 1.48`、RTL/Indic/SEA `>= 1.52`、Latin `>= 1.32`）优先试排，空间不足再优雅回退；章节标题后强制保留安全底部间距（`_min_bottom_gap`）。
+4. **安全垂直向上收紧（`_compact_vertical_flow`）**
+   - **问题**：英语原段译成中文后行数减半，原块尾到下一段之间会残留大块空洞，导致“段间空隙比行距还大”。
+   - **方案**：在遵守硬锚点、页眉页脚边带（`_is_margin_band`）、同排水平兄弟对齐与 `_has_vertical_barrier`（表格框/`image_blocks`/`h_dividers`）前提下，平滑向上压缩多余垂直空洞；并在 Pass 7 中引入字符预算提示 `_estimate_char_budget`、德语复合词软断点（`soft_break_morpheme`）与 `Tier 4` LLM 长度精炼。
+
+---
+
+## 七、跨平台字体、渲染稳定性与工作台优化
+
+1. **跨平台字体解析补齐（`src/fidelpdf/fonts/resolver.py`）**
+   - **方案**：补齐 Windows 常用字体路径（`arial.ttf`、`times.ttf`、`cour.ttf`、`msyh.ttc`、`simsun.ttc`、`simhei.ttf` 等）与 macOS / Linux Noto 字体回退链，消除无字形豆腐块。
+2. **PDFium 并发写盘容错（`src/fidelpdf/pdfium_guard.py`）**
+   - **方案**：`_render_cache` 原子写盘时捕获 Windows 高并发下瞬时 `PermissionError` 并安全清理临时文件，避免前端并发拉取预览图报错。
+3. **Web 双栏微调工作台交互增强（`src/fidelpdf/server/static/index.html`）**
+   - **方案**：依据 `style.font_family` 映射衬线/等宽/无衬线字体族与斜体，单行窄框自动垂直居中，当浏览器文字宽度略超盒宽时施加 `0.75~1.0` 横向 `scaleX` 平滑自适应，提升画布与导出成品一致性。
+4. **自动化 QA 门禁（`src/fidelpdf/qa_gate.py` & `cli.py`）**
+   - **方案**：新增 `fidelpdf qa` 子命令与 `evaluate_rendered_pdf` 量化指标（幽灵字符、框重叠、文字碰撞、右界溢出、字号缩放），支撑 CI 与 Golden 回归验证。

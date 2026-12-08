@@ -415,3 +415,267 @@ def test_horizontal_width_hard_invariant_and_right_aligned_column(tmp_path: Path
     finally:
         tp.close()
         doc.close()
+
+
+def test_zero_width_space_inline_code_and_wrapped_list_merge() -> None:
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass3_layout import rebuild_page_blocks
+
+    chars: list[CharMap] = [
+        CharMap(char="•", src_bbox=(68.6, 125.6, 72.5, 129.6), stream_id="main", op_index=0, elem_index=0, code=8226, advance_pt=4.0, width_raw=400, font_size=16.0, baseline_y=132.9, font_family="serif"),
+    ]
+
+    def _add_seq(items: list[tuple[str, float, float, float, str]], y0: float, y1: float, by: float) -> None:
+        for ch, x0, x1, fs, fam in items:
+            chars.append(
+                CharMap(
+                    char=ch,
+                    src_bbox=(x0, y0, x1, y1),
+                    stream_id="main",
+                    op_index=1,
+                    elem_index=len(chars),
+                    code=ord(ch),
+                    advance_pt=(fs * 0.6 if fam == "mono" else (fs if ch == "：" else max(x1 - x0, 0.0))),
+                    width_raw=500,
+                    font_size=fs,
+                    baseline_y=by,
+                    font_family=fam,
+                )
+            )
+
+    _add_seq(
+        [
+            ("m", 93.7, 105.0, 16.0, "sans"),
+            ("a", 106.7, 114.6, 16.0, "sans"),
+            ("c", 115.4, 122.6, 16.0, "sans"),
+            ("O", 123.5, 134.7, 16.0, "sans"),
+            ("S", 136.1, 145.3, 16.0, "sans"),
+            ("：", 149.1, 151.0, 16.0, "sans"),
+            ("双", 162.7, 177.3, 16.0, "sans"),
+            ("击", 179.0, 193.1, 16.0, "sans"),
+            (" ", 179.0, 179.0, 16.0, "sans"),
+            (".", 201.1, 203.6, 14.0, "mono"),
+            ("d", 207.8, 214.0, 14.0, "mono"),
+            ("m", 216.1, 223.1, 14.0, "mono"),
+            (" ", 224.4, 224.4, 16.0, "mono"),
+            ("g", 224.6, 230.9, 14.0, "mono"),
+            ("文", 237.4, 252.0, 16.0, "sans"),
+            ("件", 253.2, 267.9, 16.0, "sans"),
+            ("，", 270.5, 272.8, 16.0, "sans"),
+            ("将", 278.0, 293.0, 16.0, "sans"),
+            ("R", 299.0, 309.0, 16.0, "sans"),
+            ("e", 310.0, 318.0, 16.0, "sans"),
+            ("t", 319.0, 324.0, 16.0, "sans"),
+            ("a", 325.0, 333.0, 16.0, "sans"),
+            ("i", 334.0, 336.0, 16.0, "sans"),
+            ("n", 337.0, 345.0, 16.0, "sans"),
+            ("P", 346.0, 356.0, 16.0, "sans"),
+            ("D", 357.0, 367.0, 16.0, "sans"),
+            ("F", 368.0, 377.0, 16.0, "sans"),
+            ("拖", 383.0, 398.0, 16.0, "sans"),
+            ("入", 399.0, 414.0, 16.0, "sans"),
+            ("A", 420.0, 430.0, 16.0, "sans"),
+            ("p", 431.0, 439.0, 16.0, "sans"),
+            ("p", 440.0, 448.0, 16.0, "sans"),
+            ("s", 449.0, 456.0, 16.0, "sans"),
+            (" ", 457.0, 461.0, 16.0, "sans"),
+            ("文", 462.0, 477.0, 16.0, "sans"),
+        ],
+        120.0,
+        135.0,
+        133.3,
+    )
+    _add_seq(
+        [("件", 93.2, 108.0, 16.0, "sans"), ("夹", 109.5, 123.9, 16.0, "sans")],
+        141.9,
+        156.9,
+        155.3,
+    )
+
+    _, blocks = rebuild_page_blocks(1, chars, [])
+    prose = [b for b in blocks if b.raw_src_text.strip() != "•"]
+    assert len(prose) == 1
+    assert ".dmg" in prose[0].raw_src_text and ".dm g" not in prose[0].raw_src_text
+    assert "文件夹" in prose[0].raw_src_text
+    assert prose[0].style.font_family == "sans"
+    assert prose[0].style.font_size == 16.0
+
+
+def test_multilang_script_leading_and_vertical_compaction() -> None:
+    from fidelpdf.ir.schema import BlockIR, BlockStyle, PageIR, PagePreflight
+    from fidelpdf.passes.pass7_typesetter import _needed_height, _script_leading_candidates, typeset_page
+
+    assert 1.54 in _script_leading_candidates("这是一段中文学术正文。", 1.2)
+    assert 1.48 in _script_leading_candidates("هذه فقرة باللغة العربية للاختبار.", 1.2)
+    assert 1.48 in _script_leading_candidates("นี่คือข้อความภาษาไทยสำหรับการทดสอบ", 1.2)
+    assert 1.38 in _script_leading_candidates("This is an English paragraph.", 1.2)
+
+    page = PageIR(
+        page_index=6,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        h_dividers=[[60.0, 680.0, 520.0]],
+        blocks=[
+            BlockIR(
+                id="p6_b10",
+                block_type="paragraph",
+                src_bbox=[60.0, 471.0, 140.0, 479.0],
+                layout_bbox=[60.0, 471.0, 140.0, 479.0],
+                src_text="2.4.1. General procedures",
+                dst_text="2.4.1. 基本程序",
+                style=BlockStyle(font_family="sans", font_size=8.0, line_height=1.2),
+            ),
+            BlockIR(
+                id="p6_b11",
+                block_type="paragraph",
+                src_bbox=[60.0, 482.0, 520.0, 594.0],
+                layout_bbox=[60.0, 482.0, 520.0, 594.0],
+                src_text="A" * 800,
+                dst_text="从本元分析纳入的研究中提取数据后，我们计算后测效应量，先将控制与处理条件的前测均值分别从各自后测均值中减去以比较不同研究结果并控制偏差。",
+                style=BlockStyle(font_family="sans", font_size=8.0, line_height=1.31),
+            ),
+            BlockIR(
+                id="p6_b12",
+                block_type="paragraph",
+                src_bbox=[60.0, 597.0, 520.0, 646.0],
+                layout_bbox=[60.0, 597.0, 520.0, 646.0],
+                src_text="B" * 350,
+                dst_text="在计算某些后测与维持效应量之前，我们使用程序对条件均值与标准差进行合并计算。",
+                style=BlockStyle(font_family="sans", font_size=8.0, line_height=1.31),
+            ),
+            BlockIR(
+                id="p6_ftr",
+                block_type="paragraph",
+                src_bbox=[60.0, 695.0, 520.0, 710.0],
+                layout_bbox=[60.0, 695.0, 520.0, 710.0],
+                src_text="Footnote below rule.",
+                dst_text="分割线下方脚注保持原位。",
+                style=BlockStyle(font_family="sans", font_size=7.0, line_height=1.2),
+            ),
+        ],
+    )
+    typeset_page(page)
+    b11 = page.blocks[1]
+    b12 = page.blocks[2]
+    ftr = page.blocks[3]
+    assert b11.typeset_result is not None and b11.typeset_result.fitted_line_height >= 1.45
+    used_h = _needed_height(len(b11.typeset_result.lines), b11.typeset_result.fitted_font_size, b11.typeset_result.fitted_line_height)
+    gap_after = b12.layout_bbox[1] - (b11.layout_bbox[1] + used_h)
+    assert gap_after <= 14.0
+    assert b12.layout_bbox[1] < 580.0
+    assert ftr.layout_bbox[1] == 695.0
+
+
+def test_pass6_char_budget_batching_and_binary_split_recovery() -> None:
+    import asyncio
+    import json
+    from fidelpdf.ir.schema import BlockIR, DocMeta, IRDocument, PageIR, PagePreflight
+    from fidelpdf.passes.pass6_translator import _build_char_budget_batches, run_pass6_translate
+
+    blks = [
+        BlockIR(
+            id=f"p0_b{i + 1}",
+            src_bbox=[50.0, 80.0 + i * 20.0, 500.0, 95.0 + i * 20.0],
+            layout_bbox=[50.0, 80.0 + i * 20.0, 500.0, 95.0 + i * 20.0],
+            src_text=f"Paragraph {i + 1}: " + ("Academic evaluation text. " * 14),
+        )
+        for i in range(15)
+    ]
+    batches = _build_char_budget_batches(blks, max_chars=2200, max_blocks=10)
+    assert len(batches) >= 3
+    assert sum(len(b) for b in batches) == 15
+    assert all(sum(len(x.src_text) for x in grp) <= 2200 for grp in batches)
+
+    class _SizeSensitiveProvider:
+        model_name = "split-test"
+
+        async def complete(self, system_prompt: str, user_prompt: str) -> str:
+            if "terminology extractor" in system_prompt.lower():
+                return json.dumps({"doc_summary": "Paper", "glossary": {}})
+            data = json.loads(user_prompt)
+            if len(data) > 3:
+                raise RuntimeError("Simulated truncation / timeout on large batch")
+            return json.dumps({k: f"译文 {k.split('_b')[-1]}" for k in data}, ensure_ascii=False)
+
+    ir = IRDocument(
+        job_id="test_split",
+        doc_meta=DocMeta(source_lang="en", target_lang="zh"),
+        pages=[
+            PageIR(
+                page_index=0,
+                width=595.0,
+                height=842.0,
+                media_box=[0.0, 0.0, 595.0, 842.0],
+                crop_box=[0.0, 0.0, 595.0, 842.0],
+                preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+                blocks=blks,
+            )
+        ],
+    )
+    out = asyncio.run(run_pass6_translate(ir, _SizeSensitiveProvider(), max_concurrency=2))
+    assert all((b.dst_text or "").startswith("译文 ") for b in out.pages[0].blocks)
+    assert all("WARN_TRANSLATE_FALLBACK" not in b.warnings for b in out.pages[0].blocks)
+
+
+def test_validate_translation_multilang_numerals_and_ocr_pronoun_and_soft_fallback() -> None:
+    import asyncio
+    import json
+    from fidelpdf.ir.schema import BlockIR, DocMeta, IRDocument, PageIR, PagePreflight
+    from fidelpdf.passes.pass6_translator import run_pass6_translate, validate_translation_detail
+
+    ok_zh, _, r_zh = validate_translation_detail(
+        "Terminal 2 Automated Storage (T2)",
+        "二号航站楼自动化仓储（T2）",
+    )
+    assert ok_zh and r_zh == "", r_zh
+
+    ok_ocr, _, r_ocr = validate_translation_detail(
+        "3) 1 am/We are *not a Director",
+        "3) 本人/我们并非董事",
+    )
+    assert ok_ocr and r_ocr == "", r_ocr
+
+    bad_mag, _, _ = validate_translation_detail("收入 1.5亿元", "Revenue is 15 million")
+    assert bad_mag is False
+
+    class _SoftNumProvider:
+        model_name = "mock-soft-num"
+
+        async def complete(self, system_prompt: str, user_prompt: str) -> str:
+            if "terminology extractor" in system_prompt.lower():
+                return json.dumps({"doc_summary": "Decl", "glossary": {}})
+            data = json.loads(user_prompt)
+            return json.dumps(
+                {k: "本人/我们确认持股比例达到 {{KEEP_0}} 以上。" for k in data},
+                ensure_ascii=False,
+            )
+
+    blk = BlockIR(
+        id="p0_b1",
+        src_bbox=[72.0, 100.0, 490.0, 130.0],
+        layout_bbox=[72.0, 100.0, 490.0, 130.0],
+        src_text="5) I am/We are not holding {{KEEP_0}} or more.",
+        protected_tokens={"{{KEEP_0}}": {"text": "30%", "kind": "custom"}},
+    )
+    ir = IRDocument(
+        job_id="test_soft_fallback",
+        doc_meta=DocMeta(source_lang="en", target_lang="zh"),
+        pages=[
+            PageIR(
+                page_index=0,
+                width=595.0,
+                height=842.0,
+                media_box=[0.0, 0.0, 595.0, 842.0],
+                crop_box=[0.0, 0.0, 595.0, 842.0],
+                preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+                blocks=[blk],
+            )
+        ],
+    )
+    out = asyncio.run(run_pass6_translate(ir, _SoftNumProvider(), max_concurrency=1))
+    b0 = out.pages[0].blocks[0]
+    assert b0.dst_text == "本人/我们确认持股比例达到 {{KEEP_0}} 以上。"
+    assert "WARN_TRANSLATE_FALLBACK" not in b0.warnings

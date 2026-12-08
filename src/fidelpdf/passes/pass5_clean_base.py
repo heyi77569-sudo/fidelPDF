@@ -10,7 +10,7 @@ from typing import Any, Optional
 import pikepdf
 from PIL import Image
 
-from fidelpdf.geometry import Matrix, bbox_ioa, pdf_to_visual_bbox
+from fidelpdf.geometry import Matrix, bbox_ioa, pdf_to_visual_bbox, visual_to_pdf_point
 from fidelpdf.ir.schema import BlockIR, PageIR, StreamOpRef, TJSliceItem
 from fidelpdf.passes.pass2_parser import is_pdf_number
 from fidelpdf.pdfium_guard import render_page_png
@@ -333,13 +333,58 @@ def _color_from_ops(op_name: str, args: list[Any], cur: tuple[int, int, int]) ->
     return cur
 
 
+def is_inline_underline_rect(
+    vb: tuple[float, float, float, float],
+    page_ir: PageIR,
+    use_base_locked: bool,
+    eff_height: float | None = None,
+) -> bool:
+    """Return True if a thin horizontal vector path is an inline text/link underline inside an unlocked block."""
+    ux0, uy0, ux1, uy1 = vb
+    uw = ux1 - ux0
+    uh = eff_height if eff_height is not None else (uy1 - uy0)
+    if uw < 5.0 or uh > 3.5 or uw < max(uh, 0.2) * 3.0:
+        return False
+
+    uy_mid = 0.5 * (uy0 + uy1)
+    for grid in page_ir.table_grids:
+        if ux0 < grid.bbox[2] + 3.0 and ux1 > grid.bbox[0] - 3.0:
+            for cell in grid.cells:
+                if abs(uy_mid - cell.bbox[1]) <= 2.5 or abs(uy_mid - cell.bbox[3]) <= 2.5:
+                    return False
+
+    for blk in page_ir.blocks:
+        is_locked = blk.base_locked if use_base_locked else blk.locked
+        if is_locked or blk.source_layer != "vector_text" or blk.block_type == "display_math" or len(blk.src_bbox) < 4:
+            continue
+        bx0, by0, bx1, by1 = blk.src_bbox[:4]
+        fs = max(blk.style.font_size, 6.0)
+        if uh > max(2.8, fs * 0.28) or uw < max(5.0, fs * 0.45):
+            continue
+        if ux0 < bx0 - 2.5 or ux1 > bx1 + 2.5:
+            continue
+        y_min = by0 + fs * 0.45
+        y_max = by1 + (1.5 if blk.block_type == "table_cell" else min(3.0, fs * 0.28))
+        if not (y_min <= uy_mid <= y_max):
+            continue
+        if blk.block_type in ("header", "footer") and uw >= page_ir.width * 0.65 and uy0 >= by1 - 0.2:
+            continue
+        if uw <= max(16.0, fs * 1.5) and any(
+            tok and tok.kind == "inline_formula" for tok in blk.protected_tokens.values()
+        ):
+            continue
+        return True
+    return False
+
+
 def _find_faux_bold_paint_ops(
     ops: list[Any],
     page_ir: PageIR,
     use_base_locked: bool,
     has_hollow_type3: bool = False,
+    ext_gs: Any = None,
 ) -> set[int]:
-    """Identify stroked faux-bold outlines & hollow-Type3 filled glyph compound paths."""
+    """Identify faux-bold outlines, hollow-Type3/overlay glyph paths, and inline text/link underlines."""
     cbox = (
         page_ir.crop_box[0],
         page_ir.crop_box[1],
@@ -349,20 +394,36 @@ def _find_faux_bold_paint_ops(
     rot = page_ir.page_rotation
     ctm = Matrix.identity()
     fill_rgb: tuple[int, int, int] = (0, 0, 0)
-    stack: list[tuple[Matrix, tuple[int, int, int]]] = []
+    fill_alpha: float = 1.0
+    text_rmode: int = 0
+    line_width: float = 1.0
+    stack: list[tuple[Matrix, tuple[int, int, int], float, int, float]] = []
     pts: list[tuple[float, float]] = []
     seg_count = 0
     has_re = False
-    painted_paths: list[tuple[int, str, tuple[float, float, float, float], int, bool, tuple[int, int, int]]] = []
+    has_curve = False
+    painted_paths: list[tuple[int, str, tuple[float, float, float, float], int, bool, tuple[int, int, int], float, bool]] = []
+    invisible_text_ops: set[int] = set()
 
     for op_idx, inst in enumerate(ops):
         op_name = str(inst.operator)
         args = inst.operands
         if op_name == "q":
-            stack.append((ctm, fill_rgb))
+            stack.append((ctm, fill_rgb, fill_alpha, text_rmode, line_width))
         elif op_name == "Q":
             if stack:
-                ctm, fill_rgb = stack.pop()
+                ctm, fill_rgb, fill_alpha, text_rmode, line_width = stack.pop()
+        elif op_name == "w" and len(args) >= 1:
+            line_width = abs(float(args[0]))
+        elif op_name == "gs" and len(args) >= 1 and isinstance(ext_gs, pikepdf.Dictionary):
+            gso = ext_gs.get(str(args[0]))
+            if isinstance(gso, pikepdf.Dictionary) and "/ca" in gso:
+                fill_alpha = float(gso["/ca"])
+        elif op_name == "Tr" and len(args) >= 1:
+            text_rmode = int(float(args[0]))
+        elif op_name in ("Tj", "TJ", "'", '"'):
+            if fill_alpha <= 0.01 or text_rmode == 3:
+                invisible_text_ops.add(op_idx)
         elif op_name in ("rg", "g", "k", "sc", "scn"):
             fill_rgb = _color_from_ops(op_name, list(args), fill_rgb)
         elif op_name == "cm" and len(args) == 6:
@@ -376,10 +437,12 @@ def _find_faux_bold_paint_ops(
             for k in (0, 2, 4):
                 pts.append(ctm.transform_point(float(args[k]), float(args[k + 1])))
             seg_count += 1
+            has_curve = True
         elif op_name in ("v", "y") and len(args) == 4:
             for k in (0, 2):
                 pts.append(ctm.transform_point(float(args[k]), float(args[k + 1])))
             seg_count += 1
+            has_curve = True
         elif op_name == "re" and len(args) == 4:
             rx, ry, rw, rh = [float(v) for v in args]
             for px, py in ((rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)):
@@ -390,10 +453,15 @@ def _find_faux_bold_paint_ops(
                 xs = [p[0] for p in pts]
                 ys = [p[1] for p in pts]
                 vb = pdf_to_visual_bbox((min(xs), min(ys), max(xs), max(ys)), cbox, rot)
-                painted_paths.append((op_idx, op_name, vb, seg_count, has_re, fill_rgb))
+                eff_h = vb[3] - vb[1]
+                if op_name in ("S", "s") and not has_re and seg_count <= 2:
+                    ctm_scale = max((ctm.a * ctm.a + ctm.b * ctm.b) ** 0.5, (ctm.c * ctm.c + ctm.d * ctm.d) ** 0.5, 1e-6)
+                    eff_h = max(eff_h, line_width * ctm_scale)
+                painted_paths.append((op_idx, op_name, vb, seg_count, has_re, fill_rgb, eff_h, has_curve))
             pts = []
             seg_count = 0
             has_re = False
+            has_curve = False
 
     if not painted_paths:
         return set()
@@ -435,7 +503,13 @@ def _find_faux_bold_paint_ops(
                 neutralize.add(p[0])
             blk.style.is_bold = True
 
-        if has_hollow_type3:
+        blk_has_invisible_text = any(
+            op_i in invisible_text_ops
+            for ref in blk.stream_op_refs
+            if ref.stream_id == "main"
+            for op_i in ref.op_indices
+        )
+        if has_hollow_type3 or blk_has_invisible_text:
             bw = max(bx1 - bx0, 6.0)
             bh = max(by1 - by0, 6.0)
             blk_pad = (bx0 - 4.0, by0 - 4.0, bx1 + 4.0, by1 + 4.0)
@@ -452,10 +526,23 @@ def _find_faux_bold_paint_ops(
             if filled_cands:
                 for p in filled_cands:
                     neutralize.add(p[0])
+                if blk_has_invisible_text:
+                    blk.style.is_bold = True
                 for p in filled_cands:
                     if p[5] != (0, 0, 0):
                         blk.style.color_rgb = list(p[5])
                         break
+
+    for op_idx, op_name, vb, seg_count, has_re, _fill_rgb, eff_h, has_curve in painted_paths:
+        if has_curve:
+            continue
+        is_underline_shape = (
+            has_re
+            or (op_name in ("S", "s") and seg_count == 1)
+            or (op_name in ("f", "F", "f*", "B", "B*", "b", "b*") and seg_count <= 5)
+        )
+        if is_underline_shape and is_inline_underline_rect(vb, page_ir, use_base_locked, eff_height=eff_h):
+            neutralize.add(op_idx)
     return neutralize
 
 
@@ -473,6 +560,80 @@ def _collect_page_deletions(page_ir: PageIR, use_base_locked: bool) -> dict[str,
             for op_idx in ref.op_indices:
                 op_map.setdefault(op_idx, []).extend(ref.tj_slice)
     return per_stream
+
+
+def _apply_embedded_ocr_patches(
+    pdf: pikepdf.Pdf,
+    page: pikepdf.Page,
+    page_ir: PageIR,
+    use_base_locked: bool = True,
+) -> None:
+    """Erase unlocked embedded-image prose blocks cleanly via small background-colored vector patches."""
+    mbox = [float(x) for x in page.mediabox]
+    cbox = [float(x) for x in page.get("/CropBox", mbox)]
+    cbox_t = (cbox[0], cbox[1], cbox[2], cbox[3])
+    rot = int(page.get("/Rotate", 0) or 0) % 360
+    cmds: list[str] = []
+    for blk in page_ir.blocks:
+        is_locked = blk.base_locked if use_base_locked else blk.locked
+        if is_locked or blk.source_layer != "ocr_image":
+            continue
+        vx0 = max(0.0, blk.src_bbox[0] - 1.5)
+        vy0 = max(0.0, blk.src_bbox[1] - 1.5)
+        vx1 = min(page_ir.width, blk.src_bbox[2] + 1.5)
+        vy1 = min(page_ir.height, blk.src_bbox[3] + 1.5)
+        p0 = visual_to_pdf_point(vx0, vy0, cbox_t, rot)
+        p1 = visual_to_pdf_point(vx1, vy1, cbox_t, rot)
+        px0, py0 = min(p0[0], p1[0]), min(p0[1], p1[1])
+        pw, ph = abs(p1[0] - p0[0]), abs(p1[1] - p0[1])
+        if pw <= 0.5 or ph <= 0.5:
+            continue
+        bg = blk.style.bg_color_rgb or [255, 255, 255]
+        r, g, b = [max(0.0, min(1.0, float(c) / 255.0)) for c in bg[:3]]
+        cmds.append(f"q {r:.4f} {g:.4f} {b:.4f} rg {px0:.3f} {py0:.3f} {pw:.3f} {ph:.3f} re f Q\n")
+    if cmds:
+        page.contents_add(pdf.make_stream("".join(cmds).encode("ascii")))
+
+
+def _strip_link_underline_annots(page: pikepdf.Page, page_ir: PageIR, use_base_locked: bool) -> None:
+    """Clear underline /BS borders on /Link annotations overlapping unlocked native text blocks."""
+    annots = page.get("/Annots")
+    if not isinstance(annots, pikepdf.Array):
+        return
+    cbox = (
+        page_ir.crop_box[0],
+        page_ir.crop_box[1],
+        page_ir.crop_box[2],
+        page_ir.crop_box[3],
+    )
+    rot = page_ir.page_rotation
+    unlocked_boxes = [
+        tuple(b.src_bbox[:4])
+        for b in page_ir.blocks
+        if not (b.base_locked if use_base_locked else b.locked)
+        and b.source_layer == "vector_text"
+        and len(b.src_bbox) >= 4
+    ]
+    if not unlocked_boxes:
+        return
+    for an in annots:
+        annot = an.get_object() if hasattr(an, "get_object") else an
+        if not isinstance(annot, pikepdf.Dictionary) or str(annot.get("/Subtype")) != "/Link":
+            continue
+        bs = annot.get("/BS")
+        if not isinstance(bs, pikepdf.Dictionary) or str(bs.get("/S")) != "/U":
+            continue
+        w_val = float(bs.get("/W", 1))
+        if w_val <= 0:
+            continue
+        rect = annot.get("/Rect")
+        if not rect or len(rect) < 4:
+            continue
+        vals = [float(x) for x in rect[:4]]
+        vb = pdf_to_visual_bbox((min(vals[0], vals[2]), min(vals[1], vals[3]), max(vals[0], vals[2]), max(vals[1], vals[3])), cbox, rot)
+        if any(bbox_ioa(vb, bx) >= 0.35 for bx in unlocked_boxes):
+            bs["/W"] = 0
+            annot["/Border"] = pikepdf.Array([0, 0, 0])
 
 
 def strip_page_in_pdf(
@@ -502,6 +663,7 @@ def strip_page_in_pdf(
         return
     page = pdf.pages[page_idx]
     _mount_inline_math_xobjects(pdf, page, page_ir)
+    _strip_link_underline_annots(page, page_ir, use_base_locked=use_base_locked)
     per_stream = _collect_page_deletions(page_ir, use_base_locked=use_base_locked)
 
     try:
@@ -509,11 +671,17 @@ def strip_page_in_pdf(
     except Exception:
         main_ops = []
     hollow_t3 = _has_hollow_type3_font(page)
+    res = page.get("/Resources")
+    ext_gs = res.get("/ExtGState") if isinstance(res, pikepdf.Dictionary) else None
     faux_bold_ops = _find_faux_bold_paint_ops(
-        main_ops, page_ir, use_base_locked=use_base_locked, has_hollow_type3=hollow_t3
+        main_ops, page_ir, use_base_locked=use_base_locked, has_hollow_type3=hollow_t3, ext_gs=ext_gs
     )
 
-    if not per_stream and not faux_bold_ops:
+    has_ocr_patches = any(
+        not (b.base_locked if use_base_locked else b.locked) and b.source_layer == "ocr_image"
+        for b in page_ir.blocks
+    )
+    if not per_stream and not faux_bold_ops and not has_ocr_patches:
         return
 
     if "main" in per_stream or faux_bold_ops:
@@ -535,6 +703,9 @@ def strip_page_in_pdf(
             new_sub = _apply_deletions_to_stream(target_xobj, op_map)
             if new_sub is not None:
                 target_xobj.write(new_sub)
+
+    if has_ocr_patches:
+        _apply_embedded_ocr_patches(pdf, page, page_ir, use_base_locked=use_base_locked)
 
 
 def run_pass5_clean_base(

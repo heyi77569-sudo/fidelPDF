@@ -1,14 +1,32 @@
 # FidelPDF
 
-商用协议零风险（零 AGPL）、保留原版面与底图、支持“无字干净底板 + 网页活画布微调”的交付级 PDF 翻译引擎与工作台。
+商用协议零风险（零 AGPL）、纯 CPU 可运行、保留原版面与底图的交付级 PDF 翻译引擎与本地双栏微调工作台。
+
+## 快速开始
+
+```bash
+# 1. 创建虚拟环境并安装（含 RapidOCR 与 PP-DocLayoutV3 视觉通道）
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1      # Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev,vision]"
+
+# 2. 配置 .env 环境变量（详见 docs/DEPLOYMENT.md），随后运行测试或启动工作台
+pytest -q
+fidelpdf serve --host 127.0.0.1 --port 8000 --workspace-root ./workspace
+```
 
 ## 文档导航
 
-- **[需求分析与商业战略规划 (MRD & Strategy v2.1)](./docs/REQUIREMENTS_AND_STRATEGY.md)**
-  - 7 大真实应用场景与优先级矩阵、竞品破局点、SaaS 变现与单位经济模型、零 AGPL 开源协议合规选型地图及三期路线图。
-- **[Phase 1 核心引擎与微调工作台 PRD (施工级规格 v1.2)](./docs/ENGINE_PRD_v1.md)**
-  - 9 步分诊汇合流水线（`source_ref.pdf + clean_base.pdf + base_ir.json` 派生多语种 `ir_{lang}.json`）、`pypdfium2 + pikepdf` 坐标-指令映射（`TJ` 数值偏移防幽灵字符 + 共享 XObject 写时拷贝）、块级/行内公式分流、`/ToUnicode CMap` 可检索回写、CLI/HTTP/SSE 接口与验收矩阵。
-- **[PreFlightRouter 与中间持久层下钻契约 (架构规格 v1.2)](./docs/SPEC_PREFLIGHT_AND_IR.md)**
-  - 文档级准入守卫、0~7 级短路页面分诊瀑布流（隐形层/扫描/转曲/空白/三档乱码/图文混排）、单页增量完美保真恢复原文与多语种写时拷贝底板隔离、IR JSON Schema v1.2 完整定义。
-- **[历史文档归档 (已废弃备份)](./docs/archive/PRD_v1.2_legacy.md)**
-  - 早期单文件草案归档备份（仅供演进历史追溯，不作为现行研发依据）。
+- **[系统架构与工程设计规范（v1.3 唯一事实标准）](./docs/DESIGN_SPEC.md)**
+  - **Single Source of Truth**：四通道全链路架构（`native_vector` / `ocr_inpainted` / `bypass_clean` / `bypass_visual`）、Pass 0~9 算法与护栏设计、IR Schema v1.2+ 现行契约、CLI/HTTP+SSE 接口与全量环境变量。
+- **[改动与优化修复清单](./docs/CHANGELOG_OPTIMIZATIONS.md)**
+  - 基于基线 `b590872` 以来全部模块修复与排版增强（假粗体/内联下划线清理、扫描件填空横线桥接与签名保护、字符预算分批与多语种数字校验、多脚本行距与照片避障等）。
+- **[PRD 差距审计与待办演进清单](./docs/PRD_GAP_AND_ROADMAP.md)**
+  - 逐条对照原 PRD 梳理超前交付项、Phase 1 剩余待做项（G1~G8）、Phase 2 视觉深水区与 Phase 3 SaaS 商业化路线图。
+- **[测试流程与验收用例指南](./docs/TESTING_GUIDE.md)**
+  - 自动化单测矩阵（57 个测试函数 / 60 个执行用例）、`fidelpdf qa` 质量门禁命令以及 7 大真实场景手工验收 Case。
+- **[部署与运维指南](./docs/DEPLOYMENT.md)**
+  - 字体依赖、ONNX 模型预热、`.env` 配置模板、`systemd` / Docker 部署与 Nginx SSE 反向代理配置。
+- **上游规划参考**：
+  - [需求分析与商业战略规划 (MRD & Strategy v2.1)](./docs/REQUIREMENTS_AND_STRATEGY.md)
+  - [Phase 1 核心引擎 PRD (v1.2)](./docs/ENGINE_PRD_v1.md) · [PreFlightRouter 与持久层规格 (v1.2)](./docs/SPEC_PREFLIGHT_AND_IR.md) · [历史归档](./docs/archive/PRD_v1.2_legacy.md)

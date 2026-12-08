@@ -1,0 +1,91 @@
+# FidelPDF 测试流程与验收用例指南（Testing Guide）
+
+> 本文档定义 FidelPDF 的**自动化单元测试、QA Gate 端到端质量门禁**以及**真实场景样本手工验收 Case** 与执行命令，确保每次改动可重复、可量化回归。
+
+---
+
+## 一、测试前置条件
+
+1. 已激活项目虚拟环境（Windows `.venv\Scripts\` / macOS & Linux `.venv/bin/`）且安装开发与视觉可选依赖：
+   ```bash
+   pip install -e ".[dev,vision]"
+   ```
+2. 默认单元测试与 `MockTranslatorProvider` **无需外部网络和 LLM API Key**。如需用真实 LLM 跑 `qa --provider openai` 或 `translate`，请在根目录 `.env` 中配置 `FIDELPDF_API_KEY`。
+3. 如仅快速验证纯原生矢量模块且希望跳过 ONNX 视觉模型加载，可临时设置环境变量：
+   - PowerShell：`$env:FIDELPDF_VISION_LAYOUT="0"; $env:FIDELPDF_VISION_OCR="0"`
+   - Bash：`FIDELPDF_VISION_LAYOUT=0 FIDELPDF_VISION_OCR=0 pytest -q`
+   *(注意：完整验收前务必恢复默认开启状态跑通全量测试。)*
+
+---
+
+## 二、自动化单元测试与集成测试套件（57 个测试函数 / 60 个执行用例）
+
+### 2.1 一键全量与分层运行命令
+
+```bash
+# 1. 运行全量单元测试与端到端集成测试（60 passed，含旋转角参数化）
+pytest -q
+
+# 2. 按模块单独运行（示例）
+pytest tests/test_geometry_and_preflight.py -v
+pytest tests/test_surgery_and_cow.py -v
+pytest tests/test_layout_guard_translate.py -v
+pytest tests/test_milestone1_pillars.py -v
+pytest tests/test_milestone2_vision_fusion.py -v
+pytest tests/test_milestone3_ocr_inpaint.py -v
+pytest tests/test_e2e_render_and_api.py -v
+
+# 3. 按关键词精准回归（示例：下划线 / 填空 / 多语种分批）
+pytest -k "underline or fill_blank or multilang" -v
+```
+
+### 2.2 测试文件覆盖矩阵（共 7 个文件、57 个测试函数 / 60 个收集用例）
+
+| 测试文件 | 函数 / 用例数 | 核心验证范围 |
+| :--- | :---: | :--- |
+| [test_geometry_and_preflight.py](../tests/test_geometry_and_preflight.py) | 4 / 7 | 0°/90°/180°/270° + CropBox 往返变换；Pass 0 损坏/加密/解权限锁；Pass 1 0~7 级短路分诊；大图背景上正常文字不误判遮挡 |
+| [test_surgery_and_cow.py](../tests/test_surgery_and_cow.py) | 8 | `-Width` `TJ` 切分零偏移零 `Tr=3` 幽灵；跨页共享 `Form XObject` CoW；多语种锁定底板隔离；假粗体/双打/空心 Type3 轮廓清理；**内联与超链接下划线清理并保留分割线/表框** |
+| [test_layout_guard_translate.py](../tests/test_layout_guard_translate.py) | 12 | 三栏 XY-Cut 与行同步表格；混合字号窄沟槽不粘连；公式/型号护栏与自愈；CTM 缩放字号；STIX 英语词不误判公式；右对齐真实度与水平宽约束；多脚本行距与纵向收紧；字符预算分批+二分拆批；**中文数字/OCR代词等价与软回退保护** |
+| [test_milestone1_pillars.py](../tests/test_milestone1_pillars.py) | 12 | 阴影矩形转表线；德语复合词软断点；长度预算与 Tier 4 LLM 缩句；`qa_gate` CLI；横向借宽与弹性下推；填充底纹锚点与专色保真；CJK 行距放松；内嵌图 OCR 贴片擦除；透明 `ca=0` 假粗体清理 |
+| [test_milestone2_vision_fusion.py](../tests/test_milestone2_vision_fusion.py) | 4 | `PP-DocLayoutV3` 真实推理、公式/图表锁块隔离、无边框表格列聚类、内嵌碎片吸收 |
+| [test_milestone3_ocr_inpaint.py](../tests/test_milestone3_ocr_inpaint.py) | 13 / 13 | OCR 前景/背景色；扫描件 E2E；无梳齿交错与表单对齐；旋转行高与噪声过滤；`ocr_line_bboxes` 无涂抹表格填色；左栏不侵占头像；右框向左借宽与标题底距；字体统一；手写签名锁定；**代词纠正与填空横线桥接擦除** |
+| [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 4 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出；FastAPI 上传/SSE/IR增量更新/锁定重剥离/下载闭环；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端 |
+| [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 4 / 4 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出；FastAPI 上传/SSE/IR增量更新/锁定重剥离/下载闭环；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端 |
+
+---
+
+## 三、自动化端到端 QA 质量门禁（`fidelpdf inspect` & `fidelpdf qa`）
+
+```bash
+# 1. 快速检查 PDF 分诊结果与逐页路由通道
+fidelpdf inspect sample.pdf
+
+# 2. 对单份 PDF 或样本目录跑完整多语种（默认 zh,de）端到端 QA 门禁
+fidelpdf qa ./golden_pdfs/ --langs zh,de --max-pages 4 --provider mock --strict --json-out qa_report.json
+
+# 3. 使用真实云端 LLM 验证某样本全书翻译与回写质量
+fidelpdf qa sample.pdf --langs zh --max-pages 0 --provider openai --strict
+```
+
+**`qa_gate` 核心通过判据（全部异常指标应为 0）**：
+- `total_ghost_chars == 0`：译文边界内无残留原语种幽灵字符；
+- `total_layout_overlaps == 0`：排版容器框互不重叠；
+- `total_rendered_collisions == 0`：实渲染译文字形彼此不碰撞（仅 `--strict` 强制失败）；
+- `total_width_oob == 0`：无右侧文本溢出边界；
+- `total_fallback_blocks == 0`：无因校验或超时导致的整段英文未译回退。
+
+---
+
+## 四、真实业务场景手工验收 Case 清单
+
+每次发布前建议按以下 7 类代表性文档启动 `fidelpdf serve --port 8000`，在浏览器 `http://127.0.0.1:8000` 核查双栏对比与导出 PDF：
+
+| Case | 文档类型 | 验证命令 / 操作 | 关键验收点 |
+| :---: | :--- | :--- | :--- |
+| **Case 1** | **双栏学术论文**（含 STIX/LaTeX 行内/块级公式） | `fidelpdf translate paper.pdf --src en --dst zh --preset academic -o paper_zh.pdf` | 块级公式原位锁定；行内公式随新词序贴回零重影；译文中文行距舒适（`>=1.45`）且段间空洞已收紧；目录可复制检索 |
+| **Case 2** | **含内联下划线 / 超链接矢量文档** | `fidelpdf translate walk.pdf --src en --dst zh -o walk_zh.pdf` | 正文下划线及蓝色超链接下划线全部清除；嵌入框线/表格线完整保留 |
+| **Case 3** | **表格 + 手写签名扫描件** | `fidelpdf translate permit.pdf --src en --dst zh -o permit_zh.pdf` | 表格线零灰色涂抹、表格字不下滑出框、手写签名及横线锁定保留原迹 |
+| **Case 4** | **含填空横线 / `1 am` 易混扫描表单** | `fidelpdf translate form.pdf --src en --dst zh -o form_zh.pdf` | 虚线/横线填空整句连通且 `______` 保留，旧横线不贯穿中文译文；无误判未译回退 |
+| **Case 5** | **带人像照栅格化简历（中译英）** | `fidelpdf translate resume.pdf --src zh --dst en -o resume_en.pdf` | 右侧窄角色栏向左借宽单行展示；信息块右界止步头像左侧不压图；分割线下方留白均匀 |
+| **Case 6** | **异常准入样本**（损坏 / 密码锁 / 权限锁 / 乱码页） | `fidelpdf inspect bad.pdf` 或 API 上传 | 损坏返 HTTP 400；打开密码返 HTTP 422；仅权限锁自动剥离并正常翻译；乱码页隔离锁定不崩坏整本 |
+| **Case 7** | **Web 活画布微调与三模态导出** | 工作台改字 → 拖拽框 → 锁定某块恢复原文 → 导出 | 改字调框 `<150ms` 重排；锁定块即刻还原原稿字体与底图；支持 `mono` / `dual_side` / `dual_alt` 下载 |

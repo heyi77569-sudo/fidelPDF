@@ -145,7 +145,7 @@ def cluster_borderless_table_columns(
 
     out: list[tuple[tuple[float, float], list[Any]]] = []
     for i, (cx0, cx1, grp) in enumerate(cols):
-        span_x0 = max(region_bbox[0], cx0) if i > 0 else min(region_bbox[0], cx0)
+        span_x0 = max(region_bbox[0], cx0) if i > 0 else cx0
         if i + 1 < len(cols):
             nxt_x0 = cols[i + 1][0]
             span_x1 = min(region_bbox[2], max(cx1, nxt_x0 - 2.0), nxt_x0 - 2.0)

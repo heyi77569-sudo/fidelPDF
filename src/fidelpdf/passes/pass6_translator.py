@@ -110,8 +110,100 @@ def normalize_keep_tokens(text: str) -> str:
     return _KEEP_SPACE_RE.sub(r"{{\1}}", text)
 
 
-def _extract_numeric_values(text: str) -> list[float]:
+_CJK_DIGITS: dict[str, int] = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "兩": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_EN_WORD_NUMS: dict[str, int] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "first": 1,
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "fifth": 5,
+    "sixth": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
+}
+
+
+def _parse_cjk_small_int(tok: str) -> Optional[float]:
+    if not tok:
+        return None
+    if "百" not in tok and "十" not in tok:
+        if len(tok) == 1 and tok in _CJK_DIGITS:
+            return float(_CJK_DIGITS[tok])
+        return None
+    total = 0
+    rest = tok
+    if "百" in rest:
+        left, rest = rest.split("百", 1)
+        total += _CJK_DIGITS.get(left[-1], 1) * 100 if left else 100
+    if "十" in rest:
+        left, rest = rest.split("十", 1)
+        clean_left = left.lstrip("零〇")
+        tens = _CJK_DIGITS.get(clean_left[-1], 1) if clean_left else 1
+        total += tens * 10
+    clean_tail = rest.lstrip("零〇")
+    if clean_tail and clean_tail[-1] in _CJK_DIGITS:
+        total += _CJK_DIGITS[clean_tail[-1]]
+    return float(total) if 0 <= total <= 999 else None
+
+
+def _extract_spelled_numbers(text: str) -> list[float]:
+    vals: list[float] = []
+    for tok in re.findall(r"[零〇一二两兩三四五六七八九十百]+", text):
+        v = _parse_cjk_small_int(tok)
+        if v is not None:
+            vals.append(v)
+    for w in re.findall(r"\b[a-zA-Z]+\b", text):
+        lw = w.lower()
+        if lw in _EN_WORD_NUMS:
+            vals.append(float(_EN_WORD_NUMS[lw]))
+    return vals
+
+
+def _extract_numeric_values(text: str, *, for_dst: bool = False) -> list[float]:
     cleaned = re.sub(r"\{\{KEEP_\d+\}\}", " ", text)
+    if not for_dst:
+        cleaned = re.sub(
+            r"(?:(?<=^)|(?<=[\s(\[\"'“‘]))1(?=\s*(?:/\s*We\b|am\b|hereby\b|confirm\b|declare\b|understand\b|undertake\b))",
+            " ",
+            cleaned,
+        )
     vals: list[float] = []
     for tok in _NUM_RE.findall(cleaned):
         low = tok.strip().lower()
@@ -132,6 +224,13 @@ def _extract_numeric_values(text: str) -> list[float]:
             vals.append(float(low.replace(",", "")) * mult)
         except ValueError:
             pass
+    if for_dst:
+        vals.extend(_extract_spelled_numbers(cleaned))
+        for m in re.findall(r"(?<=[A-Za-z])\d+", cleaned):
+            try:
+                vals.append(float(m))
+            except ValueError:
+                pass
     return vals
 
 
@@ -174,9 +273,9 @@ def validate_translation_detail(
     if missing:
         return False, norm_dst, f"missing placeholders {', '.join(missing)}"
 
-    src_nums = _extract_numeric_values(src_text)
+    src_nums = _extract_numeric_values(src_text, for_dst=False)
     if src_nums:
-        dst_nums = _extract_numeric_values(norm_dst)
+        dst_nums = _extract_numeric_values(norm_dst, for_dst=True)
         for sv in src_nums:
             if not any(abs(dv - sv) <= max(1e-3, abs(sv) * 1e-4) for dv in dst_nums):
                 return False, norm_dst, f"missing numeric value {sv:g}"
@@ -413,6 +512,29 @@ async def retranslate_block_text(
     return norm if ok else cand
 
 
+def _build_char_budget_batches(
+    pending: list[Any],
+    max_chars: int = 2200,
+    max_blocks: int = 10,
+) -> list[list[Any]]:
+    """Group atomic paragraphs into batches bounded by total char budget without ever splitting a block."""
+    batches: list[list[Any]] = []
+    cur: list[Any] = []
+    cur_chars = 0
+    for blk in pending:
+        b_len = len(blk.src_text or "")
+        if cur and (len(cur) >= max_blocks or cur_chars + b_len > max_chars):
+            batches.append(cur)
+            cur = [blk]
+            cur_chars = b_len
+        else:
+            cur.append(blk)
+            cur_chars += b_len
+    if cur:
+        batches.append(cur)
+    return batches
+
+
 async def run_pass6_translate(
     ir: IRDocument,
     provider: TranslatorProvider,
@@ -507,10 +629,10 @@ async def run_pass6_translate(
             else:
                 pending.append(blk)
 
-        # Translate page batches concurrently under shared semaphore
-        batches = [pending[start : start + 15] for start in range(0, len(pending), 15)]
+        # Translate paragraph-atomic char-budget batches concurrently with rolling context & split retry
+        batches = _build_char_budget_batches(pending, max_chars=2200, max_blocks=10)
 
-        async def run_batch(batch: list[Any]) -> None:
+        async def run_batch(batch: list[Any], prev_tail: str = "") -> None:
             req_map = {b.id: b.src_text for b in batch}
             budgets: dict[str, int] = {}
             for b in batch:
@@ -522,12 +644,17 @@ async def run_pass6_translate(
                 if budgets
                 else ""
             )
+            ctx_hint = (
+                f" Preceding paragraph tail (READ-ONLY context for pronoun/terminology continuity, DO NOT translate or include in JSON): {prev_tail}."
+                if prev_tail
+                else ""
+            )
             sys_p = (
                 f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
                 f"(preset={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
                 f"Glossary: {glossary_json}. "
                 "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
-                f"{budget_hint} "
+                f"{budget_hint}{ctx_hint} "
                 "Return ONLY a valid JSON object mapping the EXACT same block IDs."
             )
             try:
@@ -538,6 +665,12 @@ async def run_pass6_translate(
                     )
                 res_map = _extract_json_object(raw)
             except Exception:
+                if len(batch) > 1:
+                    mid = len(batch) // 2
+                    await run_batch(batch[:mid], prev_tail)
+                    mid_tail = (batch[mid - 1].src_text or "").strip()[-180:]
+                    await run_batch(batch[mid:], mid_tail)
+                    return
                 if WARN_PAGE_TRANSLATE_FAILED not in page.runtime_warnings:
                     page.runtime_warnings.append(WARN_PAGE_TRANSLATE_FAILED)
                 for b in batch:
@@ -572,7 +705,15 @@ async def run_pass6_translate(
                                 break
                         except Exception:
                             pass
-                if ok and norm:
+                has_all_keeps = all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", b.src_text))
+                soft_numeric_ok = (
+                    not ok
+                    and bool(norm.strip())
+                    and norm.strip() != b.src_text.strip()
+                    and has_all_keeps
+                    and reason.startswith("missing numeric value")
+                )
+                if (ok or soft_numeric_ok) and norm:
                     b.dst_text = norm
                     b_bud = budgets.get(b.id)
                     p_key = f"{ir.doc_meta.preset}|b{b_bud}" if b_bud is not None else ir.doc_meta.preset
@@ -584,7 +725,11 @@ async def run_pass6_translate(
                         b.warnings.append(WARN_TRANSLATE_FALLBACK)
 
         if batches:
-            await asyncio.gather(*(run_batch(b) for b in batches))
+            batch_pairs = [
+                (b, (batches[bi - 1][-1].src_text or "").strip()[-180:] if bi > 0 else "")
+                for bi, b in enumerate(batches)
+            ]
+            await asyncio.gather(*(run_batch(b, pt) for b, pt in batch_pairs))
         if on_page_done:
             on_page_done(page_idx)
 

@@ -35,6 +35,7 @@ class GState:
     render_mode: int = 0
     fill_rgb: tuple[int, int, int] = (0, 0, 0)
     fill_cmyk: Optional[tuple[float, float, float, float]] = None
+    fill_cs: str = "/DeviceGray"
     parent: Optional["GState"] = None
 
 
@@ -262,6 +263,14 @@ class VectorSegment:
     orientation: str  # "H" | "V"
 
 
+@dataclass
+class FilledRect:
+    """Non-white filled rectangle/region in visual coordinates."""
+
+    bbox: tuple[float, float, float, float]
+    fill_rgb: tuple[int, int, int]
+
+
 def _interpret_stream(
     stream_source: Any,
     stream_id: str,
@@ -272,6 +281,7 @@ def _interpret_stream(
     glyphs_out: list[StreamGlyph],
     vectors_out: list[VectorSegment],
     visited_forms: set[tuple[str, tuple[int, int]]],
+    filled_rects_out: Optional[list[FilledRect]] = None,
 ) -> None:
     try:
         ops = pikepdf.parse_content_stream(stream_source)
@@ -294,6 +304,7 @@ def _interpret_stream(
     tm = Matrix.identity()
     tlm = Matrix.identity()
     path_pts: list[tuple[float, float]] = []
+    fill_pts: list[tuple[float, float]] = []
     cur_pt: tuple[float, float] = (0.0, 0.0)
     pending_rects: list[tuple[float, float, float, float]] = []
 
@@ -346,7 +357,19 @@ def _interpret_stream(
             tm = Matrix.translate(tx, 0.0).matmul(tm)
 
     def flush_vectors(do_stroke: bool, do_fill: bool) -> None:
-        nonlocal path_pts, pending_rects
+        nonlocal path_pts, fill_pts, pending_rects
+        page_w = abs(crop_box[2] - crop_box[0])
+        page_h = abs(crop_box[3] - crop_box[1])
+        page_area = max(page_w * page_h, 1.0)
+
+        def _maybe_record_filled(vb: tuple[float, float, float, float]) -> None:
+            if filled_rects_out is None or gs.fill_alpha <= 0.05:
+                return
+            vw_f, vh_f = vb[2] - vb[0], vb[3] - vb[1]
+            lum_f = (gs.fill_rgb[0] + gs.fill_rgb[1] + gs.fill_rgb[2]) / 765.0
+            if vw_f >= 10.0 and vh_f >= 8.0 and (vw_f * vh_f) < 0.60 * page_area and lum_f <= 0.975:
+                filled_rects_out.append(FilledRect(bbox=vb, fill_rgb=gs.fill_rgb))
+
         if do_stroke and len(path_pts) >= 2:
             for i in range(len(path_pts) - 1):
                 p0 = pdf_to_visual_point(*gs.ctm.transform_point(*path_pts[i]), crop_box, page_rotation)
@@ -360,6 +383,8 @@ def _interpret_stream(
         for rx, ry, rw, rh in pending_rects:
             vb = pdf_to_visual_bbox(gs.ctm.transform_bbox((rx, ry, rx + rw, ry + rh)), crop_box, page_rotation)
             vw, vh = vb[2] - vb[0], vb[3] - vb[1]
+            if do_fill:
+                _maybe_record_filled(vb)
             if do_stroke and vw >= 8.0 and vh >= 8.0:
                 vectors_out.append(VectorSegment(vb[0], vb[1], vb[2], vb[1], "H"))
                 vectors_out.append(VectorSegment(vb[0], vb[3], vb[2], vb[3], "H"))
@@ -378,7 +403,14 @@ def _interpret_stream(
                     vectors_out.append(VectorSegment(vb[0], vb[3], vb[2], vb[3], "H"))
                     vectors_out.append(VectorSegment(vb[0], vb[1], vb[0], vb[3], "V"))
                     vectors_out.append(VectorSegment(vb[2], vb[1], vb[2], vb[3], "V"))
+        if do_fill and 4 <= len(fill_pts) <= 20:
+            tpts = [gs.ctm.transform_point(px, py) for px, py in fill_pts]
+            xs = [pt[0] for pt in tpts]
+            ys = [pt[1] for pt in tpts]
+            vb = pdf_to_visual_bbox((min(xs), min(ys), max(xs), max(ys)), crop_box, page_rotation)
+            _maybe_record_filled(vb)
         path_pts = []
+        fill_pts = []
         pending_rects = []
 
     for op_idx, inst in enumerate(ops):
@@ -398,18 +430,38 @@ def _interpret_stream(
                 fa = float(gso["/ca"]) if "/ca" in gso else gs.fill_alpha
                 sa = float(gso["/CA"]) if "/CA" in gso else gs.stroke_alpha
                 gs = replace(gs, fill_alpha=fa, stroke_alpha=sa)
+        elif op == "cs" and len(args) >= 1:
+            gs = replace(gs, fill_cs=str(args[0]))
         elif op == "g" and len(args) >= 1:
             v = int(round(max(0.0, min(1.0, float(args[0]))) * 255))
-            gs = replace(gs, fill_rgb=(v, v, v), fill_cmyk=None)
+            gs = replace(gs, fill_rgb=(v, v, v), fill_cmyk=None, fill_cs="/DeviceGray")
         elif op == "rg" and len(args) >= 3:
             rgb = tuple(int(round(max(0.0, min(1.0, float(args[i]))) * 255)) for i in range(3))
-            gs = replace(gs, fill_rgb=rgb, fill_cmyk=None)  # type: ignore[arg-type]
+            gs = replace(gs, fill_rgb=rgb, fill_cmyk=None, fill_cs="/DeviceRGB")  # type: ignore[arg-type]
         elif op == "k" and len(args) >= 4:
             c, m_v, y_v, k_v = (max(0.0, min(1.0, float(args[i]))) for i in range(4))
             r = int(round(255 * (1.0 - c) * (1.0 - k_v)))
             g_v = int(round(255 * (1.0 - m_v) * (1.0 - k_v)))
             b = int(round(255 * (1.0 - y_v) * (1.0 - k_v)))
-            gs = replace(gs, fill_rgb=(r, g_v, b), fill_cmyk=(c, m_v, y_v, k_v))
+            gs = replace(gs, fill_rgb=(r, g_v, b), fill_cmyk=(c, m_v, y_v, k_v), fill_cs="/DeviceCMYK")
+        elif op in ("sc", "scn"):
+            nums = [float(a) for a in args if is_pdf_number(a)]
+            if len(nums) == 1:
+                if gs.fill_cs in ("/DeviceGray", "/CalGray"):
+                    v = int(round(max(0.0, min(1.0, nums[0])) * 255))
+                    gs = replace(gs, fill_rgb=(v, v, v), fill_cmyk=None)
+                else:
+                    rgb = (128, 128, 128) if nums[0] > 0.05 else (255, 255, 255)
+                    gs = replace(gs, fill_rgb=rgb, fill_cmyk=None)
+            elif len(nums) == 3:
+                rgb = tuple(int(round(max(0.0, min(1.0, nums[i])) * 255)) for i in range(3))
+                gs = replace(gs, fill_rgb=rgb, fill_cmyk=None)  # type: ignore[arg-type]
+            elif len(nums) == 4:
+                c, m_v, y_v, k_v = (max(0.0, min(1.0, nums[i])) for i in range(4))
+                r = int(round(255 * (1.0 - c) * (1.0 - k_v)))
+                g_v = int(round(255 * (1.0 - m_v) * (1.0 - k_v)))
+                b = int(round(255 * (1.0 - y_v) * (1.0 - k_v)))
+                gs = replace(gs, fill_rgb=(r, g_v, b), fill_cmyk=(c, m_v, y_v, k_v))
         elif op == "BT":
             tm = Matrix.identity()
             tlm = Matrix.identity()
@@ -473,13 +525,21 @@ def _interpret_stream(
                     fm_arr = xobj.get("/Matrix")
                     fm_mat = Matrix(*(float(fm_arr[i]) for i in range(6))) if isinstance(fm_arr, pikepdf.Array) and len(fm_arr) >= 6 else Matrix.identity()
                     sub_gs = replace(gs, ctm=fm_mat.matmul(gs.ctm), parent=gs)
-                    _interpret_stream(xobj, sub_id, crop_box, page_rotation, sub_gs, res, glyphs_out, vectors_out, visited_forms)
+                    _interpret_stream(xobj, sub_id, crop_box, page_rotation, sub_gs, res, glyphs_out, vectors_out, visited_forms, filled_rects_out)
         elif op == "m" and len(args) >= 2:
             cur_pt = (float(args[0]), float(args[1]))
             path_pts.append(cur_pt)
+            fill_pts.append(cur_pt)
         elif op == "l" and len(args) >= 2:
             cur_pt = (float(args[0]), float(args[1]))
             path_pts.append(cur_pt)
+            fill_pts.append(cur_pt)
+        elif op == "c" and len(args) >= 6:
+            cur_pt = (float(args[4]), float(args[5]))
+            fill_pts.append(cur_pt)
+        elif op in ("v", "y") and len(args) >= 4:
+            cur_pt = (float(args[2]), float(args[3]))
+            fill_pts.append(cur_pt)
         elif op == "re" and len(args) >= 4:
             pending_rects.append((float(args[0]), float(args[1]), float(args[2]), float(args[3])))
         elif op in ("S", "s"):
@@ -490,6 +550,7 @@ def _interpret_stream(
             flush_vectors(True, True)
         elif op == "n":
             path_pts = []
+            fill_pts = []
             pending_rects = []
 
 
@@ -682,7 +743,7 @@ def _align_chars(
                         is_bold=pc.is_bold,
                         is_italic=pc.is_italic,
                         tr=pc.tr,
-                        fill_rgb=sg.fill_rgb if sg.fill_cmyk or sg.fill_rgb != (0, 0, 0) else pc.fill_rgb,
+                        fill_rgb=pc.fill_rgb,
                         fill_cmyk=sg.fill_cmyk,
                         writing_mode="vertical" if sg.is_vertical else "horizontal",
                         is_vertical=sg.is_vertical,
@@ -714,7 +775,7 @@ def _align_chars(
                                     is_bold=epc.is_bold,
                                     is_italic=epc.is_italic,
                                     tr=epc.tr,
-                                    fill_rgb=aligned[-1].fill_rgb,
+                                    fill_rgb=epc.fill_rgb,
                                     fill_cmyk=aligned[-1].fill_cmyk,
                                     writing_mode="vertical" if sg.is_vertical else "horizontal",
                                     is_vertical=sg.is_vertical,
@@ -795,11 +856,34 @@ def _align_chars(
     return aligned
 
 
+def annotate_block_backgrounds(blocks: list[Any], filled_rects: list[FilledRect]) -> None:
+    """Attach matched non-white filled rectangle colors to blocks' `style.bg_color_rgb`."""
+    if not blocks or not filled_rects:
+        return
+    ordered_rects = sorted(
+        filled_rects,
+        key=lambda fr: max(fr.bbox[2] - fr.bbox[0], 0.0) * max(fr.bbox[3] - fr.bbox[1], 0.0),
+    )
+    for blk in blocks:
+        if blk.style.bg_color_rgb is not None:
+            continue
+        bx0, by0, bx1, by1 = blk.src_bbox
+        blk_area = max((bx1 - bx0) * (by1 - by0), 1e-3)
+        for fr in ordered_rects:
+            fx0, fy0, fx1, fy1 = fr.bbox
+            iw = min(bx1, fx1) - max(bx0, fx0)
+            ih = min(by1, fy1) - max(by0, fy0)
+            if iw > 0.0 and ih > 0.0 and (iw * ih) / blk_area >= 0.50:
+                blk.style.bg_color_rgb = list(fr.fill_rgb)
+                break
+
+
 def parse_page_stream_and_layout(
     pike_page: pikepdf.Page,
     pdfium_page: pdfium.PdfPage,
     crop_box: tuple[float, float, float, float],
     page_rotation: int,
+    filled_rects_out: Optional[list[FilledRect]] = None,
 ) -> tuple[list[CharMap], list[VectorSegment]]:
     """Run Pass 2 dual-track parser on a single native_vector page."""
     sglyphs: list[StreamGlyph] = []
@@ -815,6 +899,7 @@ def parse_page_stream_and_layout(
         sglyphs,
         vectors,
         visited,
+        filled_rects_out=filled_rects_out,
     )
     pchars = _extract_pdfium_chars(pdfium_page, crop_box, page_rotation)
     aligned = _align_chars(pchars, sglyphs)

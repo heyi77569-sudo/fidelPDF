@@ -1,7 +1,7 @@
 # FidelPDF Core Engine & 微调工作台 — 产品需求文档（PRD v1.2）
 
 > [!NOTE]
-> - **文档性质**：Phase 1 **施工级研发与验收 PRD**，供引擎后端、前端工作台与测试直接按规格编码与验收。
+> - **文档性质**：Phase 1 **施工级研发与验收 PRD**（现行代码唯一事实标准已演进汇总于 [DESIGN_SPEC.md](./DESIGN_SPEC.md)，差异与待做清单见 [PRD_GAP_AND_ROADMAP.md](./PRD_GAP_AND_ROADMAP.md)）。
 > - **关联文档**：上游商业战略详见 [REQUIREMENTS_AND_STRATEGY.md](./REQUIREMENTS_AND_STRATEGY.md)；Pass 1 体检算法细节与中间持久层完整契约详见 [SPEC_PREFLIGHT_AND_IR.md](./SPEC_PREFLIGHT_AND_IR.md)。
 > - **核心目标**：交付一套**纯 CPU 可运行、零 AGPL 依赖、输出“无字底板 + 可派生编辑 IR + 高清矢量 PDF”**的核心翻译引擎，并附带**本地 Web 双栏可视化微调调试台**（既是 Phase 1 的高效排错工具，也是未来 SaaS 编辑器的直接雏形）。
 

@@ -1,7 +1,7 @@
 # FidelPDF 详细架构规格：PreFlightRouter 与中间持久层契约（v1.2）
 
 > [!NOTE]
-> 本文档为 [ENGINE_PRD_v1.md](./ENGINE_PRD_v1.md)（v1.2）的施工级下钻规格，重点定义 **Pass 1 (`PreFlightRouter`)** 至 **中间持久层 (`source_ref.pdf` + `clean_base.pdf` + `base_ir.json` / `ir_{lang}.json`)** 的精确判定算法、边界条件与数据结构。
+> 现行代码唯一事实标准详见 [DESIGN_SPEC.md](./DESIGN_SPEC.md)（含已落地的 `ocr_inpainted` 视觉通道及 `h_dividers`/`ocr_line_bboxes` 字段）。本文档为 [ENGINE_PRD_v1.md](./ENGINE_PRD_v1.md)（v1.2）的下钻契约，重点定义 **Pass 1 (`PreFlightRouter`)** 至 **中间持久层 (`source_ref.pdf` + `clean_base.pdf` + `base_ir.json` / `ir_{lang}.json`)** 的判定算法与数据结构。
 >
 > **已锁定核心架构决策**：
 > 1. **持久化派生模型**：采用**单文件派生（方案 A）**——Pass 1~5 输出 `source_ref.pdf` + `clean_base.pdf` + `base_ir.json`；每个目标语种派生独立 `ir_{lang}.json`。

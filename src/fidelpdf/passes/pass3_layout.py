@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import statistics
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -36,7 +37,7 @@ _PAGE_NUM_RE = re.compile(
 )
 _SENTENCE_END_RE = re.compile(r"[.!?。？！:：…\"”’\)]$")
 _LIST_START_RE = re.compile(r"^(?:[•●▪■◆▲►➤]|(?:\(?[a-zA-Z]\)|\d{1,2}[\.\)])\s+)")
-_SPEC_KEY_RE = re.compile(r"^[A-Z][A-Za-z0-9 /\-]{1,22}:\s*")
+_SPEC_KEY_RE = re.compile(r"^[A-Z][A-Za-z0-9 ./\-]{1,26}[:：]\s*")
 
 
 @dataclass
@@ -126,8 +127,14 @@ def _build_lines_from_chars(
         grp.sort(key=lambda c: c.src_bbox[0])
         # Split horizontal gaps (columns / table cells on same Y) or vertical divider lines
         segments: list[list[CharMap]] = [[grp[0]]]
+        last_real: Optional[CharMap] = (
+            None if (grp[0].char.isspace() and (grp[0].src_bbox[2] - grp[0].src_bbox[0]) < 0.5) else grp[0]
+        )
         for ch in grp[1:]:
-            prev = segments[-1][-1]
+            if ch.char.isspace() and (ch.src_bbox[2] - ch.src_bbox[0]) < 0.5:
+                segments[-1].append(ch)
+                continue
+            prev = last_real if last_real is not None else segments[-1][-1]
             fs_min = max(min(prev.font_size, ch.font_size), 6.0)
             gap = ch.src_bbox[0] - prev.src_bbox[2]
             crosses_v = False
@@ -137,27 +144,48 @@ def _build_lines_from_chars(
                     vy0 - 2.0 <= ym <= vy1 + 2.0 and prev.src_bbox[2] - 1.5 <= vx <= ch.src_bbox[0] + 1.5
                     for vx, vy0, vy1 in v_dividers
                 )
-            if crosses_v or gap > max(fs_min * 1.15, 10.0) or (abs(prev.font_size - ch.font_size) > 1.5 and gap > 7.5):
+            if crosses_v or gap > max(fs_min * 1.15, 10.0) or (abs(prev.font_size - ch.font_size) > 1.5 and gap > max(fs_min * 0.90, 9.5)):
                 segments.append([ch])
             else:
                 segments[-1].append(ch)
+            last_real = ch
         for seg in segments:
-            # Build line text inserting virtual spaces where needed
+            # Build line text inserting virtual spaces where needed, ignoring spurious zero-width spaces
             parts: list[str] = []
+            last_non_ws: Optional[CharMap] = None
             for idx, ch in enumerate(seg):
-                if idx > 0 and not ch.char.isspace() and not seg[idx - 1].char.isspace():
-                    prev_ch = seg[idx - 1]
-                    fs_pair = max(ch.font_size, prev_ch.font_size)
-                    if prev_ch.advance_pt > 0:
-                        adv_gap = ch.src_bbox[0] - (prev_ch.src_bbox[0] + prev_ch.advance_pt)
-                        ink_gap = ch.src_bbox[0] - prev_ch.src_bbox[2]
+                if ch.char.isspace() and (ch.src_bbox[2] - ch.src_bbox[0]) < 0.5:
+                    nxt_non_ws = next((c for c in seg[idx + 1 :] if not c.char.isspace()), None)
+                    if last_non_ws is not None and nxt_non_ws is not None:
+                        ink_gap = nxt_non_ws.src_bbox[0] - last_non_ws.src_bbox[2]
+                        fs_pair = max(last_non_ws.font_size, nxt_non_ws.font_size)
+                        adv_gap = (
+                            nxt_non_ws.src_bbox[0] - (last_non_ws.src_bbox[0] + last_non_ws.advance_pt)
+                            if last_non_ws.advance_pt > 0
+                            else 0.0
+                        )
+                        not_buried = ch.src_bbox[0] >= last_non_ws.src_bbox[2] - 0.5
+                        if not_buried and (ink_gap > fs_pair * 0.14 or adv_gap > fs_pair * 0.08):
+                            if not parts or not parts[-1].endswith(" "):
+                                parts.append(" ")
+                    continue
+                if ch.char.isspace():
+                    if parts and not parts[-1].endswith(" "):
+                        parts.append(ch.char)
+                    continue
+                if last_non_ws is not None and (not parts or not parts[-1].endswith(" ")):
+                    fs_pair = max(ch.font_size, last_non_ws.font_size)
+                    if last_non_ws.advance_pt > 0:
+                        adv_gap = ch.src_bbox[0] - (last_non_ws.src_bbox[0] + last_non_ws.advance_pt)
+                        ink_gap = ch.src_bbox[0] - last_non_ws.src_bbox[2]
                         if adv_gap > fs_pair * 0.16 and ink_gap > fs_pair * 0.22:
                             parts.append(" ")
                     else:
-                        gap = ch.src_bbox[0] - prev_ch.src_bbox[2]
+                        gap = ch.src_bbox[0] - last_non_ws.src_bbox[2]
                         if gap > fs_pair * 0.32:
                             parts.append(" ")
                 parts.append(ch.char)
+                last_non_ws = ch
             text = "".join(parts).strip()
             if not text:
                 continue
@@ -166,11 +194,17 @@ def _build_lines_from_chars(
             y0 = min(c.src_bbox[1] for c in non_ws)
             x1 = max(c.src_bbox[2] for c in non_ws)
             y1 = max(c.src_bbox[3] for c in non_ws)
-            fs_med = statistics.median(c.font_size for c in non_ws)
+            prose_chars = [c for c in non_ws if c.char.isalnum()] or non_ws
+            fs_max = max(c.font_size for c in prose_chars)
+            non_mono_main = [c for c in prose_chars if c.font_family != "mono" and c.font_size >= fs_max - 0.5]
+            mono_ratio = sum(1 for c in prose_chars if c.font_family == "mono") / max(len(prose_chars), 1)
+            style_pool = non_mono_main if (non_mono_main and mono_ratio < 0.75) else prose_chars
+            maj_fam = Counter(c.font_family for c in style_pool).most_common(1)[0][0]
+            rep = next((c for c in style_pool if c.font_family == maj_fam), non_ws[0])
+            fs_med = statistics.median(c.font_size for c in style_pool)
             by_med = statistics.median(c.baseline_y for c in non_ws)
-            bold_cnt = sum(1 for c in non_ws if c.is_bold)
-            ital_cnt = sum(1 for c in non_ws if c.is_italic)
-            rep = non_ws[0]
+            bold_cnt = sum(1 for c in style_pool if c.is_bold)
+            ital_cnt = sum(1 for c in style_pool if c.is_italic)
             lines.append(
                 _TextLine(
                     chars=seg,
@@ -180,8 +214,8 @@ def _build_lines_from_chars(
                     font_size=fs_med,
                     font_name=rep.font_name,
                     font_family=rep.font_family,
-                    is_bold=bold_cnt > len(non_ws) * 0.5,
-                    is_italic=ital_cnt > len(non_ws) * 0.5,
+                    is_bold=bold_cnt > len(style_pool) * 0.5,
+                    is_italic=ital_cnt > len(style_pool) * 0.5,
                     fill_rgb=rep.fill_rgb,
                     fill_cmyk=rep.fill_cmyk,
                 )
@@ -409,6 +443,9 @@ def _should_merge_lines(
     prev: _TextLine,
     curr: _TextLine,
     col_width: float,
+    fs_tol: float = 1.5,
+    color_tol: float = 35.0,
+    row_siblings: Optional[list[_TextLine]] = None,
 ) -> bool:
     if prev.table_cell_ref != curr.table_cell_ref:
         return False
@@ -418,9 +455,9 @@ def _should_merge_lines(
         # Also check baseline-to-baseline <= 1.6 * fs
         if (curr.baseline_y - prev.baseline_y) > 1.6 * fs or (curr.baseline_y - prev.baseline_y) < 0.3 * fs:
             return False
-    if abs(prev.font_size - curr.font_size) > 1.5:
+    if abs(prev.font_size - curr.font_size) > fs_tol:
         return False
-    if _rgb_dist(prev.fill_rgb, curr.fill_rgb) > 35.0:
+    if _rgb_dist(prev.fill_rgb, curr.fill_rgb) > color_tol:
         return False
     if _horiz_overlap_ratio(prev.bbox, curr.bbox) < 0.60:
         # Allow centered multi-line headings if their X centers match closely
@@ -434,8 +471,32 @@ def _should_merge_lines(
         return False
     eff_col_w = max(col_width, prev.bbox[2] - prev.bbox[0])
     prev_w = prev.bbox[2] - prev.bbox[0]
-    if _SPEC_KEY_RE.match(curr_s) and (_SPEC_KEY_RE.match(prev_s) or prev_w < eff_col_w * 0.85):
+    if prev_s.endswith((":", "：")) and prev_w < eff_col_w * 0.78:
         return False
+    if _SPEC_KEY_RE.match(curr_s) and (
+        _SPEC_KEY_RE.match(prev_s) or prev_w < eff_col_w * 0.85 or curr_s.endswith((":", "："))
+    ):
+        return False
+    if row_siblings:
+        curr_h = max(curr.bbox[3] - curr.bbox[1], 1.0)
+        for sib in row_siblings:
+            if sib is curr or sib is prev or sib.bbox[2] > curr.bbox[0] - 4.0:
+                continue
+            sib_h = max(sib.bbox[3] - sib.bbox[1], 1.0)
+            ov_curr = min(curr.bbox[3], sib.bbox[3]) - max(curr.bbox[1], sib.bbox[1])
+            if ov_curr < 0.45 * min(curr_h, sib_h):
+                continue
+            sib_w = sib.bbox[2] - sib.bbox[0]
+            if sib_w >= 160.0:
+                continue
+            sib_s = sib.text.strip()
+            ov_prev = max(0.0, min(prev.bbox[3], sib.bbox[3]) - max(prev.bbox[1], sib.bbox[1]))
+            sib_cy = (sib.bbox[1] + sib.bbox[3]) * 0.5
+            prev_cy = (prev.bbox[1] + prev.bbox[3]) * 0.5
+            curr_cy = (curr.bbox[1] + curr.bbox[3]) * 0.5
+            if abs(sib_cy - curr_cy) < abs(sib_cy - prev_cy) * 0.65 and ov_prev < ov_curr * 0.65:
+                if sib_s.endswith((":", "：")) or _SPEC_KEY_RE.match(sib_s) or prev_w < eff_col_w * 0.85:
+                    return False
     if _SENTENCE_END_RE.search(prev.text) and prev_w < eff_col_w * 0.72:
         return False
     if abs(prev.bbox[0] - curr.bbox[0]) <= fs * 1.2 and prev_w < eff_col_w * 0.72:
@@ -584,7 +645,15 @@ def _make_block(
 
 def _detect_and_expand_right_aligned_columns(blocks: list[BlockIR]) -> None:
     """Detect right-aligned label columns (shared x1, varying x0) and borrow leftward space safely."""
-    cands = [b for b in blocks if not b.locked and b.table_cell_ref is None and not b.writing_mode == "vertical"]
+    cands = [
+        b
+        for b in blocks
+        if not b.locked
+        and b.table_cell_ref is None
+        and not b.writing_mode == "vertical"
+        and (b.src_bbox[3] - b.src_bbox[1]) < max(b.style.font_size * 2.2, 18.0)
+        and (b.src_bbox[2] - b.src_bbox[0]) < 220.0
+    ]
     if len(cands) < 4:
         return
     cands.sort(key=lambda b: b.src_bbox[2])
@@ -599,7 +668,9 @@ def _detect_and_expand_right_aligned_columns(blocks: list[BlockIR]) -> None:
         if len(grp) < 4:
             continue
         x0s = [b.src_bbox[0] for b in grp]
-        if (max(x0s) - min(x0s)) < 12.0 or statistics.pstdev(x0s) < 6.0:
+        med_x0 = statistics.median(x0s)
+        mad_x0 = statistics.median(abs(x - med_x0) for x in x0s)
+        if (max(x0s) - min(x0s)) < 12.0 or statistics.pstdev(x0s) < 6.0 or mad_x0 < 4.0:
             continue
         col_min_x0 = min(x0s)
         anchor_x1 = max(b.src_bbox[2] for b in grp)
@@ -632,10 +703,16 @@ def _resolve_block_overlaps(blocks: list[BlockIR]) -> None:
                     continue
                 ov_y = min(y1, oy1) - max(y0, oy0)
                 min_h = max(min(y1 - y0, oy1 - oy0), 1.0)
-                if ov_y > min_h * 0.50:
-                    c1x = (b1.src_bbox[0] + b1.src_bbox[2]) * 0.5
-                    c2x = (b2.src_bbox[0] + b2.src_bbox[2]) * 0.5
-                    left, right = (b1, b2) if c1x <= c2x else (b2, b1)
+                ov_x = min(x1, ox1) - max(x0, ox0)
+                w1 = max(b1.src_bbox[2] - b1.src_bbox[0], 1.0)
+                w2 = max(b2.src_bbox[2] - b2.src_bbox[0], 1.0)
+                c1x = (b1.src_bbox[0] + b1.src_bbox[2]) * 0.5
+                c2x = (b2.src_bbox[0] + b2.src_bbox[2]) * 0.5
+                left, right = (b1, b2) if c1x <= c2x else (b2, b1)
+                is_side_by_side = (left.src_bbox[2] <= right.src_bbox[0] + 4.0) or (
+                    ov_x < min(w1, w2) * 0.55 and abs(c1x - c2x) > 0.25 * max(w1, w2)
+                )
+                if ov_y > min_h * 0.50 and is_side_by_side:
                     if left.src_bbox[2] <= right.src_bbox[0]:
                         mid = (left.src_bbox[2] + right.src_bbox[0]) * 0.5
                         left.layout_bbox[2] = round(min(left.layout_bbox[2], mid - 0.8), 2)
@@ -665,10 +742,15 @@ def _resolve_block_overlaps(blocks: list[BlockIR]) -> None:
             if ov_x <= 1.5 or ov_y <= 1.5:
                 continue
             min_h = max(min(y1 - y0, oy1 - oy0), 1.0)
-            if ov_y > min_h * 0.45:
-                c1x = (b1.src_bbox[0] + b1.src_bbox[2]) * 0.5
-                c2x = (b2.src_bbox[0] + b2.src_bbox[2]) * 0.5
-                left, right = (b1, b2) if c1x <= c2x else (b2, b1)
+            w1 = max(b1.src_bbox[2] - b1.src_bbox[0], 1.0)
+            w2 = max(b2.src_bbox[2] - b2.src_bbox[0], 1.0)
+            c1x = (b1.src_bbox[0] + b1.src_bbox[2]) * 0.5
+            c2x = (b2.src_bbox[0] + b2.src_bbox[2]) * 0.5
+            left, right = (b1, b2) if c1x <= c2x else (b2, b1)
+            is_side_by_side = (left.src_bbox[2] <= right.src_bbox[0] + 4.0) or (
+                ov_x < min(w1, w2) * 0.55 and abs(c1x - c2x) > 0.25 * max(w1, w2)
+            )
+            if ov_y > min_h * 0.45 and is_side_by_side:
                 # Only clamp horizontally when source text is genuinely side-by-side
                 if left.src_bbox[2] <= right.src_bbox[0] + 2.0:
                     new_rx0 = right.layout_bbox[0]
@@ -768,6 +850,23 @@ def _build_locked_vertical_blocks(page_index: int, start_idx: int, vert_chars: l
     return out
 
 
+def _apply_layer_metadata(
+    blk: BlockIR,
+    grp: list[_TextLine],
+    source_layer: str,
+    include_bg: bool,
+    bg_map: Optional[dict[int, tuple[int, int, int]]],
+) -> None:
+    if source_layer == "vector_text":
+        return
+    blk.source_layer = source_layer  # type: ignore[assignment]
+    blk.ocr_line_bboxes = [[round(v, 2) for v in ln.bbox] for ln in grp]
+    if include_bg and bg_map:
+        bgs = [bg_map[id(ln)] for ln in grp if id(ln) in bg_map]
+        if bgs:
+            blk.style.bg_color_rgb = [int(round(statistics.median(c[k] for c in bgs))) for k in range(3)]
+
+
 def _emit_region_blocks(
     page_index: int,
     reg: list[_TextLine],
@@ -778,6 +877,11 @@ def _emit_region_blocks(
     vr_label: Optional[str] = None,
     vr_bbox: Optional[tuple[float, float, float, float]] = None,
     line_map: Optional[dict[int, list[_TextLine]]] = None,
+    fs_tol: float = 1.5,
+    color_tol: float = 35.0,
+    source_layer: str = "vector_text",
+    include_bg: bool = False,
+    bg_map: Optional[dict[int, tuple[int, int, int]]] = None,
 ) -> None:
     col_x0 = min(ln.bbox[0] for ln in reg)
     col_x1 = max(ln.bbox[2] for ln in reg)
@@ -785,19 +889,19 @@ def _emit_region_blocks(
     col_w = max(col_x1 - col_x0, 20.0)
     groups: list[list[_TextLine]] = [[reg[0]]]
     for ln in reg[1:]:
-        if _should_merge_lines(groups[-1][-1], ln, col_w):
+        if _should_merge_lines(groups[-1][-1], ln, col_w, fs_tol=fs_tol, color_tol=color_tol, row_siblings=free_lines):
             groups[-1].append(ln)
         else:
             groups.append([ln])
     for gi, grp in enumerate(groups):
         gx0 = min(ln.bbox[0] for ln in grp)
         gx1 = max(ln.bbox[2] for ln in grp)
+        gy0 = min(ln.bbox[1] for ln in grp)
+        gy1 = max(ln.bbox[3] for ln in grp)
         is_centered_in_frame = False
         if frame_span is not None and len(grp) == 1:
             fx0, fx1 = frame_span
             fw = fx1 - fx0
-            gy0 = min(ln.bbox[1] for ln in grp)
-            gy1 = max(ln.bbox[3] for ln in grp)
             gcx, fcx = (gx0 + gx1) * 0.5, (fx0 + fx1) * 0.5
             has_y_sibling = any(
                 ln not in grp
@@ -813,6 +917,9 @@ def _emit_region_blocks(
         else:
             eff_x0 = col_x0 if abs(gx0 - col_x0) <= 20.0 else gx0
             eff_x1 = frame_span[1] if (frame_span and col_x1 <= frame_span[1]) else col_x1
+            for ln in free_lines:
+                if ln not in grp and min(gy1, ln.bbox[3]) - max(gy0, ln.bbox[1]) > 1.5 and ln.bbox[0] >= gx1 - 1.0:
+                    eff_x1 = min(eff_x1, max(gx1, ln.bbox[0] - 2.0))
         nxt_y0 = min(ln.bbox[1] for ln in groups[gi + 1]) if gi + 1 < len(groups) else None
         blk = _make_block(page_index, len(blocks) + 1, grp, eff_x0, eff_x1, None, median_fs, next_y0=nxt_y0)
         if vr_bbox is not None and not is_centered_in_frame:
@@ -824,6 +931,7 @@ def _emit_region_blocks(
             if vr_label == "number" and _PAGE_NUM_RE.match(blk.raw_src_text.strip()):
                 blk.base_locked = True
                 blk.locked = True
+        _apply_layer_metadata(blk, grp, source_layer, include_bg, bg_map)
         if line_map is not None:
             line_map[id(blk)] = list(grp)
         blocks.append(blk)
@@ -835,6 +943,11 @@ def _emit_borderless_table_blocks(
     vr_bbox: tuple[float, float, float, float],
     median_fs: float,
     blocks: list[BlockIR],
+    fs_tol: float = 1.5,
+    color_tol: float = 35.0,
+    source_layer: str = "vector_text",
+    include_bg: bool = False,
+    bg_map: Optional[dict[int, tuple[int, int, int]]] = None,
 ) -> None:
     for (cx0, cx1), col_lines in cluster_borderless_table_columns(slines, vr_bbox):
         ordered = sorted(col_lines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))
@@ -843,7 +956,11 @@ def _emit_borderless_table_blocks(
         for ln in ordered[1:]:
             prev = groups[-1][-1]
             vgap = ln.bbox[1] - prev.bbox[3]
-            if _should_merge_lines(prev, ln, cw) and vgap <= max(ln.font_size * 0.65, 4.0) and abs(ln.bbox[0] - prev.bbox[0]) <= ln.font_size * 2.0:
+            if (
+                _should_merge_lines(prev, ln, cw, fs_tol=fs_tol, color_tol=color_tol, row_siblings=slines)
+                and vgap <= max(ln.font_size * 0.65, 4.0)
+                and abs(ln.bbox[0] - prev.bbox[0]) <= ln.font_size * 2.0
+            ):
                 groups[-1].append(ln)
             else:
                 groups.append([ln])
@@ -852,7 +969,118 @@ def _emit_borderless_table_blocks(
             blk = _make_block(page_index, len(blocks) + 1, grp, cx0, cx1, None, median_fs, next_y0=nxt_y0)
             blk.block_type = "table_cell"
             blk.layout_bbox[2] = round(min(blk.layout_bbox[2], max(blk.src_bbox[2], cx1)), 2)
+            _apply_layer_metadata(blk, grp, source_layer, include_bg, bg_map)
             blocks.append(blk)
+
+
+def cluster_lines_into_blocks(
+    lines: list[_TextLine],
+    page_index: int,
+    page_w: float,
+    page_h: float,
+    visual_regions: Optional[list[Any]] = None,
+    source_layer: str = "ocr_image",
+    include_bg: bool = False,
+    bg_map: Optional[dict[int, tuple[int, int, int]]] = None,
+    fs_tol: float = 2.5,
+    color_tol: float = 70.0,
+) -> list[BlockIR]:
+    """Cluster pre-built `_TextLine` entries (e.g. OCR lines) via Pass 3 XY-Cut + vision fusion."""
+    if not lines:
+        return []
+    median_fs = statistics.median(ln.font_size for ln in lines)
+    blocks: list[BlockIR] = []
+    line_map: dict[int, list[_TextLine]] = {}
+
+    if visual_regions:
+        locked_groups, semantic_groups, unassigned = partition_lines_with_vision(
+            lines, visual_regions, page_w, page_h, median_fs
+        )
+        for vr, llines in locked_groups:
+            llines.sort(key=lambda ln: (ln.bbox[1], ln.bbox[0]))
+            blk = _make_block(page_index, len(blocks) + 1, llines, vr.bbox[0], vr.bbox[2], None, median_fs)
+            blk.block_type = "display_math" if vr.label == "display_formula" else "caption"  # type: ignore[assignment]
+            blk.layout_bbox = list(blk.src_bbox)
+            blk.base_locked = True
+            blk.locked = True
+            _apply_layer_metadata(blk, llines, source_layer, include_bg, bg_map)
+            blocks.append(blk)
+        for vr, slines in semantic_groups:
+            if vr.label == "table":
+                _emit_borderless_table_blocks(
+                    page_index,
+                    slines,
+                    vr.bbox,
+                    median_fs,
+                    blocks,
+                    fs_tol=fs_tol,
+                    color_tol=color_tol,
+                    source_layer=source_layer,
+                    include_bg=include_bg,
+                    bg_map=bg_map,
+                )
+            else:
+                sub_regs = (
+                    _xy_cut_lines(slines, median_fs, [], prefer_x=True)
+                    if (vr.bbox[2] - vr.bbox[0]) > page_w * 0.50
+                    else [sorted(slines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))]
+                )
+                for sreg in sub_regs:
+                    _emit_region_blocks(
+                        page_index,
+                        sreg,
+                        lines,
+                        [],
+                        median_fs,
+                        blocks,
+                        vr_label=vr.label,
+                        vr_bbox=vr.bbox,
+                        line_map=line_map,
+                        fs_tol=fs_tol,
+                        color_tol=color_tol,
+                        source_layer=source_layer,
+                        include_bg=include_bg,
+                        bg_map=bg_map,
+                    )
+        for reg in _xy_cut_lines(unassigned, median_fs, [], prefer_x=True):
+            _emit_region_blocks(
+                page_index,
+                reg,
+                lines,
+                [],
+                median_fs,
+                blocks,
+                line_map=line_map,
+                fs_tol=fs_tol,
+                color_tol=color_tol,
+                source_layer=source_layer,
+                include_bg=include_bg,
+                bg_map=bg_map,
+            )
+    else:
+        for reg in _xy_cut_lines(lines, median_fs, [], prefer_x=True):
+            _emit_region_blocks(
+                page_index,
+                reg,
+                lines,
+                [],
+                median_fs,
+                blocks,
+                line_map=line_map,
+                fs_tol=fs_tol,
+                color_tol=color_tol,
+                source_layer=source_layer,
+                include_bg=include_bg,
+                bg_map=bg_map,
+            )
+
+    blocks = _absorb_fragment_blocks(page_index, blocks, line_map, median_fs)
+    blocks = sort_blocks_xy_order(blocks, median_fs)
+    _resolve_block_overlaps(blocks)
+    for idx, b in enumerate(blocks):
+        b.id = f"p{page_index}_b{idx + 1}"
+        b.reading_order = idx + 1
+    return blocks
 
 
 def _absorb_fragment_blocks(
@@ -884,6 +1112,11 @@ def _absorb_fragment_blocks(
         cx1 = max(ln.bbox[2] for ln in merged)
         nb = _make_block(page_index, len(out) + 1, merged, cx0, max(cx1, blk.layout_bbox[2]), None, median_fs)
         nb.block_type = blk.block_type
+        nb.source_layer = blk.source_layer
+        if blk.source_layer != "vector_text":
+            nb.ocr_line_bboxes = [[round(v, 2) for v in ln.bbox] for ln in merged]
+            if blk.style.bg_color_rgb is not None:
+                nb.style.bg_color_rgb = list(blk.style.bg_color_rgb)
         nb.layout_bbox[0] = round(min(nb.layout_bbox[0], blk.layout_bbox[0]), 2)
         nb.layout_bbox[2] = round(max(nb.layout_bbox[2], blk.layout_bbox[2]), 2)
         nb.reading_order = blk.reading_order

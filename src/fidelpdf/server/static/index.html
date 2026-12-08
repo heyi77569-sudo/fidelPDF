@@ -232,11 +232,22 @@ function drawPageOverlay(p) {
     const fittedFs = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
     const fs = fittedFs * viewScale;
     const lh = b.typeset_result ? b.typeset_result.fitted_line_height : b.style.line_height;
+    const ff = b.style.font_family === "serif"
+      ? "'SimSun', 'Songti SC', 'Times New Roman', serif"
+      : b.style.font_family === "mono"
+        ? "'Courier New', Consolas, monospace"
+        : "'Microsoft YaHei', 'PingFang SC', Arial, sans-serif";
+    txt.style.fontFamily = ff;
     txt.style.fontSize = fs + "px";
     txt.style.fontWeight = b.style.is_bold ? "700" : "400";
+    txt.style.fontStyle = b.style.is_italic ? "italic" : "normal";
     txt.style.lineHeight = String(lh || 1.15);
     txt.style.letterSpacing = (b.typeset_result && b.typeset_result.letter_spacing) ? (b.typeset_result.letter_spacing + "em") : "normal";
-    if ((b.layout_bbox[3] - b.layout_bbox[1]) < fittedFs * 1.45) {
+    const linesCount = (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) ? b.typeset_result.lines.length : 1;
+    if (b.style.valign === "middle" || (linesCount === 1 && (b.layout_bbox[3] - b.layout_bbox[1]) < fittedFs * 1.45)) {
+      txt.style.display = "flex";
+      txt.style.alignItems = "center";
+      txt.style.justifyContent = (b.style.align === "right" ? "flex-end" : b.style.align === "center" ? "center" : "flex-start");
       txt.style.overflow = "visible";
     }
     txt.style.color = b.locked ? "transparent" : `rgb(${b.style.color_rgb.join(",")})`;
@@ -256,6 +267,12 @@ function drawPageOverlay(p) {
       startDragOrResize(ev, b, db, "move");
     };
     rov.appendChild(db);
+    if (!b.locked && txt.scrollWidth > db.clientWidth + 1.5 && db.clientWidth > 8) {
+      const sx = Math.max(0.75, db.clientWidth / txt.scrollWidth);
+      txt.style.transformOrigin = (b.style.align === "right" ? "right top" : b.style.align === "center" ? "center top" : "left top");
+      txt.style.transform = `scaleX(${sx.toFixed(4)})`;
+      txt.style.overflow = "visible";
+    }
   }
 }
 

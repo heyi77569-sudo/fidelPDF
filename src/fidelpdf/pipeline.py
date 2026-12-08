@@ -15,15 +15,19 @@ import pypdfium2 as pdfium
 from fidelpdf.config import LLMConfig
 from fidelpdf.errors import ERR_BLOCK_NOT_FOUND, WARN_OVERFLOW, FidelPDFError
 from fidelpdf.geometry import visual_dimensions
-from fidelpdf.ir.schema import DocMeta, IRDocument, PageIR
+from fidelpdf.ir.schema import DocMeta, IRDocument, ImageBlock, PageIR
 from fidelpdf.ir.workspace import JobWorkspace
 from fidelpdf.pdfium_guard import PDFIUM_LOCK
 from fidelpdf.passes.pass0_gatekeeper import run_pass0_gatekeeper
 from fidelpdf.passes.pass1_preflight import preflight_page
-from fidelpdf.passes.pass2_parser import parse_page_stream_and_layout
+from fidelpdf.passes.pass2_parser import (
+    FilledRect,
+    annotate_block_backgrounds,
+    parse_page_stream_and_layout,
+)
 from fidelpdf.passes.pass3_layout import finalize_cross_page_layout, rebuild_page_blocks
 from fidelpdf.passes.pass4_guard import apply_pass4_guard
-from fidelpdf.passes.pass5_clean_base import rebuild_single_page_base, run_pass5_clean_base
+from fidelpdf.passes.pass5_clean_base import is_inline_underline_rect, rebuild_single_page_base, run_pass5_clean_base
 from fidelpdf.passes.pass6_translator import (
     MockTranslatorProvider,
     OpenAICompatibleProvider,
@@ -35,7 +39,11 @@ from fidelpdf.passes.pass6_translator import (
 from fidelpdf.passes.pass7_typesetter import run_pass7_typeset, typeset_page
 from fidelpdf.passes.pass9_writer import run_pass9_write
 from fidelpdf.vision.layout_detector import detect_layout_pil, vision_layout_available
-from fidelpdf.vision.ocr_inpaint import extract_ocr_blocks_from_pil, vision_ocr_available
+from fidelpdf.vision.ocr_inpaint import (
+    extract_embedded_image_prose_blocks,
+    extract_ocr_blocks_from_pil,
+    vision_ocr_available,
+)
 
 
 def parse_page_range(spec: Optional[str], page_count: int) -> Optional[set[int]]:
@@ -150,17 +158,30 @@ class FidelPDFEngine:
                                 grids = []
                                 blocks = []
                                 if preflight.route_channel == "native_vector":
+                                    filled_rects: list[FilledRect] = []
                                     chars, vectors = parse_page_stream_and_layout(
-                                        pike_pdf.pages[idx], p_page, cbox_t, rot
+                                        pike_pdf.pages[idx],
+                                        p_page,
+                                        cbox_t,
+                                        rot,
+                                        filled_rects_out=filled_rects,
                                     )
                                     vis_regions = None
-                                    if vision_on:
-                                        bmp = p_page.render(scale=1.5)
+                                    pil_img = None
+                                    embed_ocr_on = (
+                                        ocr_on
+                                        and (os.getenv("FIDELPDF_EMBEDDED_IMAGE_OCR", "1") != "0")
+                                        and bool(image_blocks)
+                                    )
+                                    if vision_on or embed_ocr_on:
+                                        r_scale = 2.0 if embed_ocr_on else 1.5
+                                        bmp = p_page.render(scale=r_scale)
                                         try:
                                             pil_img = bmp.to_pil().convert("RGB")
                                         finally:
                                             bmp.close()
-                                        vis_regions = detect_layout_pil(pil_img, vw, vh)
+                                        if vision_on:
+                                            vis_regions = detect_layout_pil(pil_img, vw, vh)
                                     grids, blocks = rebuild_page_blocks(
                                         idx,
                                         chars,
@@ -168,6 +189,18 @@ class FidelPDFEngine:
                                         visual_regions=vis_regions,
                                         page_size=(vw, vh),
                                     )
+                                    annotate_block_backgrounds(blocks, filled_rects)
+                                    if embed_ocr_on and pil_img is not None:
+                                        ocr_extra = extract_embedded_image_prose_blocks(
+                                            pil_img,
+                                            idx,
+                                            vw,
+                                            vh,
+                                            image_blocks,
+                                            blocks,
+                                            start_block_idx=len(blocks) + 1,
+                                        )
+                                        blocks.extend(ocr_extra)
                                     p_ir = PageIR(
                                         page_index=idx,
                                         width=round(vw, 2),
@@ -181,6 +214,13 @@ class FidelPDFEngine:
                                         blocks=blocks,
                                     )
                                     apply_pass4_guard(p_ir, chars, custom_patterns=custom_guard_patterns)
+                                    p_ir.h_dividers = [
+                                        [round(v.x0, 2), round((v.y0 + v.y1) * 0.5, 2), round(v.x1, 2)]
+                                        for v in vectors
+                                        if v.orientation == "H"
+                                        and (v.x1 - v.x0) >= vw * 0.18
+                                        and not is_inline_underline_rect((v.x0, v.y0, v.x1, v.y1), p_ir, use_base_locked=True)
+                                    ]
                                 elif preflight.route_channel == "bypass_visual" and ocr_on:
                                     bmp = p_page.render(scale=2.0)
                                     try:
@@ -200,6 +240,24 @@ class FidelPDFEngine:
                                     if any(not b.locked for b in ocr_blocks):
                                         preflight.route_channel = "ocr_inpainted"
                                         norm_box = [0.0, 0.0, round(vw, 2), round(vh, 2)]
+                                        page_imgs = list(image_blocks)
+                                        if vis_regions:
+                                            page_area = max(vw * vh, 1.0)
+                                            for vr in vis_regions:
+                                                if (
+                                                    getattr(vr, "label", "") in {"image", "chart", "seal", "header_image", "footer_image"}
+                                                    and float(getattr(vr, "score", 0.0)) >= 0.45
+                                                ):
+                                                    area = max(0.0, (vr.bbox[2] - vr.bbox[0]) * (vr.bbox[3] - vr.bbox[1]))
+                                                    if 64.0 <= area < 0.55 * page_area:
+                                                        page_imgs.append(
+                                                            ImageBlock(
+                                                                id=f"p{idx}_vis_img{len(page_imgs) + 1}",
+                                                                bbox=[round(float(v), 2) for v in vr.bbox],
+                                                                z_index=1,
+                                                                needs_ocr=False,
+                                                            )
+                                                        )
                                         p_ir = PageIR(
                                             page_index=idx,
                                             width=round(vw, 2),
@@ -208,7 +266,7 @@ class FidelPDFEngine:
                                             crop_box=list(norm_box),
                                             page_rotation=0,
                                             preflight=preflight,
-                                            image_blocks=image_blocks,
+                                            image_blocks=page_imgs,
                                             blocks=ocr_blocks,
                                         )
                                         apply_pass4_guard(p_ir, [], custom_patterns=custom_guard_patterns)

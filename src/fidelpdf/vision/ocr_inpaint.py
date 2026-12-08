@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import math
 import os
+import re
 import statistics
 import threading
 from typing import Any, Optional
@@ -15,11 +17,7 @@ from PIL import Image
 
 from fidelpdf.geometry import bbox_ioa
 from fidelpdf.ir.schema import BlockIR, BlockStyle, PageIR
-from fidelpdf.passes.pass3_vision_fusion import (
-    LABEL_TO_BLOCK_TYPE,
-    _HARD_LOCK_LABELS,
-    sort_blocks_xy_order,
-)
+from fidelpdf.passes.pass3_vision_fusion import sort_blocks_xy_order
 
 _OCR_INIT_LOCK = threading.Lock()
 _OCR_INFER_LOCK = threading.Lock()
@@ -43,7 +41,13 @@ def _get_ocr_engine() -> Any:
         try:
             from rapidocr import RapidOCR
 
-            _OCR_ENGINE = RapidOCR()
+            _OCR_ENGINE = RapidOCR(
+                params={
+                    "Global.use_cls": False,
+                    "Det.box_thresh": 0.30,
+                    "Det.thresh": 0.20,
+                }
+            )
         except Exception:
             _OCR_INIT_FAILED = True
             return None
@@ -55,6 +59,22 @@ def vision_ocr_available() -> bool:
     return _get_ocr_engine() is not None
 
 
+def _dominant_bg_color(pixels_f32: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return modal quantized-RGB cluster median and fraction (immune to dense strokes or JPEG ringing)."""
+    if pixels_f32.size == 0:
+        return np.array([255.0, 255.0, 255.0], dtype=np.float32), 1.0
+    bins = np.clip((pixels_f32 // 16.0).astype(np.int32), 0, 15)
+    keys = bins[:, 0] * 256 + bins[:, 1] * 16 + bins[:, 2]
+    uniq, counts = np.unique(keys, return_counts=True)
+    modal_key = uniq[int(np.argmax(counts))]
+    seed = np.median(pixels_f32[keys == modal_key], axis=0)
+    dist = np.sqrt(np.sum((pixels_f32 - seed) ** 2, axis=1))
+    in_cluster = dist <= 32.0
+    bg_med = np.median(pixels_f32[in_cluster], axis=0) if np.any(in_cluster) else seed
+    bg_frac = float(np.mean(in_cluster))
+    return bg_med.astype(np.float32), bg_frac
+
+
 def _estimate_fg_bg_rgb(
     rgb_arr: np.ndarray,
     x0: int,
@@ -62,42 +82,359 @@ def _estimate_fg_bg_rgb(
     x1: int,
     y1: int,
 ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    """Sample 2px border ring for background RGB and 82nd+ percentile outlier pixels for text foreground RGB."""
+    """Sample interior modal background RGB and 85th+ percentile outlier strokes for foreground RGB."""
     h, w = rgb_arr.shape[:2]
-    bx0, by0 = max(0, x0 - 2), max(0, y0 - 2)
-    bx1, by1 = min(w, x1 + 2), min(h, y1 + 2)
     ix0, iy0 = max(0, x0), max(0, y0)
     ix1, iy1 = min(w, x1), min(h, y1)
     if ix1 <= ix0 or iy1 <= iy0:
         return (0, 0, 0), (255, 255, 255)
 
-    rings: list[np.ndarray] = []
-    if by0 < iy0:
-        rings.append(rgb_arr[by0:iy0, bx0:bx1].reshape(-1, 3))
-    if iy1 < by1:
-        rings.append(rgb_arr[iy1:by1, bx0:bx1].reshape(-1, 3))
-    if bx0 < ix0:
-        rings.append(rgb_arr[iy0:iy1, bx0:ix0].reshape(-1, 3))
-    if ix1 < bx1:
-        rings.append(rgb_arr[iy0:iy1, ix1:bx1].reshape(-1, 3))
-    border = np.concatenate(rings, axis=0) if rings else rgb_arr[iy0:iy1, ix0:ix1].reshape(-1, 3)
-    bg_med = np.median(border.astype(np.float32), axis=0)
+    ph, pw = iy1 - iy0, ix1 - ix0
+    py = 2 if ph >= 12 else (1 if ph >= 6 else 0)
+    px = 2 if pw >= 12 else (1 if pw >= 6 else 0)
+    core = rgb_arr[iy0 + py : iy1 - py, ix0 + px : ix1 - px].reshape(-1, 3).astype(np.float32)
+    if core.size == 0:
+        core = rgb_arr[iy0:iy1, ix0:ix1].reshape(-1, 3).astype(np.float32)
+    if core.size == 0:
+        return (0, 0, 0), (255, 255, 255)
+
+    bg_med, _ = _dominant_bg_color(core)
     bg_rgb = (int(round(bg_med[0])), int(round(bg_med[1])), int(round(bg_med[2])))
 
-    patch = rgb_arr[iy0:iy1, ix0:ix1].reshape(-1, 3).astype(np.float32)
-    if patch.size == 0:
-        return (0, 0, 0), bg_rgb
-    dist2 = np.sum((patch - bg_med) ** 2, axis=1)
-    thresh = float(np.percentile(dist2, 82))
+    dist2 = np.sum((core - bg_med) ** 2, axis=1)
+    thresh = float(np.percentile(dist2, 85))
     if thresh < 400.0:
         # Flat patch without distinct strokes: pick contrasting fallback
         lum = (bg_rgb[0] + bg_rgb[1] + bg_rgb[2]) / 3.0
         fg_rgb = (255, 255, 255) if lum < 128.0 else (0, 0, 0)
         return fg_rgb, bg_rgb
-    fg_px = patch[dist2 >= thresh]
+    fg_px = core[dist2 >= thresh]
     fg_med = np.median(fg_px, axis=0)
     fg_rgb = (int(round(fg_med[0])), int(round(fg_med[1])), int(round(fg_med[2])))
     return fg_rgb, bg_rgb
+
+
+def _estimate_ink_height_pt(
+    rgb_arr: np.ndarray,
+    px0: int,
+    py0: int,
+    px1: int,
+    py1: int,
+    sy: float,
+    fallback_h: float,
+) -> float:
+    """Measure ink-stroke span inside an OCR box to eliminate detection-box padding inflation."""
+    if (py1 - py0) < 6 or (px1 - px0) < 4:
+        return fallback_h
+    patch = rgb_arr[py0:py1, px0:px1].astype(np.float32)
+    bg_med, _ = _dominant_bg_color(patch.reshape(-1, 3))
+    d = np.sqrt(np.sum((patch - bg_med) ** 2, axis=2))
+    r0, r1 = 0, patch.shape[0]
+    for _ in range(2):
+        if (r1 - r0) > 6 and float(np.mean(d[r0, :] > 45.0)) >= 0.65:
+            r0 += 1
+        else:
+            break
+    for _ in range(2):
+        if (r1 - r0) > 6 and float(np.mean(d[r1 - 1, :] > 45.0)) >= 0.65:
+            r1 -= 1
+        else:
+            break
+    d_inner = d[r0:r1, :]
+    ink_rows = np.where(np.mean(d_inner > 35.0, axis=1) >= 0.04)[0]
+    if ink_rows.size == 0:
+        return fallback_h
+    ink_px = float(int(ink_rows[-1]) - int(ink_rows[0]) + 1)
+    ink_pt = ink_px * sy
+    return max(fallback_h * 0.60, min(fallback_h, ink_pt * 1.15))
+
+
+def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
+    """Snap body-band OCR lines to their median size to eliminate +/-1.5pt detection-box jitter."""
+    if len(ocr_lines) < 4:
+        return
+    med_fs = statistics.median(ln.font_size for ln in ocr_lines)
+    body = [ln for ln in ocr_lines if med_fs * 0.84 <= ln.font_size <= med_fs * 1.18]
+    if len(body) >= 4:
+        body_med = round(statistics.median(ln.font_size for ln in body), 2)
+        for ln in body:
+            ln.font_size = body_med
+
+
+def _has_signature_rule_below(rgb_arr: np.ndarray, px0: int, py0: int, px1: int, py1: int) -> bool:
+    """Detect a horizontal printed signature rule directly beneath a handwritten signature."""
+    img_h, img_w = rgb_arr.shape[:2]
+    y_top = max(0, py1 - 2)
+    y_bot = min(img_h, py1 + max(8, int((py1 - py0) * 0.45)))
+    x_right = min(img_w, px1 + 40)
+    if y_bot <= y_top or (x_right - px0) < 12:
+        return False
+    band = rgb_arr[y_top:y_bot, px0:x_right].astype(np.float32)
+    bg_med, _ = _dominant_bg_color(band.reshape(-1, 3))
+    d = np.sqrt(np.sum((band - bg_med) ** 2, axis=2))
+    return bool(np.any(np.mean(d > 45.0, axis=1) >= 0.55))
+
+
+def _is_handwritten_signature_line(
+    text: str,
+    score: float,
+    h_true: float,
+    page_med_sc: float,
+    page_med_h: float,
+    has_rule_below: bool,
+) -> bool:
+    """Identify low-confidence cursive signatures on otherwise crisp printed documents."""
+    s = text.strip()
+    if page_med_sc < 0.85 or score >= 0.86 or (page_med_sc - score) < 0.14:
+        return False
+    if not s or len(s) > 32 or len(s.split()) > 5:
+        return False
+    return bool(h_true >= page_med_h * 1.30 or has_rule_below or (score < 0.76 and (page_med_sc - score) >= 0.18))
+
+
+def _quad_line_height(quad: Any, sx: float, sy: float, fallback_vh: float) -> float:
+    """Estimate true line height from rotated OCR quad edges (avoids tilted full-width AABB inflation)."""
+    try:
+        pts = [(float(pt[0]) * sx, float(pt[1]) * sy) for pt in quad]
+        if len(pts) != 4:
+            return fallback_vh
+        e01 = math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+        e12 = math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1])
+        e23 = math.hypot(pts[3][0] - pts[2][0], pts[3][1] - pts[2][1])
+        e30 = math.hypot(pts[0][0] - pts[3][0], pts[0][1] - pts[3][1])
+        h_est = 0.5 * (e12 + e30) if (e01 + e23) >= (e12 + e30) else 0.5 * (e01 + e23)
+        if 2.0 < h_est < fallback_vh:
+            return h_est
+    except Exception:
+        pass
+    return fallback_vh
+
+
+def _is_valid_ocr_line(
+    text: str,
+    score: float,
+    bbox: tuple[float, float, float, float],
+    page_w: float,
+    page_h: float,
+    is_full_page: bool = True,
+) -> bool:
+    """Reject low-confidence handwriting/noise, page-edge bleed artifacts, and shredded OCR hallucinations."""
+    s = text.strip()
+    if score < 0.62 or not s:
+        return False
+    if len(s) == 1 and score < 0.85 and (not s.isascii() or not s.isalnum()):
+        return False
+    x0, y0, x1, _ = bbox
+    if is_full_page and page_w > 0 and page_h > 0:
+        at_left_edge = x0 < page_w * 0.025 and x1 < page_w * 0.055
+        at_right_edge = x1 > page_w * 0.975 and x0 > page_w * 0.945
+        in_mid_band = page_h * 0.08 < y0 < page_h * 0.92
+        compact = re.sub(r"\s+", "", s)
+        if (at_left_edge or at_right_edge) and in_mid_band and len(compact) <= 4:
+            return False
+
+    cjk_cnt = sum(1 for c in s if "\u4e00" <= c <= "\u9fff")
+    if cjk_cnt == 0:
+        toks = s.split()
+        if len(toks) >= 4:
+            short_toks = sum(1 for t in toks if len(re.sub(r"[^A-Za-z0-9]", "", t)) <= 2)
+            ratio = short_toks / len(toks)
+            gaps = len(re.findall(r" {2,}", s))
+            if score < 0.85 and (ratio >= 0.60 or (gaps >= 2 and ratio >= 0.45)):
+                return False
+            if gaps >= 2 and len(toks) >= 5 and ratio >= 0.60:
+                return False
+    return True
+
+
+def _normalize_ocr_line_text(text: str) -> str:
+    """Normalize dotted blank leaders and unmistakable English OCR '1'/'l' -> 'I' pronoun confusions."""
+    s = re.sub(r"\s{2,}", " ", text.strip())
+    s = re.sub(r"(?:(?<=^)|(?<=[\s(\[\"'“‘]))[1l]\s*/\s*We\b", "I/We", s)
+    s = re.sub(r"(?:(?<=^)|(?<=[\s(\[\"'“‘]))1We\b", "I/We", s)
+    s = re.sub(r"(?:(?<=^)|(?<=[\s(\[\"'“‘]))[1l](?=\s+(?:am|hereby|confirm|declare|understand|undertake)\b)", "I", s)
+    s = re.sub(r",\s+,", ", ......,", s)
+    s = re.sub(r"\b(in|is)%", r"\1 ______ %", s)
+    return s
+
+
+def _find_baseline_rule_run(
+    gray: np.ndarray,
+    px0: int,
+    py0: int,
+    px1: int,
+    py1: int,
+    from_right: bool = False,
+) -> Optional[tuple[int, int, int]]:
+    """Detect a horizontal fill-in-the-blank underline near a text line baseline without crossing prose/borders."""
+    img_h, img_w = gray.shape[:2]
+    px0 = max(0, px0)
+    py0 = max(0, py0)
+    px1 = min(img_w, px1)
+    py1 = min(img_h, py1)
+    pw, ph = px1 - px0, py1 - py0
+    if pw < 14 or ph < 8:
+        return None
+
+    py_split = py0 + max(1, int(ph * 0.52))
+    if not from_right:
+        upper = gray[py0:py_split, px0:px1] < 175.0
+        if float(np.mean(upper)) >= 0.08 or float(np.max(np.mean(upper, axis=0))) >= 0.55:
+            return None
+
+    best: Optional[tuple[int, int, int, int]] = None  # (len, rs, re, ry)
+    y_lo = py_split
+    y_hi = min(img_h, py1 + 3)
+    for ry in range(y_lo, y_hi):
+        strip = np.min(gray[max(0, ry - 1) : min(img_h, ry + 2), px0:px1], axis=0) < 185.0
+        runs: list[tuple[int, int]] = []
+        cur_s: Optional[int] = None
+        last_on = -10
+        for idx, val in enumerate(strip):
+            if val:
+                if cur_s is None:
+                    cur_s = idx
+                last_on = idx
+            elif cur_s is not None and (idx - last_on) > 2:
+                runs.append((cur_s, last_on + 1))
+                cur_s = None
+        if cur_s is not None:
+            runs.append((cur_s, last_on + 1))
+        for rs, re_idx in runs:
+            rlen = re_idx - rs
+            if from_right:
+                if re_idx < pw - 20 or rlen < 28:
+                    continue
+                upper_lo = min(py_split - 1, py0 + min(4, max(1, int(ph * 0.24))))
+                upper_sub = gray[upper_lo:py_split, px0 + rs : px0 + re_idx] < 175.0
+                if upper_sub.size > 0 and (float(np.mean(upper_sub)) >= 0.12 or float(np.max(np.mean(upper_sub, axis=0))) >= 0.60):
+                    continue
+            else:
+                if rlen < max(14, int(pw * 0.60)):
+                    continue
+            lower_sub = gray[py_split : min(img_h, py1 + 2), px0 + rs : px0 + re_idx] < 175.0
+            if lower_sub.size > 0 and float(np.mean(lower_sub)) >= 0.48:
+                continue
+            if best is None or rlen > best[0]:
+                best = (rlen, rs, re_idx, ry)
+
+    if best is None:
+        return None
+    return (px0 + best[1], px0 + best[2], best[3])
+
+
+def _merge_fill_blank_ocr_lines(
+    cands: list[dict[str, Any]],
+    rgb_arr: np.ndarray,
+    sx: float,
+    sy: float,
+    page_w: float,
+) -> list[dict[str, Any]]:
+    """Bridge same-row OCR fragments separated by underline blanks and attach leading left-margin blanks."""
+    if not cands:
+        return cands
+    gray = rgb_arr.mean(axis=2)
+    img_h, img_w = gray.shape[:2]
+    items = [dict(c) for c in cands]
+
+    # Pass 1: Bridge same-row fragments separated by a baseline underline rule
+    changed = True
+    while changed:
+        changed = False
+        items.sort(key=lambda c: (round(c["bbox"][1], 1), c["bbox"][0]))
+        for i in range(len(items)):
+            a = items[i]
+            ax0, ay0, ax1, ay1 = a["bbox"]
+            ah = max(ay1 - ay0, 4.0)
+            best_j: Optional[int] = None
+            best_gap = 1e9
+            for j in range(len(items)):
+                if j == i:
+                    continue
+                b = items[j]
+                bx0, by0, bx1, by1 = b["bbox"]
+                bh = max(by1 - by0, 4.0)
+                y_ov = min(ay1, by1) - max(ay0, by0)
+                if y_ov < 0.55 * min(ah, bh):
+                    continue
+                if abs(a["fs"] - b["fs"]) > max(2.5, 0.28 * max(a["fs"], b["fs"])):
+                    continue
+                gap = bx0 - ax1
+                if not (-4.0 <= gap <= page_w * 0.35):
+                    continue
+                if gap < best_gap:
+                    best_gap = gap
+                    best_j = j
+            if best_j is None:
+                continue
+            b = items[best_j]
+            bx0, by0, bx1, by1 = b["bbox"]
+            # Ensure no third box sits horizontally between a and b on the same row
+            has_between = any(
+                k not in (i, best_j)
+                and min(ay1, items[k]["bbox"][3]) - max(ay0, items[k]["bbox"][1]) >= 0.4 * min(ah, items[k]["bbox"][3] - items[k]["bbox"][1])
+                and items[k]["bbox"][0] >= ax1 - 2.0
+                and items[k]["bbox"][2] <= bx0 + 2.0
+                for k in range(len(items))
+            )
+            if has_between:
+                continue
+            if best_gap >= 8.0:
+                gx0, gx1 = int((ax1 + 0.5) / sx), int((bx0 - 0.5) / sx)
+            elif b["clean"].lstrip().startswith("%"):
+                gx0, gx1 = int(max(ax0 + 4.0, ax1 - 16.0) / sx), int(min(bx1 - 2.0, bx0 + 8.0) / sx)
+            else:
+                continue
+            py0, py1 = int(min(ay0, by0) / sy), int(max(ay1, by1) / sy)
+            hit = _find_baseline_rule_run(gray, gx0, py0, gx1, py1, from_right=False)
+            if hit is None:
+                continue
+            _rx0, _rx1, ry = hit
+            ny1 = max(ay1, by1, (ry + 3) * sy)
+            apx, bpx = a["px"], b["px"]
+            a["clean"] = f"{a['clean']} ______ {b['clean']}"
+            a["bbox"] = (min(ax0, bx0), min(ay0, by0), max(ax1, bx1), ny1)
+            a["px"] = (min(apx[0], bpx[0]), min(apx[1], bpx[1]), max(apx[2], bpx[2]), max(apx[3], bpx[3], min(img_h, ry + 3)))
+            a["sc"] = min(a["sc"], b["sc"])
+            a["h_true"] = max(a["h_true"], b["h_true"])
+            items.pop(best_j)
+            changed = True
+            break
+
+    # Pass 2: Attach leading left-margin fill-in blank to indented wrapped lines
+    for i, c in enumerate(items):
+        cx0, cy0, cx1, cy1 = c["bbox"]
+        ch = max(cy1 - cy0, 4.0)
+        left_peers = [
+            n for k, n in enumerate(items)
+            if k != i
+            and abs(n["bbox"][1] - cy0) <= 2.4 * max(ch, n["bbox"][3] - n["bbox"][1])
+            and n["bbox"][0] < cx0 - 18.0
+            and n["bbox"][2] > cx0
+        ]
+        if not left_peers:
+            continue
+        search_x0 = max(0.0, min(n["bbox"][0] for n in left_peers) - 2.0)
+        has_left_same_row = any(
+            k != i
+            and min(cy1, o["bbox"][3]) - max(cy0, o["bbox"][1]) >= 0.4 * min(ch, o["bbox"][3] - o["bbox"][1])
+            and o["bbox"][0] < cx0 - 2.0
+            and o["bbox"][2] > search_x0 + 4.0
+            for k, o in enumerate(items)
+        )
+        if has_left_same_row:
+            continue
+        hit = _find_baseline_rule_run(gray, int(search_x0 / sx), int(cy0 / sy), int((cx0 + 2.0) / sx), int(cy1 / sy), from_right=True)
+        if hit is None:
+            continue
+        rx0, _rx1, ry = hit
+        vx0_new = max(search_x0, (rx0 - 2) * sx)
+        vy1_new = max(cy1, (ry + 3) * sy)
+        c["bbox"] = (min(cx0, vx0_new), cy0, cx1, vy1_new)
+        c["px"] = (min(c["px"][0], max(0, rx0 - 2)), c["px"][1], c["px"][2], max(c["px"][3], min(img_h, ry + 3)))
+        if not c["clean"].lstrip().startswith("___"):
+            c["clean"] = f"______ {c['clean']}"
+    return items
 
 
 def extract_ocr_blocks_from_pil(
@@ -107,8 +444,10 @@ def extract_ocr_blocks_from_pil(
     page_h: float,
     source_layer: str = "ocr_image",
     visual_regions: Optional[list[Any]] = None,
+    include_bg: bool = False,
+    is_full_page: bool = True,
 ) -> list[BlockIR]:
-    """Run RapidOCR on page RGB image and return layout-ordered BlockIR entries."""
+    """Run RapidOCR on page RGB image and cluster lines via Pass 3 XY-Cut layout engine."""
     eng = _get_ocr_engine()
     if eng is None or page_w <= 0 or page_h <= 0:
         return []
@@ -125,11 +464,13 @@ def extract_ocr_blocks_from_pil(
     if boxes is None or txts is None:
         return []
 
-    raw_items: list[dict[str, Any]] = []
+    from fidelpdf.passes.pass3_layout import _TextLine, cluster_lines_into_blocks
+
+    cands: list[dict[str, Any]] = []
     for i, (quad, txt) in enumerate(zip(boxes, txts)):
         sc = float(scores[i]) if scores is not None and i < len(scores) else 1.0
         clean = str(txt or "").strip()
-        if sc < 0.50 or not clean:
+        if not clean:
             continue
         xs = [float(pt[0]) for pt in quad]
         ys = [float(pt[1]) for pt in quad]
@@ -140,82 +481,106 @@ def extract_ocr_blocks_from_pil(
         vw, vh = vx1 - vx0, vy1 - vy0
         if vw < 4.0 or vh < 4.0:
             continue
-        fs = round(max(6.0, min(vh * 0.78, 48.0)), 2)
-        fg_rgb, _ = _estimate_fg_bg_rgb(rgb_arr, px0, py0, px1, py1)
-        raw_items.append(
-            {"bbox": (vx0, vy0, vx1, vy1), "text": clean, "fs": fs, "fg": fg_rgb, "reg_idx": -1, "btype": "paragraph", "locked": False}
+        if not _is_valid_ocr_line(clean, sc, (vx0, vy0, vx1, vy1), page_w, page_h, is_full_page=is_full_page):
+            continue
+        h_true = _quad_line_height(quad, sx, sy, vh)
+        h_cal = _estimate_ink_height_pt(rgb_arr, px0, py0, px1, py1, sy, h_true)
+        fs = round(max(6.0, min(h_cal * 0.76, 48.0)), 2)
+        fg_rgb, bg_rgb = _estimate_fg_bg_rgb(rgb_arr, px0, py0, px1, py1)
+        cands.append(
+            {
+                "clean": _normalize_ocr_line_text(clean),
+                "sc": sc,
+                "px": (px0, py0, px1, py1),
+                "bbox": (vx0, vy0, vx1, vy1),
+                "h_true": h_true,
+                "fs": fs,
+                "fg": fg_rgb,
+                "bg": bg_rgb,
+            }
         )
-    if not raw_items:
+
+    if not cands:
         return []
 
-    allow_hard_lock = len(raw_items) > 5
-    if visual_regions:
-        for it in raw_items:
-            best: tuple[float, int, Any] | None = None
-            for r_idx, vr in enumerate(visual_regions):
-                if bbox_ioa(it["bbox"], vr.bbox) >= 0.55:
-                    area = max(0.0, (vr.bbox[2] - vr.bbox[0]) * (vr.bbox[3] - vr.bbox[1]))
-                    if best is None or area < best[0]:
-                        best = (area, r_idx, vr)
-            if best is not None:
-                _, r_idx, vr = best
-                it["reg_idx"] = r_idx
-                it["btype"] = LABEL_TO_BLOCK_TYPE.get(vr.label, "paragraph")
-                if vr.label in _HARD_LOCK_LABELS and float(vr.score) >= 0.50 and allow_hard_lock:
-                    it["locked"] = True
+    page_med_sc = statistics.median(c["sc"] for c in cands)
+    page_med_h = statistics.median(c["h_true"] for c in cands)
+    ocr_lines: list[_TextLine] = []
+    bg_map: dict[int, tuple[int, int, int]] = {}
+    locked_sigs: list[dict[str, Any]] = []
+    non_sig_cands: list[dict[str, Any]] = []
+    for c in cands:
+        if is_full_page and len(cands) >= 6:
+            has_rule = _has_signature_rule_below(rgb_arr, *c["px"])
+            if _is_handwritten_signature_line(c["clean"], c["sc"], c["h_true"], page_med_sc, page_med_h, has_rule):
+                locked_sigs.append(c)
+                continue
+        non_sig_cands.append(c)
 
-    raw_items.sort(key=lambda d: (d["bbox"][1], d["bbox"][0]))
-    groups: list[list[dict[str, Any]]] = []
-    for it in raw_items:
-        ix0, iy0, ix1, iy1 = it["bbox"]
-        placed = False
-        if not it["locked"]:
-            for grp in reversed(groups):
-                last = grp[-1]
-                if last["locked"] or last["reg_idx"] != it["reg_idx"] or last["btype"] != it["btype"]:
-                    continue
-                lx0, _, lx1, ly1 = last["bbox"]
-                fs_m = min(last["fs"], it["fs"])
-                vgap = iy0 - ly1
-                if (
-                    0.0 <= vgap <= max(fs_m * 0.95, 6.0)
-                    and abs(ix0 - lx0) <= max(fs_m * 2.2, 16.0)
-                    and abs(it["fs"] - last["fs"]) <= max(last["fs"] * 0.28, 2.5)
-                    and ix0 <= lx1 and lx0 <= ix1
-                ):
-                    grp.append(it)
-                    placed = True
-                    break
-        if not placed:
-            groups.append([it])
+    non_sig_cands = _merge_fill_blank_ocr_lines(non_sig_cands, rgb_arr, sx, sy, page_w)
+    for c in non_sig_cands:
+        ln = _TextLine(
+            chars=[],
+            text=c["clean"],
+            bbox=c["bbox"],
+            baseline_y=c["bbox"][1] + c["h_true"] * 0.80,
+            font_size=c["fs"],
+            font_name="",
+            font_family="sans",
+            is_bold=False,
+            is_italic=False,
+            fill_rgb=c["fg"],
+            fill_cmyk=None,
+        )
+        bg_map[id(ln)] = c["bg"]
+        ocr_lines.append(ln)
 
     blocks: list[BlockIR] = []
-    for grp in groups:
-        bx = [round(min(d["bbox"][0] for d in grp), 2), round(min(d["bbox"][1] for d in grp), 2), round(max(d["bbox"][2] for d in grp), 2), round(max(d["bbox"][3] for d in grp), 2)]
-        fs = round(statistics.median(d["fs"] for d in grp), 2)
-        txt = " ".join(d["text"] for d in grp)
-        is_locked = grp[0]["locked"]
-        blocks.append(
-            BlockIR(
-                id=f"p{page_index}_b{len(blocks) + 1}",
-                source_layer=source_layer,  # type: ignore[arg-type]
-                block_type=grp[0]["btype"],  # type: ignore[arg-type]
-                src_bbox=bx,
-                layout_bbox=list(bx),
-                raw_src_text=txt,
-                src_text=txt,
-                style=BlockStyle(font_family="sans", font_size=fs, color_rgb=list(grp[0]["fg"]), align="left", line_height=1.2),
-                base_locked=is_locked,
-                locked=is_locked,
-            )
+    median_fs = round(max(6.0, min(page_med_h * 0.76, 48.0)), 2)
+    if ocr_lines:
+        _harmonize_ocr_font_sizes(ocr_lines)
+        median_fs = statistics.median(ln.font_size for ln in ocr_lines)
+        blocks = cluster_lines_into_blocks(
+            ocr_lines,
+            page_index,
+            page_w,
+            page_h,
+            visual_regions=visual_regions,
+            source_layer=source_layer,
+            include_bg=include_bg,
+            bg_map=bg_map,
+            fs_tol=max(median_fs * 0.25, 2.5),
+            color_tol=70.0,
         )
-    median_fs = statistics.median(d["fs"] for d in raw_items)
-    blocks = sort_blocks_xy_order(blocks, median_fs)
-    from fidelpdf.passes.pass3_layout import _resolve_block_overlaps
 
-    _resolve_block_overlaps(blocks)
-    for idx, b in enumerate(blocks):
-        b.id = f"p{page_index}_b{idx + 1}"
+    if locked_sigs:
+        for c in locked_sigs:
+            bx = [round(v, 2) for v in c["bbox"]]
+            blocks.append(
+                BlockIR(
+                    id=f"p{page_index}_sig{len(blocks) + 1}",
+                    source_layer=source_layer,  # type: ignore[arg-type]
+                    block_type="caption",
+                    src_bbox=bx,
+                    layout_bbox=list(bx),
+                    ocr_line_bboxes=[list(bx)],
+                    raw_src_text=c["clean"],
+                    src_text=c["clean"],
+                    style=BlockStyle(
+                        font_family="sans",
+                        font_size=c["fs"],
+                        color_rgb=list(c["fg"]),
+                        align="left",
+                        line_height=1.2,
+                    ),
+                    base_locked=True,
+                    locked=True,
+                )
+            )
+        blocks = sort_blocks_xy_order(blocks, median_fs)
+        for idx, b in enumerate(blocks):
+            b.id = f"p{page_index}_b{idx + 1}"
+            b.reading_order = idx + 1
     return blocks
 
 
@@ -233,17 +598,19 @@ def inpaint_page_image(
     sx = float(img_w) / max(page_w, 1.0)
     sy = float(img_h) / max(page_h, 1.0)
 
-    boxes_px: list[tuple[int, int, int, int]] = []
+    boxes_px: list[tuple[int, int, int, int, bool]] = []
     for blk in blocks:
         is_locked = blk.base_locked if use_base_locked else blk.locked
         if is_locked:
             continue
-        x0 = max(0, int(blk.src_bbox[0] * sx) - 2)
-        y0 = max(0, int(blk.src_bbox[1] * sy) - 2)
-        x1 = min(img_w, int(round(blk.src_bbox[2] * sx)) + 2)
-        y1 = min(img_h, int(round(blk.src_bbox[3] * sy)) + 2)
-        if x1 > x0 and y1 > y0:
-            boxes_px.append((x0, y0, x1, y1))
+        is_tbl = blk.block_type == "table_cell"
+        for lb in blk.ocr_line_bboxes or [blk.src_bbox]:
+            x0 = max(0, int(lb[0] * sx))
+            y0 = max(0, int(lb[1] * sy))
+            x1 = min(img_w, int(round(lb[2] * sx)))
+            y1 = min(img_h, int(round(lb[3] * sy)))
+            if x1 > x0 and y1 > y0:
+                boxes_px.append((x0, y0, x1, y1, is_tbl))
 
     if not boxes_px:
         return rgb_img
@@ -251,24 +618,68 @@ def inpaint_page_image(
     bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
     orig_bgr = bgr.copy()
     tex_mask = np.zeros((img_h, img_w), dtype=np.uint8)
-    for x0, y0, x1, y1 in boxes_px:
-        bx0, by0 = max(0, x0 - 2), max(0, y0 - 2)
-        bx1, by1 = min(img_w, x1 + 2), min(img_h, y1 + 2)
-        rings: list[np.ndarray] = []
-        if by0 < y0:
-            rings.append(orig_bgr[by0:y0, bx0:bx1].reshape(-1, 3))
-        if y1 < by1:
-            rings.append(orig_bgr[y1:by1, bx0:bx1].reshape(-1, 3))
-        if bx0 < x0:
-            rings.append(orig_bgr[y0:y1, bx0:x0].reshape(-1, 3))
-        if x1 < bx1:
-            rings.append(orig_bgr[y0:y1, x1:bx1].reshape(-1, 3))
-        border = np.concatenate(rings, axis=0) if rings else orig_bgr[y0:y1, x0:x1].reshape(-1, 3)
-        if float(np.std(border.astype(np.float32))) < 12.0:
-            med = np.median(border.astype(np.float32), axis=0).astype(np.uint8)
-            bgr[y0:y1, x0:x1] = med
+    for x0, y0, x1, y1, is_tbl in boxes_px:
+        patch = orig_bgr[y0:y1, x0:x1].astype(np.float32)
+        ph, pw = patch.shape[:2]
+        py = 2 if ph >= 12 else (1 if ph >= 6 else 0)
+        px = 2 if pw >= 12 else (1 if pw >= 6 else 0)
+        core = patch[py : ph - py, px : pw - px].reshape(-1, 3)
+        if core.size == 0:
+            core = patch.reshape(-1, 3)
+        bg_med, bg_frac = _dominant_bg_color(core)
+        d = np.sqrt(np.sum((patch - bg_med) ** 2, axis=2))
+
+        ty0, ty1, tx0, tx1 = 0, ph, 0, pw
+        for _ in range(3):
+            if (ty1 - ty0) > 6 and float(np.mean(d[ty0, tx0:tx1] > 45.0)) >= 0.65:
+                ty0 += 1
+            else:
+                break
+        has_vert_frame = (
+            (ph >= 12 and float(np.mean(d[:, 0:3] > 45.0)) >= 0.65)
+            or (ph >= 12 and float(np.mean(d[:, max(0, pw - 3) : pw] > 45.0)) >= 0.65)
+        )
+        for _ in range(3):
+            if (ty1 - ty0) <= 6 or float(np.mean(d[ty1 - 1, tx0:tx1] > 45.0)) < 0.65:
+                break
+            y_abs = y0 + ty1 - 1
+            ext_left = (
+                x0 >= 6
+                and float(np.mean(np.sqrt(np.sum((orig_bgr[y_abs, x0 - 6 : x0].astype(np.float32) - bg_med) ** 2, axis=1)) > 45.0)) > 0.50
+            )
+            ext_right = (
+                x1 + 6 <= img_w
+                and float(np.mean(np.sqrt(np.sum((orig_bgr[y_abs, x1 : x1 + 6].astype(np.float32) - bg_med) ** 2, axis=1)) > 45.0)) > 0.50
+            )
+            if is_tbl or ty0 > 0 or has_vert_frame or ext_left or ext_right:
+                ty1 -= 1
+            else:
+                break
+        for _ in range(3):
+            if (tx1 - tx0) > 6 and float(np.mean(d[ty0:ty1, tx0] > 45.0)) >= 0.65:
+                tx0 += 1
+            else:
+                break
+        for _ in range(3):
+            if (tx1 - tx0) > 6 and float(np.mean(d[ty0:ty1, tx1 - 1] > 45.0)) >= 0.65:
+                tx1 -= 1
+            else:
+                break
+
+        sub = patch[ty0:ty1, tx0:tx1]
+        if sub.size > 0:
+            bg_med, bg_frac = _dominant_bg_color(sub.reshape(-1, 3))
+        sub_d = np.sqrt(np.sum((sub - bg_med) ** 2, axis=2)) if sub.size > 0 else d[ty0:ty1, tx0:tx1]
+        if bg_frac >= 0.30:
+            bgr[y0 + ty0 : y0 + ty1, x0 + tx0 : x0 + tx1] = np.clip(np.round(bg_med), 0, 255).astype(np.uint8)
         else:
-            tex_mask[y0:y1, x0:x1] = 255
+            d_flat = sub_d.reshape(-1)
+            stroke = (sub_d > max(28.0, float(np.percentile(d_flat, 72)))).astype(np.uint8) * 255
+            stroke = cv2.dilate(stroke, np.ones((3, 3), np.uint8), iterations=1)
+            tex_mask[y0 + ty0 : y0 + ty1, x0 + tx0 : x0 + tx1] = np.maximum(
+                tex_mask[y0 + ty0 : y0 + ty1, x0 + tx0 : x0 + tx1],
+                stroke,
+            )
 
     if np.any(tex_mask):
         bgr = cv2.inpaint(bgr, tex_mask, 3, cv2.INPAINT_TELEA)
@@ -305,3 +716,102 @@ def replace_page_with_raster_image(
     page["/Resources"] = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/FidelBg0": img_xobj})})
     cmd = f"q {page_ir.width:.3f} 0 0 {page_ir.height:.3f} 0 0 cm /FidelBg0 Do Q\n".encode("ascii")
     page.Contents = pdf.make_stream(cmd)
+
+
+def extract_embedded_image_prose_blocks(
+    pil_img: Image.Image,
+    page_index: int,
+    page_w: float,
+    page_h: float,
+    image_blocks: list[Any],
+    existing_blocks: list[BlockIR],
+    start_block_idx: int = 1,
+) -> list[BlockIR]:
+    """Extract translatable prose/callout paragraphs inside embedded raster boxes on native_vector pages."""
+    if not image_blocks or _get_ocr_engine() is None or page_w <= 0 or page_h <= 0:
+        return []
+    img_w, img_h = pil_img.size
+    sx, sy = float(img_w) / page_w, float(img_h) / page_h
+    page_area = max(page_w * page_h, 1.0)
+    out: list[BlockIR] = []
+    cur_idx = start_block_idx
+
+    for img_blk in image_blocks:
+        ix0, iy0, ix1, iy1 = img_blk.bbox
+        iw, ih = ix1 - ix0, iy1 - iy0
+        img_area = iw * ih
+        if iw < 110.0 or ih < 55.0 or img_area >= 0.55 * page_area:
+            continue
+
+        covered = 0.0
+        for eb in existing_blocks:
+            ex0, ey0, ex1, ey1 = eb.src_bbox
+            ov_w = min(ix1, ex1) - max(ix0, ex0)
+            ov_h = min(iy1, ey1) - max(iy0, ey0)
+            if ov_w > 0.0 and ov_h > 0.0:
+                covered += ov_w * ov_h
+        if covered / max(img_area, 1.0) >= 0.15:
+            continue
+
+        px0 = max(0, int(ix0 * sx))
+        py0 = max(0, int(iy0 * sy))
+        px1 = min(img_w, int(round(ix1 * sx)))
+        py1 = min(img_h, int(round(iy1 * sy)))
+        if (px1 - px0) < 20 or (py1 - py0) < 20:
+            continue
+
+        ox, oy = px0 / sx, py0 / sy
+        cw, ch = (px1 - px0) / sx, (py1 - py0) / sy
+        crop = pil_img.crop((px0, py0, px1, py1))
+        cands = extract_ocr_blocks_from_pil(
+            crop,
+            page_index,
+            cw,
+            ch,
+            source_layer="ocr_image",
+            include_bg=True,
+            is_full_page=False,
+        )
+
+        kept: list[BlockIR] = []
+        for blk in cands:
+            if blk.locked:
+                continue
+            txt = blk.src_text.strip()
+            cjk_cnt = sum(1 for c in txt if "\u4e00" <= c <= "\u9fff")
+            is_prose = (len(txt) >= 32 and len(txt.split()) >= 5) or cjk_cnt >= 14
+            if not is_prose:
+                continue
+            bx = [
+                round(max(ix0, min(ix1, blk.src_bbox[0] + ox)), 2),
+                round(max(iy0, min(iy1, blk.src_bbox[1] + oy)), 2),
+                round(max(ix0, min(ix1, blk.src_bbox[2] + ox)), 2),
+                round(max(iy0, min(iy1, blk.src_bbox[3] + oy)), 2),
+            ]
+            if any(bbox_ioa(bx, eb.src_bbox) >= 0.30 for eb in existing_blocks):
+                continue
+            blk.src_bbox = bx
+            blk.layout_bbox = list(bx)
+            if blk.ocr_line_bboxes:
+                blk.ocr_line_bboxes = [
+                    [
+                        round(max(ix0, min(ix1, lb[0] + ox)), 2),
+                        round(max(iy0, min(iy1, lb[1] + oy)), 2),
+                        round(max(ix0, min(ix1, lb[2] + ox)), 2),
+                        round(max(iy0, min(iy1, lb[3] + oy)), 2),
+                    ]
+                    for lb in blk.ocr_line_bboxes
+                ]
+            kept.append(blk)
+
+        if sum(len(b.src_text.strip()) for b in kept) < 40:
+            continue
+        from fidelpdf.passes.pass3_layout import _resolve_block_overlaps
+
+        _resolve_block_overlaps(kept)
+        for blk in kept:
+            blk.id = f"p{page_index}_b{cur_idx}"
+            blk.reading_order = cur_idx
+            cur_idx += 1
+            out.append(blk)
+    return out

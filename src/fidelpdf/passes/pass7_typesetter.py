@@ -7,7 +7,7 @@ from typing import Any, Callable, Optional
 
 from fidelpdf.errors import WARN_OVERFLOW
 from fidelpdf.fonts.embedder import shape_text
-from fidelpdf.fonts.resolver import FontSpec, resolve_font
+from fidelpdf.fonts.resolver import FontSpec, detect_script, resolve_font
 from fidelpdf.ir.schema import BlockIR, IRDocument, PageIR, TypesetResult
 
 _INLINE_TOKEN_RE = re.compile(r"(\{\{KEEP_\d+\}\})")
@@ -256,6 +256,15 @@ def _fits_box(n_lines: int, max_line_w: float, fs: float, lh: float, box_w: floa
     return _fits_height(n_lines, fs, lh, box_h) and (max_line_w <= box_w * 1.02)
 
 
+def _non_bg_images(page: PageIR) -> list[list[float]]:
+    page_area = max(page.width * page.height, 1.0)
+    return [
+        img.bbox
+        for img in page.image_blocks
+        if len(img.bbox) >= 4 and ((img.bbox[2] - img.bbox[0]) * (img.bbox[3] - img.bbox[1])) < 0.60 * page_area
+    ]
+
+
 def _can_expand_downward(page: PageIR, blk: BlockIR, extra_h: float) -> bool:
     if blk.table_cell_ref is not None or extra_h <= 0:
         return False
@@ -266,12 +275,16 @@ def _can_expand_downward(page: PageIR, blk: BlockIR, extra_h: float) -> bool:
     for other in page.blocks:
         if other.id == blk.id:
             continue
-        ox0, oy0, ox1, oy1 = other.layout_bbox
+        ox0, oy0, ox1, _ = other.layout_bbox
         if max(bx0, ox0) < min(bx1, ox1) and oy0 >= by1 - 2.0 and oy0 < new_y1 + 2.0:
             return False
     for grid in page.table_grids:
-        gx0, gy0, gx1, gy1 = grid.bbox
+        gx0, gy0, gx1, _ = grid.bbox
         if max(bx0, gx0) < min(bx1, gx1) and gy0 >= by1 - 2.0 and gy0 < new_y1 + 2.0:
+            return False
+    for ib in _non_bg_images(page):
+        ix0, iy0, ix1, _ = ib
+        if max(bx0, ix0) < min(bx1, ix1) and iy0 >= by1 - 2.0 and iy0 < new_y1 + 2.0:
             return False
     return True
 
@@ -291,8 +304,7 @@ def _vertical_clearance(page: PageIR, blk: BlockIR) -> float:
             continue
         if blk.table_cell_ref is not None and other.table_cell_ref != blk.table_cell_ref:
             continue
-        ox0, oy0, _, _ = other.layout_bbox
-        ox1 = other.layout_bbox[2]
+        ox0, oy0, ox1, _ = other.layout_bbox
         if min(bx1, ox1) - max(bx0, ox0) > 2.0 and oy0 >= by0 + 2.0:
             limit_y = min(limit_y, oy0 - 1.5)
     if blk.table_cell_ref is None:
@@ -300,7 +312,310 @@ def _vertical_clearance(page: PageIR, blk: BlockIR) -> float:
             gx0, gy0, gx1, _ = grid.bbox
             if min(bx1, gx1) - max(bx0, gx0) > 2.0 and gy0 >= by0 + 2.0:
                 limit_y = min(limit_y, gy0 - 1.5)
+        for ib in _non_bg_images(page):
+            ix0, iy0, ix1, _ = ib
+            if min(bx1, ix1) - max(bx0, ix0) > 2.0 and iy0 >= by0 + 2.0:
+                limit_y = min(limit_y, iy0 - 1.5)
     return max(4.0, limit_y - by0)
+
+
+def _min_bottom_gap(page: PageIR, blk: BlockIR, orig_fs: float) -> float:
+    """Require generous breathing room above section headings and visual obstacles."""
+    bx0, by0, bx1, _ = blk.layout_bbox
+    best_y: Optional[float] = None
+    is_heading_or_img = False
+    for other in page.blocks:
+        if other.id == blk.id:
+            continue
+        if blk.table_cell_ref is not None and other.table_cell_ref != blk.table_cell_ref:
+            continue
+        ox0, oy0, ox1, _ = other.layout_bbox
+        if min(bx1, ox1) - max(bx0, ox0) > 2.0 and oy0 >= by0 + 2.0:
+            if best_y is None or oy0 < best_y:
+                best_y = oy0
+                is_heading_or_img = (other.block_type == "title") or (other.style.font_size >= orig_fs * 1.25)
+    if blk.table_cell_ref is None:
+        for ib in _non_bg_images(page):
+            ix0, iy0, ix1, _ = ib
+            if min(bx1, ix1) - max(bx0, ix0) > 2.0 and iy0 >= by0 + 2.0:
+                if best_y is None or iy0 < best_y:
+                    best_y = iy0
+                    is_heading_or_img = True
+    if is_heading_or_img:
+        return max(8.0, orig_fs * 0.85)
+    return max(4.5, orig_fs * 0.45)
+
+
+def _left_horizontal_clearance(page: PageIR, blk: BlockIR, box_w: float, avail_w: float, orig_fs: float) -> float:
+    """Leftward expansion width for right-edge single-line labels/roles blocked on the right."""
+    bx0, by0, bx1, by1 = blk.layout_bbox
+    box_h_raw = max(by1 - by0, 4.0)
+    if (
+        blk.table_cell_ref is not None
+        or blk.user_edited
+        or blk.style.bg_color_rgb is not None
+        or abs(blk.rotation) > 1e-3
+        or blk.writing_mode != "horizontal"
+        or box_h_raw >= orig_fs * 1.9
+        or avail_w > box_w + 4.0
+    ):
+        return box_w
+    content_right = max((b.layout_bbox[2] for b in page.blocks if not b.locked), default=page.width * 0.90)
+    if bx1 < content_right - 18.0:
+        return box_w
+    nearest_left_x1 = page.width * 0.06
+    for other in page.blocks:
+        if other.id == blk.id:
+            continue
+        _, oy0, ox1, oy1 = other.layout_bbox
+        if min(by1, oy1) - max(by0, oy0) > -2.0 and ox1 <= bx0 + 2.0:
+            nearest_left_x1 = max(nearest_left_x1, ox1)
+    for grid in page.table_grids:
+        _, gy0, gx1, gy1 = grid.bbox
+        if min(by1, gy1) - max(by0, gy0) > -2.0 and gx1 <= bx0 + 2.0:
+            nearest_left_x1 = max(nearest_left_x1, gx1)
+    for ib in _non_bg_images(page):
+        _, iy0, ix1, iy1 = ib
+        if min(by1, iy1) - max(by0, iy0) > -2.0 and ix1 <= bx0 + 2.0:
+            nearest_left_x1 = max(nearest_left_x1, ix1)
+    limit_x0 = max(page.width * 0.06, nearest_left_x1 + 12.0, bx1 - page.width * 0.48)
+    return max(box_w, bx1 - limit_x0)
+
+
+def _horizontal_clearance(page: PageIR, blk: BlockIR) -> float:
+    """Maximum safe right-expansion width without crossing column gutters or hitting same-row obstacles."""
+    bx0, by0, bx1, by1 = blk.layout_bbox
+    cur_w = max(bx1 - bx0, 10.0)
+    if (
+        blk.user_edited
+        or blk.table_cell_ref is not None
+        or blk.style.align not in ("left", "justify")
+        or blk.style.bg_color_rgb is not None
+        or abs(blk.rotation) > 1e-3
+        or blk.writing_mode != "horizontal"
+    ):
+        return cur_w
+
+    content_right = max((b.layout_bbox[2] for b in page.blocks if not b.locked), default=page.width * 0.90)
+    sym_right = page.width - min(bx0, page.width * 0.15)
+    limit_x = max(bx1, min(page.width * 0.94, max(content_right, sym_right)))
+
+    for other in page.blocks:
+        if other.id == blk.id:
+            continue
+        ox0, oy0, _, oy1 = other.layout_bbox
+        if min(by1, oy1) - max(by0, oy0) > -2.0 and ox0 >= bx1 - 2.0:
+            limit_x = min(limit_x, ox0 - 4.0)
+    for grid in page.table_grids:
+        gx0, gy0, _, gy1 = grid.bbox
+        if min(by1, gy1) - max(by0, gy0) > -2.0 and gx0 >= bx1 - 2.0:
+            limit_x = min(limit_x, gx0 - 4.0)
+    for ib in _non_bg_images(page):
+        ix0, iy0, _, iy1 = ib
+        if min(by1, iy1) - max(by0, iy0) > -2.0 and ix0 >= bx1 - 2.0:
+            limit_x = min(limit_x, ix0 - 4.0)
+
+    for rc in page.blocks:
+        if rc.id == blk.id:
+            continue
+        rx0, ry0, _, ry1 = rc.layout_bbox
+        if rx0 <= bx1 + 12.0 or rx0 <= page.width * 0.35:
+            continue
+        has_col_pair = any(
+            lc.layout_bbox[0] <= bx0 + 35.0
+            and lc.layout_bbox[2] < rx0 - 8.0
+            and (min(lc.layout_bbox[3], ry1) - max(lc.layout_bbox[1], ry0)) > 2.0
+            for lc in page.blocks
+        )
+        has_full_span = any(
+            b.block_type != "title"
+            and abs(b.layout_bbox[0] - bx0) <= 45.0
+            and b.layout_bbox[2] > rx0 + 20.0
+            for b in page.blocks
+        )
+        if has_col_pair and not has_full_span:
+            limit_x = min(limit_x, rx0 - 12.0)
+
+    return max(cur_w, limit_x - bx0)
+
+
+def _is_hard_anchor(page: PageIR, blk: BlockIR) -> bool:
+    if (
+        blk.locked
+        or blk.user_edited
+        or blk.table_cell_ref is not None
+        or blk.block_type == "table_cell"
+        or blk.style.bg_color_rgb is not None
+    ):
+        return True
+    _, by0, _, by1 = blk.layout_bbox
+    for other in page.blocks:
+        if other.id != blk.id and (other.locked or other.style.bg_color_rgb is not None):
+            if min(by1, other.layout_bbox[3]) - max(by0, other.layout_bbox[1]) > 0.0:
+                return True
+    for grid in page.table_grids:
+        if min(by1, grid.bbox[3]) - max(by0, grid.bbox[1]) > 0.0:
+            return True
+    for ib in _non_bg_images(page):
+        if min(by1, ib[3]) - max(by0, ib[1]) > 0.0:
+            return True
+    return False
+
+
+def _has_right_row_sibling(page: PageIR, blk: BlockIR) -> bool:
+    if blk.table_cell_ref is not None:
+        return False
+    _, by0, bx1, by1 = blk.layout_bbox
+    for other in page.blocks:
+        if other.id == blk.id:
+            continue
+        ox0, oy0, _, oy1 = other.layout_bbox
+        if min(by1, oy1) - max(by0, oy0) > 2.0 and ox0 >= bx1 - 2.0:
+            return True
+    return False
+
+
+def _elastic_push_down(page: PageIR, blk: BlockIR, extra_h: float, min_gap: float) -> bool:
+    """Dry-run & commit safe downward shift of unlocked downstream blocks without touching hard anchors."""
+    if page.preflight.route_channel == "ocr_inpainted":
+        return False
+    if extra_h <= 0.0 or _is_hard_anchor(page, blk):
+        return False
+    bx0, by0, bx1, by1 = blk.layout_bbox
+    target_y1 = by1 + extra_h
+    if target_y1 > page.height * 0.94:
+        return False
+    for grid in page.table_grids:
+        gx0, gy0, gx1, _ = grid.bbox
+        if min(bx1, gx1) - max(bx0, gx0) > 2.0 and gy0 >= by0 + 1.0 and gy0 < target_y1 + min_gap:
+            return False
+    for ib in _non_bg_images(page):
+        ix0, iy0, ix1, _ = ib
+        if min(bx1, ix1) - max(bx0, ix0) > 2.0 and iy0 >= by0 + 1.0 and iy0 < target_y1 + min_gap:
+            return False
+
+    downstream = sorted(
+        (o for o in page.blocks if o.id != blk.id and o.layout_bbox[1] >= by0 + 1.0),
+        key=lambda o: (o.layout_bbox[1], o.layout_bbox[0]),
+    )
+    active: list[tuple[float, float, float]] = [(bx0, bx1, target_y1)]
+    shifts: dict[str, float] = {}
+    for cand in downstream:
+        cx0, cy0, cx1, cy1 = cand.layout_bbox
+        req_y0 = cy0
+        for ax0, ax1, push_y1 in active:
+            if min(ax1, cx1) - max(ax0, cx0) > 2.0 and cy0 < push_y1 + min_gap:
+                req_y0 = max(req_y0, push_y1 + min_gap)
+        dy = req_y0 - cy0
+        if dy <= 0.0:
+            continue
+        if _is_hard_anchor(page, cand):
+            return False
+        new_y1 = cy1 + dy
+        if new_y1 > page.height * 0.94:
+            return False
+        for grid in page.table_grids:
+            gx0, gy0, gx1, gy1 = grid.bbox
+            if min(cx1, gx1) - max(cx0, gx0) > 2.0 and gy1 > cy0 + dy - 2.0 and gy0 < new_y1 + min_gap:
+                return False
+        for ib in _non_bg_images(page):
+            ix0, iy0, ix1, iy1 = ib
+            if min(cx1, ix1) - max(cx0, ix0) > 2.0 and iy1 > cy0 + dy - 2.0 and iy0 < new_y1 + min_gap:
+                return False
+        shifts[cand.id] = dy
+        active.append((cx0, cx1, new_y1))
+
+    blk.layout_bbox[3] = round(target_y1, 2)
+    for cand in downstream:
+        dy = shifts.get(cand.id, 0.0)
+        if dy > 0.0:
+            cand.layout_bbox[1] = round(cand.layout_bbox[1] + dy, 2)
+            cand.layout_bbox[3] = round(cand.layout_bbox[3] + dy, 2)
+    return True
+
+
+def _needed_height(n_lines: int, fs: float, lh: float) -> float:
+    return fs if n_lines <= 1 else fs + (n_lines - 1) * fs * lh
+
+
+def _script_leading_candidates(text: str, orig_lh: float) -> list[float]:
+    """Return script-appropriate comfortable leading tiers (CJK, RTL/Indic/SEA, Latin/Cyrillic)."""
+    script = detect_script(text)
+    if script == "latin":
+        for ch in text:
+            if 0x0900 <= ord(ch) <= 0x0E7F:
+                script = "indic_sea"
+                break
+    if script == "cjk":
+        prefs = (1.54, 1.46, 1.38, 1.30, 1.24)
+    elif script in ("rtl", "indic_sea"):
+        prefs = (1.48, 1.40, 1.34, 1.26)
+    else:
+        prefs = (1.38, 1.32, 1.26, 1.22)
+    return sorted({round(v, 3) for v in (*prefs, orig_lh) if v >= orig_lh - 1e-4}, reverse=True)
+
+
+def _commit_typeset(
+    blk: BlockIR,
+    fs: float,
+    lh: float,
+    ls: float,
+    lines: list[str],
+    tok_lines: list[list[str]],
+    max_lw: float,
+    box_w: float,
+    avail_w: float,
+    box_h_raw: float,
+    max_h_cap: Optional[float] = None,
+    warn: Optional[str] = None,
+) -> None:
+    if max_lw + 2.0 > box_w and avail_w > box_w + 0.5:
+        new_w = min(avail_w, max(box_w, max_lw + 2.0))
+        blk.layout_bbox[2] = round(blk.layout_bbox[0] + new_w, 2)
+    need_h = _needed_height(len(lines), fs, lh)
+    if max_h_cap is not None and need_h > box_h_raw and max_h_cap > box_h_raw:
+        new_h = min(max_h_cap, max(box_h_raw, need_h + 1.0))
+        blk.layout_bbox[3] = round(blk.layout_bbox[1] + new_h, 2)
+    blk.typeset_result = TypesetResult(
+        fitted_font_size=round(fs, 2),
+        fitted_line_height=round(lh, 3),
+        letter_spacing=ls,
+        lines=lines,
+        line_tokens=tok_lines,
+        warning=warn,
+    )
+
+
+def _try_push_and_commit(
+    page: PageIR,
+    blk: BlockIR,
+    fs: float,
+    lh: float,
+    ls: float,
+    lines: list[str],
+    tok_lines: list[list[str]],
+    max_lw: float,
+    box_w: float,
+    avail_w: float,
+    box_h_raw: float,
+    extra_h: float,
+    min_gap: float,
+) -> bool:
+    orig_x1 = blk.layout_bbox[2]
+    if max_lw + 2.0 > box_w and avail_w > box_w + 0.5:
+        blk.layout_bbox[2] = round(blk.layout_bbox[0] + min(avail_w, max(box_w, max_lw + 2.0)), 2)
+    if _elastic_push_down(page, blk, extra_h, min_gap):
+        blk.typeset_result = TypesetResult(
+            fitted_font_size=round(fs, 2),
+            fitted_line_height=round(lh, 3),
+            letter_spacing=ls,
+            lines=lines,
+            line_tokens=tok_lines,
+            warning=None,
+        )
+        return True
+    blk.layout_bbox[2] = orig_x1
+    return False
 
 
 def _fit_single_block(
@@ -321,137 +636,193 @@ def _fit_single_block(
     orig_lh = max(blk.style.line_height, 1.05)
     box_h_raw = max(blk.layout_bbox[3] - blk.layout_bbox[1], 4.0)
     clearance_h = _vertical_clearance(page, blk)
+    avail_w = _horizontal_clearance(page, blk)
     box_h = box_h_raw
     if box_h_raw < orig_fs * 1.18:
         box_h = min(max(box_h_raw, orig_fs * 1.25), max(box_h_raw, clearance_h))
+    bottom_gap = _min_bottom_gap(page, blk, orig_fs)
+    min_gap = max(6.0, orig_fs * 0.42)
+    is_inline_row_label = (box_h_raw < orig_fs * 1.8) and _has_right_row_sibling(page, blk)
+    can_borrow = (
+        blk.table_cell_ref is None
+        and not blk.user_edited
+        and blk.style.bg_color_rgb is None
+        and not is_inline_row_label
+    )
+    borrow_cap = max(box_h_raw, clearance_h - bottom_gap)
+    borrow_h = max(box_h, borrow_cap) if can_borrow else box_h
+    eff_w = avail_w if avail_w > box_w + 2.0 else box_w
+    allow_break = max(borrow_h, clearance_h) >= orig_fs * 1.9
 
-    allow_break = max(box_h, clearance_h) >= orig_fs * 1.9
-
-    # User explicitly locked custom font size: wrap only at that exact size
     if blk.user_edited and blk.custom_font_size:
         lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, box_w, allow_word_break=allow_break)
-        ok = _fits_box(len(lines), max_lw, orig_fs, orig_lh, box_w, box_h)
-        warn = None if ok else WARN_OVERFLOW
-        blk.typeset_result = TypesetResult(
-            fitted_font_size=round(orig_fs, 2),
-            fitted_line_height=round(orig_lh, 3),
-            letter_spacing=0.0,
-            lines=lines,
-            line_tokens=tok_lines,
-            warning=warn,
-        )
+        warn = None if _fits_box(len(lines), max_lw, orig_fs, orig_lh, box_w, box_h) else WARN_OVERFLOW
+        _commit_typeset(blk, orig_fs, orig_lh, 0.0, lines, tok_lines, max_lw, box_w, box_w, box_h_raw, warn=warn)
         return
 
-    # Tier 1 -> 2 -> 3 adaptive ladder
-    min_fs = max(orig_fs * 0.65, min(6.0, orig_fs))
-    lh_steps = sorted({round(orig_lh, 3), round(max(1.05, orig_lh - 0.1), 3), 1.05}, reverse=True)
-    ls_steps = [0.0, -0.015, -0.03]
+    stage0_lhs = _script_leading_candidates(expanded_plain or text, orig_lh)
 
-    # Fast check at original settings
+    # Stage 0: Exact original box
     lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, box_w, allow_word_break=allow_break)
-    if _fits_box(len(lines), max_lw, orig_fs, orig_lh, box_w, box_h):
-        blk.typeset_result = TypesetResult(
-            fitted_font_size=round(orig_fs, 2),
-            fitted_line_height=round(orig_lh, 3),
-            letter_spacing=0.0,
-            lines=lines,
-            line_tokens=tok_lines,
-            warning=None,
-        )
-        return
+    base_n_lines = len(lines)
+    for lh in (stage0_lhs if base_n_lines >= 2 else [orig_lh]):
+        if _fits_box(len(lines), max_lw, orig_fs, lh, box_w, box_h):
+            _commit_typeset(blk, orig_fs, lh, 0.0, lines, tok_lines, max_lw, box_w, box_w, box_h_raw)
+            return
 
-    # Try Tier 1 (line_height) & Tier 2 (letter_spacing) at orig_fs
-    for lh in lh_steps:
-        for ls in ls_steps:
-            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, ls, box_w, allow_word_break=allow_break)
-            if _fits_box(len(lines), max_lw, orig_fs, lh, box_w, box_h):
-                blk.typeset_result = TypesetResult(
-                    fitted_font_size=round(orig_fs, 2),
-                    fitted_line_height=round(lh, 3),
-                    letter_spacing=ls,
-                    lines=lines,
-                    line_tokens=tok_lines,
-                    warning=None,
-                )
+    # Stage 1: Safe horizontal expansion at original size & leading
+    if eff_w > box_w + 2.0:
+        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=allow_break)
+        cand_lhs = stage0_lhs if len(lines) >= 2 else [orig_lh]
+        for lh in cand_lhs:
+            if _fits_box(len(lines), max_lw, orig_fs, lh, eff_w, box_h):
+                _commit_typeset(blk, orig_fs, lh, 0.0, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw)
                 return
 
-    # Tier 3: shrink font size proportionally down to min_fs
-    best_fs = min_fs
-    best_lh = 1.05
-    best_ls = -0.03
-    best_lines, best_tok, best_lw = _wrap_and_measure(blk, spec, text, min_fs, -0.03, box_w, allow_word_break=allow_break)
+    # Stage 1b: Right-edge single-line label/role borrows open whitespace to its left
+    left_avail_w = _left_horizontal_clearance(page, blk, box_w, avail_w, orig_fs)
+    if left_avail_w > box_w + 8.0:
+        bx1 = blk.layout_bbox[2]
+        for fs_mult in (1.0, 0.92, 0.85):
+            cur_fs = max(orig_fs * fs_mult, min(6.0, orig_fs))
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, 0.0, left_avail_w, allow_word_break=False)
+            new_w = min(left_avail_w, max(box_w, max_lw + 2.0))
+            if len(lines) == 1 and max_lw <= left_avail_w * 1.02:
+                blk.layout_bbox[0] = round(bx1 - new_w, 2)
+                blk.style.align = "right"
+                _commit_typeset(blk, cur_fs, orig_lh, 0.0, lines, tok_lines, max_lw, new_w, new_w, box_h_raw)
+                return
+            if can_borrow and 1 < len(lines) < base_n_lines and max_lw <= left_avail_w * 1.02:
+                orig_x0 = blk.layout_bbox[0]
+                blk.layout_bbox[0] = round(bx1 - new_w, 2)
+                left_clear_h = _vertical_clearance(page, blk)
+                left_gap = _min_bottom_gap(page, blk, cur_fs)
+                left_cap = max(box_h_raw, left_clear_h - left_gap)
+                if _fits_box(len(lines), max_lw, cur_fs, orig_lh, new_w, left_cap):
+                    blk.style.align = "right"
+                    _commit_typeset(blk, cur_fs, orig_lh, 0.0, lines, tok_lines, max_lw, new_w, new_w, box_h_raw, max_h_cap=left_cap)
+                    return
+                blk.layout_bbox[0] = orig_x0
+
+    if is_inline_row_label:
+        inline_floor = max(orig_fs * 0.70, min(6.0, orig_fs))
+        fs = orig_fs * 0.95
+        while fs >= inline_floor - 1e-4:
+            cur_fs = max(fs, inline_floor)
+            for ls in (0.0, -0.015):
+                lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, ls, eff_w, allow_word_break=False)
+                if len(lines) == 1 and max_lw <= eff_w * 1.02:
+                    _commit_typeset(blk, cur_fs, orig_lh, ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw)
+                    return
+            fs -= max(orig_fs * 0.04, 0.3)
+
+    # Stage 2: Safe vertical whitespace borrowing + comfortable leading at orig_fs
+    comfort_floor = min(orig_lh, 1.18)
+    extra_lh = tuple(v for v in stage0_lhs if v <= 1.36)
+    comfort_lhs = sorted(
+        {round(v, 3) for v in (orig_lh, max(1.22, orig_lh - 0.10), max(1.18, orig_lh - 0.15)) if comfort_floor <= v <= orig_lh + 1e-4}
+        | {round(v, 3) for v in extra_lh if v >= orig_lh - 1e-4},
+        reverse=True,
+    )
+    for lh in comfort_lhs:
+        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=allow_break)
+        if _fits_box(len(lines), max_lw, orig_fs, lh, eff_w, borrow_h):
+            _commit_typeset(blk, orig_fs, lh, 0.0, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
+            return
+
+    # Stage 3: Safe elastic vertical reflow at orig_fs with comfortable leading
+    max_push = max(orig_fs * 3.5, box_h_raw * 0.75)
+    if not is_inline_row_label:
+        reflow_lhs = sorted({round(orig_lh, 3), round(min(orig_lh, 1.25), 3), round(min(orig_lh, 1.20), 3)}, reverse=True)
+        for lh in reflow_lhs:
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=allow_break)
+            extra_h = (_needed_height(len(lines), orig_fs, lh) + 1.5) - box_h_raw
+            if max_lw <= eff_w * 1.02 and 0.0 < extra_h <= max_push:
+                if _try_push_and_commit(page, blk, orig_fs, lh, 0.0, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, extra_h, min_gap):
+                    return
+
+    min_fs = max(orig_fs * 0.65, min(6.0, orig_fs))
+    # Stage 4a: Gentle shrink (0.95 -> 0.80) with comfortable leading >= 1.18
+    gentle_floor = max(orig_fs * 0.80, min_fs)
     fs = orig_fs * 0.95
+    while fs >= gentle_floor - 1e-4:
+        cur_fs = max(fs, gentle_floor)
+        for lh, ls in ((min(orig_lh, 1.25), 0.0), (min(orig_lh, 1.20), 0.0), (min(orig_lh, 1.18), -0.01)):
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, ls, eff_w, allow_word_break=allow_break)
+            if _fits_box(len(lines), max_lw, cur_fs, lh, eff_w, borrow_h):
+                _commit_typeset(blk, cur_fs, lh, ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
+                return
+        if not is_inline_row_label and cur_fs >= orig_fs * 0.85 - 1e-4:
+            lh_p = min(orig_lh, 1.20)
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, 0.0, eff_w, allow_word_break=allow_break)
+            extra_h = (_needed_height(len(lines), cur_fs, lh_p) + 1.5) - box_h_raw
+            if max_lw <= eff_w * 1.02 and 0.0 < extra_h <= max_push * 0.8:
+                if _try_push_and_commit(page, blk, cur_fs, lh_p, 0.0, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, extra_h, min_gap):
+                    return
+        fs -= max(orig_fs * 0.04, 0.3)
+
+    # Stage 4b: Moderate shrink with gradual leading/tracking compression
+    for lh, ls in ((1.12, -0.015), (1.05, -0.03)):
+        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, ls, eff_w, allow_word_break=allow_break)
+        if _fits_box(len(lines), max_lw, orig_fs, lh, eff_w, borrow_h):
+            _commit_typeset(blk, orig_fs, lh, ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
+            return
+
+    best_fs, best_lh, best_ls = min_fs, 1.05, -0.03
+    best_lines, best_tok, best_lw = _wrap_and_measure(blk, spec, text, min_fs, -0.03, eff_w, allow_word_break=allow_break)
+    fs = orig_fs * 0.92
     while fs >= min_fs - 1e-4:
         cur_fs = max(fs, min_fs)
-        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, -0.03, box_w, allow_word_break=allow_break)
-        if _fits_box(len(lines), max_lw, cur_fs, 1.05, box_w, box_h):
-            blk.typeset_result = TypesetResult(
-                fitted_font_size=round(cur_fs, 2),
-                fitted_line_height=1.05,
-                letter_spacing=-0.03,
-                lines=lines,
-                line_tokens=tok_lines,
-                warning=None,
-            )
-            return
-        best_fs, best_lines, best_tok, best_lw = cur_fs, lines, tok_lines, max_lw
+        for lh, ls in ((1.15, -0.015), (1.10, -0.02), (1.05, -0.03)):
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, ls, eff_w, allow_word_break=allow_break)
+            if _fits_box(len(lines), max_lw, cur_fs, lh, eff_w, borrow_h):
+                _commit_typeset(blk, cur_fs, lh, ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
+                return
+            if lh == 1.05 and ls == -0.03:
+                best_fs, best_lines, best_tok, best_lw = cur_fs, lines, tok_lines, max_lw
         fs -= max(orig_fs * 0.05, 0.3)
 
-    # Tier 4: optional LLM shortening when still overflowing > 10%
-    needed_h = best_fs + max(len(best_lines) - 1, 0) * best_fs * best_lh
-    if shorten_cb is not None and not blk.user_edited and needed_h > box_h * 1.10:
-        cap_ratio = max(0.3, min(0.9, (box_h / max(needed_h, 1.0)) * 0.9))
+    # Stage 5 (Tier 4): optional LLM shortening when still overflowing > 10%
+    fit_h = max(box_h, borrow_h)
+    needed_h = _needed_height(len(best_lines), best_fs, best_lh)
+    if shorten_cb is not None and not blk.user_edited and needed_h > fit_h * 1.10:
+        cap_ratio = max(0.3, min(0.9, (fit_h / max(needed_h, 1.0)) * 0.9))
         max_chars = max(8, int(len(text) * cap_ratio))
         shortened = shorten_cb(blk, max_chars)
         if shortened and shortened != text:
             blk.dst_text = shortened
-            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, shortened, best_fs, best_ls, box_w, allow_word_break=allow_break)
-            if _fits_box(len(lines), max_lw, best_fs, best_lh, box_w, box_h):
-                blk.typeset_result = TypesetResult(
-                    fitted_font_size=round(best_fs, 2),
-                    fitted_line_height=best_lh,
-                    letter_spacing=best_ls,
-                    lines=lines,
-                    line_tokens=tok_lines,
-                    warning=None,
-                )
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, shortened, best_fs, best_ls, eff_w, allow_word_break=allow_break)
+            if _fits_box(len(lines), max_lw, best_fs, best_lh, eff_w, fit_h):
+                _commit_typeset(blk, best_fs, best_lh, best_ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
                 return
             best_lines, best_tok, best_lw = lines, tok_lines, max_lw
 
-    # Tier 5: safe downward box expansion up to min(+25%, clearance_h) when width also fits
+    # Stage 6: safe downward expansion or Tier 3b anti-overlap shrink
     max_exp = max(0.0, min(box_h * 0.25, clearance_h - box_h_raw))
     extra = min(max_exp, max(0.0, needed_h - box_h_raw + 1.5))
     if (
         extra > 0
         and _can_expand_downward(page, blk, extra)
-        and _fits_box(len(best_lines), best_lw, best_fs, best_lh, box_w, box_h_raw + extra)
+        and _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w, box_h_raw + extra)
     ):
         blk.layout_bbox[3] = round(blk.layout_bbox[3] + extra, 2)
         warn = None
     else:
-        # Tier 3b: Anti-overlap & width-invariant shrink until both height <= avail_clear and max_lw <= box_w
         avail_clear = max(box_h_raw, clearance_h)
-        if not _fits_box(len(best_lines), best_lw, best_fs, best_lh, box_w, avail_clear) and best_fs > 4.0:
+        if not _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w, avail_clear) and best_fs > 4.0:
             cur_fs = max(4.0, best_fs - max(best_fs * 0.08, 0.3))
             while cur_fs >= 4.0 - 1e-4:
                 t_fs = max(4.0, cur_fs)
-                lines_e, tok_e, lw_e = _wrap_and_measure(blk, spec, text, t_fs, -0.035, box_w, allow_word_break=allow_break)
+                lines_e, tok_e, lw_e = _wrap_and_measure(blk, spec, text, t_fs, -0.035, eff_w, allow_word_break=allow_break)
                 best_fs, best_lh, best_ls, best_lines, best_tok, best_lw = t_fs, 1.02, -0.035, lines_e, tok_e, lw_e
-                if _fits_box(len(lines_e), lw_e, t_fs, 1.02, box_w, avail_clear) or t_fs <= 4.0 + 1e-4:
+                if _fits_box(len(lines_e), lw_e, t_fs, 1.02, eff_w, avail_clear) or t_fs <= 4.0 + 1e-4:
                     break
                 cur_fs -= max(orig_fs * 0.06, 0.35)
         warn = WARN_OVERFLOW
         if WARN_OVERFLOW not in blk.warnings:
             blk.warnings.append(WARN_OVERFLOW)
 
-    blk.typeset_result = TypesetResult(
-        fitted_font_size=round(best_fs, 2),
-        fitted_line_height=best_lh,
-        letter_spacing=best_ls,
-        lines=best_lines,
-        line_tokens=best_tok,
-        warning=warn,
-    )
+    _commit_typeset(blk, best_fs, best_lh, best_ls, best_lines, best_tok, best_lw, box_w, avail_w, box_h_raw, warn=warn)
 
 
 def typeset_page(
@@ -460,9 +831,11 @@ def typeset_page(
 ) -> None:
     if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
         return
-    for blk in page.blocks:
-        if blk.locked:
-            continue
+    ordered_blocks = sorted(
+        (b for b in page.blocks if not b.locked),
+        key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]),
+    )
+    for blk in ordered_blocks:
         _fit_single_block(page, blk, shorten_cb=shorten_cb)
 
     # Table row uniform font synchronization
@@ -496,6 +869,132 @@ def typeset_page(
                 b.typeset_result.fitted_font_size = round(min_fs, 2)
                 b.typeset_result.lines = lines
                 b.typeset_result.line_tokens = tok_lines
+
+    _compact_vertical_flow(page)
+
+
+def _has_vertical_barrier(
+    page: PageIR,
+    exclude_ids: set[str],
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+) -> bool:
+    for o in page.blocks:
+        if o.id in exclude_ids:
+            continue
+        ox0, oy0, ox1, oy1 = o.layout_bbox
+        if min(x1, ox1) - max(x0, ox0) > 1.5 and min(y1, oy1) - max(y0, oy0) > 0.0:
+            return True
+    for grid in page.table_grids:
+        gx0, gy0, gx1, gy1 = grid.bbox
+        if min(x1, gx1) - max(x0, gx0) > 1.5 and min(y1, gy1) - max(y0, gy0) > 0.0:
+            return True
+    for ib in _non_bg_images(page):
+        ix0, iy0, ix1, iy1 = ib
+        if min(x1, ix1) - max(x0, ix0) > 1.5 and min(y1, iy1) - max(y0, iy0) > 0.0:
+            return True
+    for hd in page.h_dividers:
+        if len(hd) >= 3:
+            dx0, dy, dx1 = hd[0], hd[1], hd[2]
+            if min(x1, dx1) - max(x0, dx0) > 4.0 and y0 <= dy <= y1:
+                return True
+    return False
+
+
+def _compact_vertical_flow(page: PageIR) -> None:
+    """Safely compact large post-translation dead voids inside continuous native_vector prose columns."""
+    if page.preflight.route_channel != "native_vector":
+        return
+    hdr_y = page.height * 0.065
+    ftr_y = page.height * 0.925
+
+    def _is_margin_band(b: BlockIR) -> bool:
+        if b.block_type in ("header", "footer"):
+            return True
+        bh = b.src_bbox[3] - b.src_bbox[1]
+        return bh < max(b.style.font_size * 1.9, 16.0) and (b.src_bbox[1] < hdr_y or b.src_bbox[3] > ftr_y)
+
+    row_aligned_ids: set[str] = set()
+    for i, a in enumerate(page.blocks):
+        if (a.src_bbox[3] - a.src_bbox[1]) >= max(a.style.font_size * 2.2, 18.0):
+            continue
+        for j, b in enumerate(page.blocks):
+            if i == j:
+                continue
+            if abs(a.src_bbox[1] - b.src_bbox[1]) <= 3.5 and max(a.src_bbox[0], b.src_bbox[0]) > min(a.src_bbox[2], b.src_bbox[2]) - 1.0:
+                row_aligned_ids.add(a.id)
+                break
+
+    movable = [
+        b
+        for b in page.blocks
+        if not b.locked
+        and not b.user_edited
+        and b.table_cell_ref is None
+        and b.style.bg_color_rgb is None
+        and b.source_layer == "vector_text"
+        and b.writing_mode == "horizontal"
+        and b.block_type in ("paragraph", "title", "list_item")
+        and b.typeset_result is not None
+        and len(b.typeset_result.lines) >= 1
+        and not _is_margin_band(b)
+        and b.id not in row_aligned_ids
+    ]
+    if len(movable) < 2:
+        return
+    movable.sort(key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]))
+
+    for idx, curr in enumerate(movable):
+        cw = max(curr.layout_bbox[2] - curr.layout_bbox[0], 1.0)
+        best_prev: Optional[BlockIR] = None
+        for p in movable[:idx]:
+            if p.layout_bbox[1] >= curr.layout_bbox[1] - 0.5:
+                continue
+            pw = max(p.layout_bbox[2] - p.layout_bbox[0], 1.0)
+            ov_x = min(p.layout_bbox[2], curr.layout_bbox[2]) - max(p.layout_bbox[0], curr.layout_bbox[0])
+            if ov_x < 0.45 * min(pw, cw):
+                continue
+            if best_prev is None or (p.layout_bbox[3], p.layout_bbox[1]) > (best_prev.layout_bbox[3], best_prev.layout_bbox[1]):
+                best_prev = p
+        if best_prev is None or best_prev.typeset_result is None or curr.typeset_result is None:
+            continue
+
+        psrc_w = max(best_prev.src_bbox[2] - best_prev.src_bbox[0], 1.0)
+        csrc_w = max(curr.src_bbox[2] - curr.src_bbox[0], 1.0)
+        p_short = (best_prev.src_bbox[3] - best_prev.src_bbox[1]) < best_prev.style.font_size * 1.8
+        c_short = (curr.src_bbox[3] - curr.src_bbox[1]) < curr.style.font_size * 1.8
+        if max(psrc_w, csrc_w) > min(psrc_w, csrc_w) * 2.4 and not (p_short or c_short):
+            continue
+
+        sx0 = min(best_prev.src_bbox[0], curr.src_bbox[0])
+        sx1 = max(best_prev.src_bbox[2], curr.src_bbox[2])
+        if _has_vertical_barrier(page, {best_prev.id, curr.id}, sx0, best_prev.src_bbox[3] - 1.0, sx1, curr.src_bbox[1] + 1.0):
+            continue
+
+        ptr, ctr = best_prev.typeset_result, curr.typeset_result
+        prev_used_h = _needed_height(len(ptr.lines), ptr.fitted_font_size, ptr.fitted_line_height)
+        prev_visual_bottom = best_prev.layout_bbox[1] + prev_used_h + 1.5
+        orig_gap = max(0.0, curr.src_bbox[1] - best_prev.src_bbox[3])
+        is_heading_lead = len(ptr.lines) == 1 and orig_gap <= best_prev.style.font_size * 0.9
+        target_gap = max(orig_gap, ptr.fitted_font_size * 0.45 if is_heading_lead else ctr.fitted_font_size * 0.85)
+        actual_gap = curr.layout_bbox[1] - prev_visual_bottom
+        if actual_gap <= target_gap + 5.0:
+            continue
+
+        shift = round(actual_gap - target_gap, 2)
+        new_y0 = max(round(curr.layout_bbox[1] - shift, 2), round(prev_visual_bottom + target_gap, 2))
+        actual_shift = round(curr.layout_bbox[1] - new_y0, 2)
+        if actual_shift <= 5.0:
+            continue
+        new_y1 = round(curr.layout_bbox[3] - actual_shift, 2)
+        if _has_vertical_barrier(page, {best_prev.id, curr.id}, curr.layout_bbox[0], new_y0 - 1.0, curr.layout_bbox[2], max(new_y1 + 1.0, curr.layout_bbox[1])):
+            continue
+
+        best_prev.layout_bbox[3] = round(min(best_prev.layout_bbox[3], max(prev_visual_bottom, new_y0 - 2.0)), 2)
+        curr.layout_bbox[1] = new_y0
+        curr.layout_bbox[3] = new_y1
 
 
 def run_pass7_typeset(

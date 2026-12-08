@@ -311,3 +311,69 @@ def test_hollow_type3_filled_outline_erased_and_color_recovered(tmp_path: Path) 
         ops = list(pikepdf.parse_content_stream(cb.pages[0]))
         assert sum(1 for o in ops if str(o.operator) == "f") == 1  # card preserved
         assert sum(1 for o in ops if str(o.operator) == "n") == 1  # glyph outline neutralized
+
+
+def test_inline_text_underlines_stripped_preserving_dividers_and_table_borders(tmp_path: Path) -> None:
+    """Pass 5 removes inline/hyperlink underlines inside unlocked text while keeping dividers & table borders."""
+    import io
+    from PIL import Image
+    from fidelpdf.pdfium_guard import render_page_png
+
+    pdf = pikepdf.Pdf.new()
+    page = pdf.add_blank_page(page_size=(595, 842))
+    page["/Resources"] = pikepdf.Dictionary(
+        {
+            "/Font": pikepdf.Dictionary(
+                {
+                    "/F1": pikepdf.Dictionary(
+                        {
+                            "/Type": pikepdf.Name("/Font"),
+                            "/Subtype": pikepdf.Name("/Type1"),
+                            "/BaseFont": pikepdf.Name("/Helvetica"),
+                        }
+                    )
+                }
+            )
+        }
+    )
+    cmds = [
+        "BT /F1 14 Tf 72 760 Td (Education Background) Tj ET",
+        "0 0 0 rg 72 754 451 1 re f",
+        "BT /F1 12 Tf 72 700 Td (This article does not replace the official contest rules.) Tj ET",
+        "0 0 0 rg 140 698 130 0.8 re f",
+        "BT /F1 12 Tf 72 682 Td (Please visit www.mcmcontest.org for official registration instructions.) Tj ET",
+        "0 0 1 RG 0.8 w 140 680 m 260 680 l S",
+        "0 0 0 RG 0.8 w 72 620 m 500 620 l S 72 590 m 500 590 l S 72 560 m 500 560 l S",
+        "72 560 m 72 620 l S 286 560 m 286 620 l S 500 560 m 500 620 l S",
+        "BT /F1 10 Tf 82 602 Td (Col A) Tj ET",
+        "BT /F1 10 Tf 296 602 Td (Col B) Tj ET",
+        "BT /F1 10 Tf 82 572 Td (Val 1) Tj ET",
+        "BT /F1 10 Tf 296 572 Td (Val 2) Tj ET",
+    ]
+    page.Contents = pdf.make_stream("\n".join(cmds).encode("ascii"))
+
+    src = tmp_path / "underlines.pdf"
+    pdf.save(src)
+    ws_dir = tmp_path / "ws_underlines"
+    ir = FidelPDFEngine().parse(src, ws_dir)
+
+    p0 = ir.pages[0]
+    assert any(abs(hd[1] - 87.5) < 2.0 and hd[2] - hd[0] > 400 for hd in p0.h_dividers)
+    assert all(abs(hd[1] - 143.6) > 2.0 for hd in p0.h_dividers)
+
+    png = render_page_png(ws_dir / "clean_base.pdf", 0, scale=2.0)
+    img = Image.open(io.BytesIO(png)).convert("RGB")
+
+    def _min_channel(x0: float, y0: float, x1: float, y1: float) -> int:
+        crop = img.crop((int(x0 * 2), int(y0 * 2), int(x1 * 2), int(y1 * 2)))
+        extrema = crop.getextrema()
+        return min(lo for lo, _hi in extrema)
+
+    # Inline black + blue underlines inside unlocked paragraph must be completely stripped
+    assert _min_channel(142, 141, 268, 146) >= 250
+    assert _min_channel(142, 160, 258, 165) >= 250
+    # Section divider below heading and table horizontal borders must stay intact
+    assert _min_channel(74, 85, 520, 91) < 100
+    assert _min_channel(74, 219, 498, 225) < 100
+    assert _min_channel(74, 249, 498, 255) < 100
+    assert _min_channel(74, 279, 498, 285) < 100

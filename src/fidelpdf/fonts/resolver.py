@@ -23,76 +23,99 @@ _CANDIDATES: dict[tuple[str, bool, bool, str], list[tuple[str, int]]] = {
         ("/System/Library/Fonts/Supplemental/Arial.ttf", 0),
         ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", 0),
         ("/Library/Fonts/Arial Unicode.ttf", 0),
+        ("C:/Windows/Fonts/arial.ttf", 0),
+        ("C:/Windows/Fonts/segoeui.ttf", 0),
     ],
     ("sans", True, False, "latin"): [
         ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
         ("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Arial.ttf", 0),
+        ("C:/Windows/Fonts/arialbd.ttf", 0),
     ],
     ("sans", False, True, "latin"): [
         ("/System/Library/Fonts/Supplemental/Arial Italic.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Arial.ttf", 0),
+        ("C:/Windows/Fonts/ariali.ttf", 0),
     ],
     ("sans", True, True, "latin"): [
         ("/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
+        ("C:/Windows/Fonts/arialbi.ttf", 0),
     ],
     ("serif", False, False, "latin"): [
         ("/System/Library/Fonts/Supplemental/Times New Roman.ttf", 0),
         ("/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Arial.ttf", 0),
+        ("C:/Windows/Fonts/times.ttf", 0),
     ],
     ("serif", True, False, "latin"): [
         ("/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Times New Roman.ttf", 0),
+        ("C:/Windows/Fonts/timesbd.ttf", 0),
     ],
     ("serif", False, True, "latin"): [
         ("/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Times New Roman.ttf", 0),
+        ("C:/Windows/Fonts/timesi.ttf", 0),
     ],
     ("serif", True, True, "latin"): [
         ("/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf", 0),
+        ("C:/Windows/Fonts/timesbi.ttf", 0),
     ],
     ("mono", False, False, "latin"): [
         ("/System/Library/Fonts/Supplemental/Courier New.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Andale Mono.ttf", 0),
+        ("C:/Windows/Fonts/cour.ttf", 0),
     ],
     ("mono", True, False, "latin"): [
         ("/System/Library/Fonts/Supplemental/Courier New Bold.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Courier New.ttf", 0),
+        ("C:/Windows/Fonts/courbd.ttf", 0),
     ],
     ("mono", False, True, "latin"): [
         ("/System/Library/Fonts/Supplemental/Courier New Italic.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Courier New.ttf", 0),
+        ("C:/Windows/Fonts/couri.ttf", 0),
     ],
     ("mono", True, True, "latin"): [
         ("/System/Library/Fonts/Supplemental/Courier New Bold Italic.ttf", 0),
         ("/System/Library/Fonts/Supplemental/Courier New.ttf", 0),
+        ("C:/Windows/Fonts/courbi.ttf", 0),
     ],
     ("sans", False, False, "cjk"): [
         ("/System/Library/Fonts/STHeiti Light.ttc", 0),
         ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
         ("/Library/Fonts/Arial Unicode.ttf", 0),
+        ("C:/Windows/Fonts/msyh.ttc", 0),
+        ("C:/Windows/Fonts/simhei.ttf", 0),
     ],
     ("sans", True, False, "cjk"): [
         ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
         ("/Library/Fonts/Arial Unicode.ttf", 0),
+        ("C:/Windows/Fonts/msyhbd.ttc", 0),
+        ("C:/Windows/Fonts/msyh.ttc", 0),
     ],
     ("serif", False, False, "cjk"): [
         ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
         ("/System/Library/Fonts/STHeiti Light.ttc", 0),
         ("/Library/Fonts/Arial Unicode.ttf", 0),
+        ("C:/Windows/Fonts/simsun.ttc", 0),
+        ("C:/Windows/Fonts/msyh.ttc", 0),
     ],
     ("serif", True, False, "cjk"): [
         ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
         ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
         ("/Library/Fonts/Arial Unicode.ttf", 0),
+        ("C:/Windows/Fonts/simsun.ttc", 0),
+        ("C:/Windows/Fonts/msyhbd.ttc", 0),
     ],
     ("sans", False, False, "rtl"): [
         ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
         ("/Library/Fonts/Arial Unicode.ttf", 0),
         ("/System/Library/Fonts/GeezaPro.ttc", 0),
+        ("C:/Windows/Fonts/arial.ttf", 0),
+        ("C:/Windows/Fonts/segoeui.ttf", 0),
     ],
 }
 
@@ -101,6 +124,9 @@ _UNIVERSAL_FALLBACKS = [
     ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
     ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
     ("/System/Library/Fonts/Supplemental/Arial.ttf", 0),
+    ("C:/Windows/Fonts/msyh.ttc", 0),
+    ("C:/Windows/Fonts/simsun.ttc", 0),
+    ("C:/Windows/Fonts/arial.ttf", 0),
 ]
 
 

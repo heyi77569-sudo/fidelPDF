@@ -67,6 +67,9 @@ def render_page_png(
         cache_dir.mkdir(parents=True, exist_ok=True)
         tmp_path = cache_dir / f".{cache_path.name}.{uuid.uuid4().hex}.tmp"
         tmp_path.write_bytes(png_bytes)
-        os.replace(tmp_path, cache_path)
+        try:
+            os.replace(tmp_path, cache_path)
+        except PermissionError:
+            tmp_path.unlink(missing_ok=True)
 
     return png_bytes
