@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from fidelpdf.errors import WARN_UNMAPPED_STREAM_OPS
 from fidelpdf.geometry import bbox_ioa, bbox_iou
 from fidelpdf.passes.pass3_vision_fusion import (
     LABEL_TO_BLOCK_TYPE,
@@ -573,6 +574,20 @@ def _make_block(
     next_y0: Optional[float] = None,
 ) -> BlockIR:
     all_chars = [ch for ln in lines for ch in ln.chars]
+
+    # Unmapped glyph audit: chars whose content-stream operator could not be bound
+    # (op_index < 0) can never be removed from clean_base.pdf, so translating them
+    # would silently overlay the translation on top of the surviving original glyphs.
+    block_warnings: list[str] = []
+    unmapped_lock = False
+    mapped_total = [c for c in all_chars if c.char and not c.char.isspace() and not c.is_ligature_extra]
+    if mapped_total:
+        unmapped_cnt = sum(1 for c in mapped_total if c.op_index < 0)
+        if unmapped_cnt > 0:
+            block_warnings.append(WARN_UNMAPPED_STREAM_OPS)
+            if unmapped_cnt / max(len(mapped_total), 1) >= 0.30:
+                unmapped_lock = True
+
     x0 = min(ln.bbox[0] for ln in lines)
     y0 = min(ln.bbox[1] for ln in lines)
     x1 = max(ln.bbox[2] for ln in lines)
@@ -640,6 +655,9 @@ def _make_block(
         raw_src_text=raw_text,
         src_text=raw_text,
         style=style,
+        warnings=block_warnings,
+        base_locked=unmapped_lock,
+        locked=unmapped_lock,
     )
 
 

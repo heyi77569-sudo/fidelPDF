@@ -195,3 +195,370 @@ def test_workbench_html_and_patch_align_endpoint(tmp_path: Path, make_sample_pdf
     )
     assert r_align.status_code == 200
     assert r_align.json()["updated_pages"][0]["blocks"][0]["style"]["align"] == "right"
+
+
+def test_dual_side_export_nonzero_mediabox_origin(tmp_path: Path) -> None:
+    """dual_side must size pages from the CropBox extent, not blindly from a zero origin."""
+    pdf = pikepdf.new()
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            {
+                "/Type": pikepdf.Name("/Font"),
+                "/Subtype": pikepdf.Name("/Type1"),
+                "/BaseFont": pikepdf.Name("/Helvetica"),
+                "/Encoding": pikepdf.Name("/WinAnsiEncoding"),
+            }
+        )
+    )
+    page = pdf.add_blank_page(page_size=(595, 842))
+    page.obj["/MediaBox"] = pikepdf.Array([20, 30, 615, 872])
+    page.obj["/CropBox"] = pikepdf.Array([20, 30, 615, 872])
+    page["/Resources"] = pikepdf.Dictionary({"/Font": pikepdf.Dictionary({"/F1": font})})
+    page.Contents = pdf.make_stream(b"BT /F1 12 Tf 60 700 Td (Nonzero origin page body) Tj ET\n")
+    src = tmp_path / "nonzero_origin.pdf"
+    pdf.save(src)
+
+    ws_dir = tmp_path / "ws_dual_nonzero"
+    engine = FidelPDFEngine()
+    out = tmp_path / "nonzero_dual_side.pdf"
+    engine.translate_pdf(
+        src,
+        out,
+        ws_dir,
+        dst_lang="zh",
+        mode="dual_side",
+        provider_name="mock",
+    )
+
+    exp_w = 2.0 * (615 - 20)
+    exp_h = 872 - 30
+    with pikepdf.open(out) as res:
+        assert len(res.pages) == 1
+        mb = [float(v) for v in res.pages[0].mediabox]
+        assert abs((mb[2] - mb[0]) - exp_w) < 0.5, f"width {mb[2] - mb[0]} != {exp_w}"
+        assert abs((mb[3] - mb[1]) - exp_h) < 0.5, f"height {mb[3] - mb[1]} != {exp_h}"
+
+    doc = pdfium.PdfDocument(str(out))
+    try:
+        text = doc[0].get_textpage().get_text_range()
+        assert len(text.strip()) > 0
+    finally:
+        doc.close()
+
+
+def _build_two_page_link_pdf(tmp_path: Path) -> Path:
+    """2-page PDF: page 0 has an internal /GoTo link to page 1 plus an external https /URI link."""
+    pdf = pikepdf.new()
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            {
+                "/Type": pikepdf.Name("/Font"),
+                "/Subtype": pikepdf.Name("/Type1"),
+                "/BaseFont": pikepdf.Name("/Helvetica"),
+                "/Encoding": pikepdf.Name("/WinAnsiEncoding"),
+            }
+        )
+    )
+    p0 = pdf.add_blank_page(page_size=(595, 842))
+    p0["/Resources"] = pikepdf.Dictionary({"/Font": pikepdf.Dictionary({"/F1": font})})
+    p0.Contents = pdf.make_stream(
+        b"BT /F1 14 Tf 60 780 Td (Chapter One Title Page) Tj ET\n"
+        b"BT /F1 11 Tf 60 720 Td (Body paragraph about sensors and calibration.) Tj ET\n"
+    )
+    p1 = pdf.add_blank_page(page_size=(595, 842))
+    p1["/Resources"] = pikepdf.Dictionary({"/Font": pikepdf.Dictionary({"/F1": font})})
+    p1.Contents = pdf.make_stream(b"BT /F1 14 Tf 60 780 Td (Chapter Two Title Page) Tj ET\n")
+
+    goto = pikepdf.Dictionary(
+        {
+            "/S": pikepdf.Name("/GoTo"),
+            "/D": pikepdf.Array([p1.obj, pikepdf.Name("/XYZ"), 0, 842, 0]),
+        }
+    )
+    uri = pikepdf.Dictionary(
+        {"/S": pikepdf.Name("/URI"), "/URI": pikepdf.String("https://example.com")}
+    )
+    p0.obj["/Annots"] = pikepdf.Array(
+        [
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    {
+                        "/Type": pikepdf.Name("/Annot"),
+                        "/Subtype": pikepdf.Name("/Link"),
+                        "/Rect": pikepdf.Array([60, 700, 260, 726]),
+                        "/Border": pikepdf.Array([0, 0, 0]),
+                        "/A": goto,
+                    }
+                )
+            ),
+            pdf.make_indirect(
+                pikepdf.Dictionary(
+                    {
+                        "/Type": pikepdf.Name("/Annot"),
+                        "/Subtype": pikepdf.Name("/Link"),
+                        "/Rect": pikepdf.Array([60, 640, 260, 666]),
+                        "/Border": pikepdf.Array([0, 0, 0]),
+                        "/A": uri,
+                    }
+                )
+            ),
+        ]
+    )
+    src = tmp_path / "two_page_links.pdf"
+    pdf.save(src)
+    return src
+
+
+def _page_index_of(pdf: pikepdf.Pdf, target_obj) -> int | None:
+    for idx, page in enumerate(pdf.pages):
+        if page.objgen == getattr(target_obj, "objgen", None):
+            return idx
+    return None
+
+
+def _link_entries(pdf: pikepdf.Pdf, page_index: int) -> list[tuple[list[float], object, str]]:
+    """Return (rect, resolved_target_page_index, uri_or_empty) for each /Link annotation."""
+    page = pdf.pages[page_index]
+    annots = page.obj.get("/Annots")
+    out: list[tuple[list[float], object, str]] = []
+    if annots is None:
+        return out
+    for a in annots:
+        if str(a.get("/Subtype", "")) != "/Link":
+            continue
+        rect = [float(v) for v in a["/Rect"]]
+        action = a.get("/A")
+        dest = a.get("/Dest")
+        uri = ""
+        target = None
+        if isinstance(action, pikepdf.Dictionary):
+            kind = str(action.get("/S", ""))
+            if kind == "/URI":
+                uri = str(action.get("/URI", ""))
+            elif kind == "/GoTo":
+                d = action.get("/D")
+                if isinstance(d, pikepdf.Array) and len(d) > 0:
+                    target = _page_index_of(pdf, d[0])
+        elif isinstance(dest, pikepdf.Array) and len(dest) > 0:
+            target = _page_index_of(pdf, dest[0])
+        out.append((rect, target, uri))
+    return out
+
+
+def test_dual_side_and_dual_alt_remap_link_annotations(tmp_path: Path) -> None:
+    """dual_side shifts right-column link /Rect by vw; dual_alt rewrites internal /GoTo page refs."""
+    src = _build_two_page_link_pdf(tmp_path)
+    ws_dir = tmp_path / "ws_links"
+    engine = FidelPDFEngine()
+    engine.translate_pdf(src, tmp_path / "mono_links.pdf", ws_dir, dst_lang="zh", mode="mono", provider_name="mock")
+
+    with pikepdf.open(ws_dir / "source_ref.pdf") as sp:
+        src_w = float(sp.pages[0].mediabox[2]) - float(sp.pages[0].mediabox[0])
+
+    # ---------- dual_side ----------
+    out_side = tmp_path / "side_links.pdf"
+    engine.render(ws_dir, "zh", out_side, mode="dual_side")
+    with pikepdf.open(out_side) as p_side:
+        assert len(p_side.pages) == 2
+        entries = _link_entries(p_side, 0)
+        # Left column (source page) + right column (translated page) both carry 2 links.
+        assert len(entries) == 4, entries
+
+        left_col = [e for e in entries if e[0][0] < src_w - 1.0]
+        right_col = [e for e in entries if e[0][0] > src_w - 1.0]
+        assert len(left_col) == 2, left_col
+        assert len(right_col) == 2, right_col
+
+        # Left column keeps original coordinates; its internal /GoTo lands on output page 1 (page 1 exists)
+        goto_left = next(e for e in left_col if e[2] == "")
+        assert goto_left[1] is not None
+        assert abs(goto_left[0][0] - 60.0) < 0.5, goto_left
+
+        # Right (translated) column links are shifted right by exactly the visual page width vw
+        for rect, _target, _uri in right_col:
+            assert abs(rect[0] - (60.0 + src_w)) < 0.5, rect
+            assert abs(rect[2] - (260.0 + src_w)) < 0.5, rect
+            assert abs(rect[1] - 700.0) < 0.5 or abs(rect[1] - 640.0) < 0.5, rect
+
+        # Internal jumps were remapped onto real output page objects (not dangling source refs)
+        for rect, target, uri in entries:
+            if uri:
+                assert uri == "https://example.com", uri
+            else:
+                assert target is not None, f"unresolved internal link at {rect}"
+
+    # ---------- dual_alt ----------
+    out_alt = tmp_path / "alt_links.pdf"
+    engine.render(ws_dir, "zh", out_alt, mode="dual_alt")
+    with pikepdf.open(out_alt) as p_alt:
+        assert len(p_alt.pages) == 4
+        # Output page 0 = source page 0 -> its GoTo must point at output page 2 (translated page 1)
+        alt0 = _link_entries(p_alt, 0)
+        assert len(alt0) == 1 + 1 or len(alt0) == 2
+        goto0 = next(e for e in alt0 if e[2] == "")
+        assert goto0[1] == 2, f"dual_alt source page link -> {goto0[1]}, expected 2"
+        # Output page 1 = translated page 0 -> its GoTo must point at output page 3
+        alt1 = _link_entries(p_alt, 1)
+        goto1 = next(e for e in alt1 if e[2] == "")
+        assert goto1[1] == 3, f"dual_alt translated page link -> {goto1[1]}, expected 3"
+
+        for page_idx in (0, 1):
+            uris = [e[2] for e in _link_entries(p_alt, page_idx) if e[2]]
+            assert uris and all(u == "https://example.com" for u in uris), uris
+
+
+def test_api_retranslate_page_and_glossary_crud(tmp_path: Path, make_sample_pdf, monkeypatch) -> None:
+    """GET/PUT glossary bumps ir_revision and persists; POST page retranslate clears stale warnings."""
+    from fidelpdf.errors import WARN_PAGE_TRANSLATE_FAILED, WARN_TRANSLATE_FALLBACK
+    from fidelpdf.ir.workspace import JobWorkspace
+
+    src = make_sample_pdf()
+    app = create_app(workspace_root=tmp_path / "api_rl_ws")
+    client = TestClient(app)
+
+    with open(src, "rb") as f:
+        resp = client.post(
+            "/api/v1/jobs",
+            files={"file": ("sample.pdf", f, "application/pdf")},
+            data={"src_lang": "en", "dst_lang": "zh", "preset": "general", "provider": "mock"},
+        )
+    assert resp.status_code == 200
+    job_id = resp.json()["job_id"]
+
+    ir_data = None
+    for _ in range(40):
+        r = client.get(f"/api/v1/jobs/{job_id}/ir?lang=zh")
+        if r.status_code == 200:
+            cand = r.json()
+            if cand["pages"][0]["blocks"][0]["dst_text"] is not None:
+                ir_data = cand
+                break
+        time.sleep(0.1)
+    assert ir_data is not None
+    rev_before = ir_data["ir_revision"]
+
+    # ---- GET glossary (initially empty) ----
+    r_get = client.get(f"/api/v1/jobs/{job_id}/glossary?lang=zh")
+    assert r_get.status_code == 200
+    assert r_get.json()["glossary"] == {}
+
+    # ---- PUT glossary -> revision increments and new term is persisted on disk ----
+    r_put = client.put(
+        f"/api/v1/jobs/{job_id}/glossary?lang=zh",
+        json={"glossary": {"XR-900": "XR-900 型", "  ": "dropped", "Calibration": "标定"}},
+    )
+    assert r_put.status_code == 200
+    put_body = r_put.json()
+    assert put_body["ir_revision"] == rev_before + 1
+    assert put_body["glossary"] == {"XR-900": "XR-900 型", "Calibration": "标定"}  # blank key dropped
+
+    ws = JobWorkspace(tmp_path / "api_rl_ws" / job_id)
+    ir_on_disk = ws.load_lang_ir("zh")
+    assert ir_on_disk.doc_meta.glossary["Calibration"] == "标定"
+    assert "" not in ir_on_disk.doc_meta.glossary
+
+    r_get2 = client.get(f"/api/v1/jobs/{job_id}/glossary?lang=zh")
+    assert r_get2.json()["glossary"]["XR-900"] == "XR-900 型"
+
+    # ---- Seed a stale failure so retranslate has something to clear ----
+    ir_on_disk.pages[0].runtime_warnings.append(WARN_PAGE_TRANSLATE_FAILED)
+    ir_on_disk.pages[0].blocks[0].warnings.append(WARN_TRANSLATE_FALLBACK)
+    ir_on_disk.pages[0].blocks[0].dst_text = "STALE FALLBACK TEXT"
+    ws.save_lang_ir("zh", ir_on_disk)
+
+    # ---- POST page retranslate ----
+    r_rt = client.post(
+        f"/api/v1/jobs/{job_id}/pages/0/retranslate",
+        json={"lang": "zh", "instruction": "", "provider": "mock"},
+    )
+    assert r_rt.status_code == 200, r_rt.text
+    body = r_rt.json()
+    assert body["ir_revision"] == ir_on_disk.ir_revision + 1
+    page = body["page"]
+    assert page["page_index"] == 0
+    assert "blocks" in page and page["blocks"], page
+    assert "stream_op_refs" not in page["blocks"][0]  # UI serialization contract
+    assert WARN_PAGE_TRANSLATE_FAILED not in page["runtime_warnings"]
+    blk0 = page["blocks"][0]
+    assert WARN_TRANSLATE_FALLBACK not in blk0["warnings"]
+    assert blk0["dst_text"] and blk0["dst_text"] != "STALE FALLBACK TEXT"
+    assert blk0["typeset_result"] is not None  # typeset_page re-ran
+
+    # ---- Out-of-range page -> 404 ----
+    r_404 = client.post(
+        f"/api/v1/jobs/{job_id}/pages/99/retranslate",
+        json={"lang": "zh", "instruction": "", "provider": "mock"},
+    )
+    assert r_404.status_code == 404, r_404.text
+
+
+def test_chunked_execution_batches_and_gc(tmp_path: Path, make_sample_pdf, monkeypatch) -> None:
+    """25-page parse with chunked_execution=True runs 2 batches of 20 and keeps page/IR order intact."""
+    import fidelpdf.pipeline as pl
+    from fidelpdf.passes.pass0_gatekeeper import DocPreflight, run_pass0_gatekeeper as real_gatekeeper
+
+    monkeypatch.setenv("FIDELPDF_VISION_LAYOUT", "0")
+    page_count = 25
+    pdf = pikepdf.new()
+    font = pdf.make_indirect(
+        pikepdf.Dictionary(
+            {
+                "/Type": pikepdf.Name("/Font"),
+                "/Subtype": pikepdf.Name("/Type1"),
+                "/BaseFont": pikepdf.Name("/Helvetica"),
+                "/Encoding": pikepdf.Name("/WinAnsiEncoding"),
+            }
+        )
+    )
+    for i in range(page_count):
+        p = pdf.add_blank_page(page_size=(595, 842))
+        p["/Resources"] = pikepdf.Dictionary({"/Font": pikepdf.Dictionary({"/F1": font})})
+        p.Contents = pdf.make_stream(
+            f"BT /F1 12 Tf 60 760 Td (Page {i} heading line) Tj ET\n"
+            f"BT /F1 10 Tf 60 730 Td (Body text for page {i} with trailing words,) Tj ET\n".encode("ascii")
+        )
+    src = tmp_path / "chunked25.pdf"
+    pdf.save(src)
+
+    def _chunked_gatekeeper(*args, **kwargs):
+        doc_pf, outlines, count = real_gatekeeper(*args, **kwargs)
+        doc_pf.chunked_execution = True
+        return doc_pf, outlines, count
+
+    monkeypatch.setattr(pl, "run_pass0_gatekeeper", _chunked_gatekeeper)
+    gc_calls = {"n": 0}
+    real_gc = pl.gc.collect
+
+    def _counting_gc(*a, **kw):
+        gc_calls["n"] += 1
+        return real_gc(*a, **kw)
+
+    monkeypatch.setattr(pl.gc, "collect", _counting_gc)
+
+    ws_dir = tmp_path / "ws_chunked"
+    ir = FidelPDFEngine().parse(src, ws_dir)
+
+    assert len(ir.pages) == page_count
+    assert [p.page_index for p in ir.pages] == list(range(page_count))
+    assert ir.doc_meta.preflight.chunked_execution is True
+    # 25 pages / batch_size 20 -> 2 batches -> exactly 2 mid/batch-end collections
+    assert gc_calls["n"] == 2, gc_calls
+
+    # Every page kept its own blocks (no cross-batch loss) and page indices stay aligned
+    for p in ir.pages:
+        assert p.blocks, f"page {p.page_index} lost its blocks"
+        assert any(
+            f"page {p.page_index}" in b.raw_src_text or f"Page {p.page_index}" in b.raw_src_text
+            for b in p.blocks
+        ), f"page {p.page_index} content mismatch: {[b.raw_src_text for b in p.blocks]}"
+
+    # flow_link groups are internally consistent (part_index unique, total_parts matches)
+    groups: dict[str, list] = {}
+    for p in ir.pages:
+        for b in p.blocks:
+            if b.flow_link is not None:
+                groups.setdefault(b.flow_link.group_id, []).append(b)
+    for gid, members in groups.items():
+        assert len(members) == members[0].flow_link.total_parts, gid
+        assert sorted(m.flow_link.part_index for m in members) == list(range(len(members))), gid
+        assert all(m.flow_link.group_id == gid for m in members)

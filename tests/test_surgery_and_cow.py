@@ -377,3 +377,139 @@ def test_inline_text_underlines_stripped_preserving_dividers_and_table_borders(t
     assert _min_channel(74, 219, 498, 225) < 100
     assert _min_channel(74, 249, 498, 255) < 100
     assert _min_channel(74, 279, 498, 285) < 100
+
+
+def _unmapped_block(unmapped: int, total: int):
+    """Build a synthetic native text block where `unmapped` of `total` chars have no stream op."""
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass3_layout import _TextLine, _make_block
+
+    chars: list[CharMap] = []
+    x = 60.0
+    for i in range(total):
+        ch = "abcdefghij"[i % 10]
+        chars.append(
+            CharMap(
+                char=ch,
+                src_bbox=(x, 100.0, x + 6.0, 112.0),
+                stream_id="main",
+                op_index=-1 if i < unmapped else 0,
+                elem_index=i,
+                code=ord(ch),
+                advance_pt=6.0,
+            )
+        )
+        x += 6.0
+    line = _TextLine(
+        chars=chars,
+        text="".join(c.char for c in chars),
+        bbox=(60.0, 100.0, x, 112.0),
+        baseline_y=110.0,
+        font_size=12.0,
+        font_name="Helvetica",
+        font_family="sans",
+        is_bold=False,
+        is_italic=False,
+        fill_rgb=(0, 0, 0),
+        fill_cmyk=None,
+    )
+    return _make_block(0, 1, [line], 60.0, x, None, 12.0)
+
+
+def test_unmapped_stream_ops_warn_and_auto_lock() -> None:
+    """Unmapped glyphs (op_index=-1) are undeletable: warn always, lock the block at >=30%."""
+    from fidelpdf.errors import WARN_UNMAPPED_STREAM_OPS
+
+    light = _unmapped_block(unmapped=1, total=10)
+    assert WARN_UNMAPPED_STREAM_OPS in light.warnings
+    assert light.locked is False
+    assert light.base_locked is False
+
+    heavy = _unmapped_block(unmapped=3, total=10)
+    assert WARN_UNMAPPED_STREAM_OPS in heavy.warnings
+    assert heavy.locked is True
+    assert heavy.base_locked is True
+
+    clean = _unmapped_block(unmapped=0, total=10)
+    assert WARN_UNMAPPED_STREAM_OPS not in clean.warnings
+    assert clean.locked is False
+
+
+def test_rotated_multiline_block_writeback(tmp_path: Path) -> None:
+    """A rotation=45 two-line block must advance lines along the rotated normal, not +Y."""
+    import math
+
+    from fidelpdf.ir.schema import (
+        BlockIR,
+        BlockStyle,
+        DocMeta,
+        IRDocument,
+        PageIR,
+        PagePreflight,
+        TypesetResult,
+    )
+    from fidelpdf.passes.pass9_writer import run_pass9_write
+
+    pdf = pikepdf.new()
+    p = pdf.add_blank_page(page_size=(595, 842))
+    p.Contents = pdf.make_stream(b"")
+    clean = tmp_path / "clean_rot.pdf"
+    src = tmp_path / "src_rot.pdf"
+    pdf.save(clean)
+    pdf.save(src)
+
+    line1, line2 = "Rotated line one", "Rotated line two"
+    blk = BlockIR(
+        id="p0_b1",
+        src_bbox=[100.0, 200.0, 300.0, 260.0],
+        layout_bbox=[100.0, 200.0, 300.0, 260.0],
+        src_text=f"{line1}\n{line2}",
+        dst_text=f"{line1}\n{line2}",
+        rotation=45.0,
+        style=BlockStyle(font_family="sans", font_size=12.0),
+        typeset_result=TypesetResult(
+            fitted_font_size=12.0,
+            fitted_line_height=1.2,
+            lines=[line1, line2],
+            line_tokens=[[line1], [line2]],
+        ),
+    )
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[blk],
+    )
+    ir = IRDocument(
+        job_id="rot_multiline",
+        doc_meta=DocMeta(source_lang="en", target_lang="en"),
+        pages=[page],
+    )
+    out = tmp_path / "out_rot.pdf"
+    run_pass9_write(clean, src, ir, out, mode="mono")
+
+    with pikepdf.open(out) as res:
+        tms = [
+            [float(v) for v in inst.operands]
+            for inst in pikepdf.parse_content_stream(res.pages[0])
+            if str(inst.operator) == "Tm"
+        ]
+    assert len(tms) == 2, f"expected 2 text matrices, got {len(tms)}"
+
+    dx = tms[1][4] - tms[0][4]
+    dy = tms[1][5] - tms[0][5]
+    pitch = math.hypot(dx, dy)
+    expected = 12.0 * 1.2
+    assert abs(pitch - expected) < 0.2, f"line pitch {pitch} != {expected}"
+
+    # Baseline advancing direction of the first line (a, b) of the Tm
+    bx, by = tms[0][0], tms[0][1]
+    norm = math.hypot(bx, by) or 1.0
+    dot = (dx * bx + dy * by) / norm
+    assert abs(dot) < 0.2, f"line delta is not perpendicular to baseline (dot={dot})"
+
+    # Concretely: rotated 45deg, so the line offset must have both dx and dy non-trivial
+    assert abs(dx) > 5.0 and abs(dy) > 5.0, f"axial overlap: dx={dx}, dy={dy}"

@@ -18,12 +18,12 @@
 
 ---
 
-## 二、自动化单元测试与集成测试套件（57 个测试函数 / 60 个执行用例）
+## 二、自动化单元测试与集成测试套件（70 个测试函数 / 73 个执行用例）
 
 ### 2.1 一键全量与分层运行命令
 
 ```bash
-# 1. 运行全量单元测试与端到端集成测试（60 passed，含旋转角参数化）
+# 1. 运行全量单元测试与端到端集成测试（73 passed，含旋转角参数化）
 pytest -q
 
 # 2. 按模块单独运行（示例）
@@ -39,18 +39,17 @@ pytest tests/test_e2e_render_and_api.py -v
 pytest -k "underline or fill_blank or multilang" -v
 ```
 
-### 2.2 测试文件覆盖矩阵（共 7 个文件、57 个测试函数 / 60 个收集用例）
+### 2.2 测试文件覆盖矩阵（共 7 个文件、70 个测试函数 / 73 个收集用例）
 
 | 测试文件 | 函数 / 用例数 | 核心验证范围 |
 | :--- | :---: | :--- |
-| [test_geometry_and_preflight.py](../tests/test_geometry_and_preflight.py) | 4 / 7 | 0°/90°/180°/270° + CropBox 往返变换；Pass 0 损坏/加密/解权限锁；Pass 1 0~7 级短路分诊；大图背景上正常文字不误判遮挡 |
-| [test_surgery_and_cow.py](../tests/test_surgery_and_cow.py) | 8 | `-Width` `TJ` 切分零偏移零 `Tr=3` 幽灵；跨页共享 `Form XObject` CoW；多语种锁定底板隔离；假粗体/双打/空心 Type3 轮廓清理；**内联与超链接下划线清理并保留分割线/表框** |
-| [test_layout_guard_translate.py](../tests/test_layout_guard_translate.py) | 12 | 三栏 XY-Cut 与行同步表格；混合字号窄沟槽不粘连；公式/型号护栏与自愈；CTM 缩放字号；STIX 英语词不误判公式；右对齐真实度与水平宽约束；多脚本行距与纵向收紧；字符预算分批+二分拆批；**中文数字/OCR代词等价与软回退保护** |
+| [test_geometry_and_preflight.py](../tests/test_geometry_and_preflight.py) | 8 / 11 | 0°/90°/180°/270° + CropBox 往返变换；Pass 0 损坏/加密/解权限锁/**书签失败告警**；Pass 1 0~7 级短路分诊、**扉页稀疏文本保护与保守矩形裁剪计数**；大图背景文字不误判遮挡 |
+| [test_surgery_and_cow.py](../tests/test_surgery_and_cow.py) | 10 / 10 | `-Width` `TJ` 切分零偏移零 `Tr=3` 幽灵；跨页共享 `Form XObject` CoW；多语种锁定底板隔离；假粗体/双打/空心 Type3 轮廓清理；内联与超链接下划线清理并保留分割线/表框；**未映射流操作符告警锁块与 45° 斜排多行回写** |
+| [test_layout_guard_translate.py](../tests/test_layout_guard_translate.py) | 15 / 15 | 三栏 XY-Cut 与行同步表格；混合字号窄沟槽不粘连；公式/型号护栏与自愈；CTM 缩放字号；STIX 英语词不误判公式；右对齐真实度与水平宽约束；多脚本行距与纵向收紧；**视觉宽度权重 `flow_link` 切分与字体族字宽预算**；**Pass 7 按页去重执行**；中文数字/OCR代词等价与软回退保护 |
 | [test_milestone1_pillars.py](../tests/test_milestone1_pillars.py) | 12 | 阴影矩形转表线；德语复合词软断点；长度预算与 Tier 4 LLM 缩句；`qa_gate` CLI；横向借宽与弹性下推；填充底纹锚点与专色保真；CJK 行距放松；内嵌图 OCR 贴片擦除；透明 `ca=0` 假粗体清理 |
 | [test_milestone2_vision_fusion.py](../tests/test_milestone2_vision_fusion.py) | 4 | `PP-DocLayoutV3` 真实推理、公式/图表锁块隔离、无边框表格列聚类、内嵌碎片吸收 |
-| [test_milestone3_ocr_inpaint.py](../tests/test_milestone3_ocr_inpaint.py) | 13 / 13 | OCR 前景/背景色；扫描件 E2E；无梳齿交错与表单对齐；旋转行高与噪声过滤；`ocr_line_bboxes` 无涂抹表格填色；左栏不侵占头像；右框向左借宽与标题底距；字体统一；手写签名锁定；**代词纠正与填空横线桥接擦除** |
-| [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 4 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出；FastAPI 上传/SSE/IR增量更新/锁定重剥离/下载闭环；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端 |
-| [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 4 / 4 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出；FastAPI 上传/SSE/IR增量更新/锁定重剥离/下载闭环；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端 |
+| [test_milestone3_ocr_inpaint.py](../tests/test_milestone3_ocr_inpaint.py) | 13 / 13 | OCR 前景/背景色；扫描件 E2E；无梳齿交错与表单对齐；旋转行高与噪声过滤；`ocr_line_bboxes` 无涂抹表格填色；左栏不侵占头像；右框向左借宽与标题底距；字体统一；手写签名锁定；代词纠正与填空横线桥接擦除 |
+| [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 8 / 8 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出、**非零 MediaBox 与页内 `/Link` 重映射**；FastAPI 上传/SSE/IR增量更新/锁定重剥离/**单页重译与术语表 CRUD**；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端；**25 页分批解析与 GC 回收** |
 
 ---
 

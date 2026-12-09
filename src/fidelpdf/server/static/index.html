@@ -37,6 +37,22 @@
   .dst-box.selected .handle { display: block; }
   .h-nw { left: -4px; top: -4px; cursor: nwse-resize; } .h-ne { right: -4px; top: -4px; cursor: nesw-resize; }
   .h-sw { left: -4px; bottom: -4px; cursor: nesw-resize; } .h-se { right: -4px; bottom: -4px; cursor: nwse-resize; }
+  .h-n { left: 50%; top: -4px; margin-left: -4px; cursor: ns-resize; }
+  .h-s { left: 50%; bottom: -4px; margin-left: -4px; cursor: ns-resize; }
+  .h-w { left: -4px; top: 50%; margin-top: -4px; cursor: ew-resize; }
+  .h-e { right: -4px; top: 50%; margin-top: -4px; cursor: ew-resize; }
+  #warnPanel { display: none; position: fixed; right: 12px; top: 52px; width: 320px; max-height: 62vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 32px rgba(0,0,0,.6); z-index: 200; padding: 8px; }
+  #warnPanel.open { display: block; }
+  #warnPanel h3 { margin: 2px 4px 8px; font-size: 12px; color: #fca5a5; font-weight: 600; }
+  .warn-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 6px; border-radius: 5px; font-size: 11px; color: #cbd5e1; cursor: pointer; }
+  .warn-item:hover { background: #0f172a; }
+  .warn-item .wtag { color: #f87171; font-size: 10px; }
+  .warn-page-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 4px 2px; border-top: 1px solid var(--border); margin-top: 4px; font-size: 11px; color: #94a3b8; }
+  #glossaryDrawer { display: none; position: fixed; right: 12px; top: 52px; width: 380px; max-height: 70vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 32px rgba(0,0,0,.6); z-index: 210; padding: 10px; }
+  #glossaryDrawer.open { display: block; }
+  #glossaryDrawer h3 { margin: 0 0 8px; font-size: 12px; color: var(--accent); font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .gl-row { display: grid; grid-template-columns: 1fr 1fr 22px; gap: 4px; margin-bottom: 4px; }
+  .gl-row input { padding: 3px 6px; font-size: 11px; }
   #inspector { display: none; background: var(--panel); border-top: 1px solid var(--border); padding: 10px 14px; gap: 12px; align-items: stretch; flex-shrink: 0; }
   #inspector.open { display: grid; grid-template-columns: 1fr 1.3fr auto; }
   .ins-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -52,7 +68,7 @@
 <header>
   <h1>FidelPDF 活画布</h1>
   <input type="file" id="pdfFile" accept=".pdf" />
-  <select id="dstLang"><option value="zh">译为中文 (zh)</option><option value="en">Translate to English (en)</option><option value="de">Deutsch (de)</option></select>
+  <select id="dstLang"><option value="zh">译为中文 (zh)</option><option value="en">Translate to English (en)</option><option value="de">Deutsch (de)</option><option value="ja">日本語 (ja)</option><option value="ko">한국어 (ko)</option><option value="fr">Français (fr)</option><option value="es">Español (es)</option><option value="ru">Русский (ru)</option><option value="ar">العربية (ar)</option></select>
   <select id="preset"><option value="general">通用文档</option><option value="brochure_manual">外贸画册/说明书</option><option value="academic">学术论文</option><option value="contract_finance">合同/财报</option></select>
   <input type="text" id="pagesSpec" placeholder="页码如 1-3 (可选)" style="width:110px" />
   <button id="btnStart">解析并翻译</button>
@@ -61,6 +77,7 @@
   <button class="secondary" onclick="adjustZoom(0.2)">+</button>
   <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
   <button id="btnWarn" class="warn-btn" style="display:none">预警: <span id="warnCount">0</span></button>
+  <button id="btnGlossary" class="secondary">术语表</button>
   <select id="exportMode"><option value="mono">单语覆盖 (mono)</option><option value="dual_side">左右对照 (dual_side)</option><option value="dual_alt">逐页交替 (dual_alt)</option></select>
   <button id="btnExport" class="secondary" disabled>1秒固化导出</button>
   <span id="status">请上传 PDF 开始</span>
@@ -69,6 +86,19 @@
   <div class="pane" id="leftPane"></div>
   <div class="pane" id="rightPane"></div>
 </main>
+<div id="warnPanel">
+  <h3>排版与翻译预警清单</h3>
+  <div id="warnList"></div>
+</div>
+<div id="glossaryDrawer">
+  <h3><span>术语表（保存后重译生效）</span><button class="secondary" onclick="closeGlossary()">关闭</button></h3>
+  <div id="glossaryRows"></div>
+  <div class="tool-row" style="margin-top:8px">
+    <button class="secondary" onclick="addGlossaryRow('', '')">新增条目</button>
+    <button onclick="saveGlossary()">保存术语表</button>
+  </div>
+  <div id="glossaryStatus" style="font-size:11px;color:#94a3b8;margin-top:6px"></div>
+</div>
 <section id="inspector">
   <div class="ins-col">
     <div class="ins-label"><span id="insId" style="color:#38bdf8;font-weight:600">未选中</span><span id="insMeta"></span></div>
@@ -254,7 +284,7 @@ function drawPageOverlay(p) {
     txt.style.textAlign = b.style.align;
     txt.textContent = b.locked ? "" : expandTypesetLines(b);
     db.appendChild(txt);
-    for (const hc of ["h-nw", "h-ne", "h-sw", "h-se"]) {
+    for (const hc of ["h-nw", "h-ne", "h-sw", "h-se", "h-n", "h-s", "h-w", "h-e"]) {
       const h = document.createElement("div"); h.className = "handle " + hc;
       h.onmousedown = (ev) => startDragOrResize(ev, b, db, hc);
       db.appendChild(h);
@@ -286,6 +316,8 @@ function updateWarnBadge() {
   }
   document.getElementById("warnCount").textContent = String(warns);
   document.getElementById("btnWarn").style.display = warns > 0 ? "inline-block" : "none";
+  const panel = document.getElementById("warnPanel");
+  if (panel.classList.contains("open")) renderWarnList();
 }
 
 function drawAllOverlays() {
@@ -401,13 +433,157 @@ async function retranslateSelected() {
   } catch (err) { setStatus("重译异常: " + err.message); }
 }
 
+function collectWarns() {
+  const out = [];
+  if (!irDoc) return out;
+  for (const p of irDoc.pages) {
+    const blks = [];
+    for (const b of p.blocks) {
+      if (b.locked) continue;
+      const tags = [];
+      if (b.warnings && b.warnings.length) tags.push(...b.warnings);
+      if (b.typeset_result && b.typeset_result.warning) tags.push(b.typeset_result.warning);
+      if (tags.length) blks.push({ block: b, tags });
+    }
+    if (blks.length) out.push({ pageIndex: p.page_index, blocks: blks });
+  }
+  return out;
+}
+
+function renderWarnList() {
+  const box = document.getElementById("warnList");
+  box.innerHTML = "";
+  const groups = collectWarns();
+  if (!groups.length) {
+    const empty = document.createElement("div");
+    empty.className = "warn-item";
+    empty.textContent = "当前没有预警块";
+    box.appendChild(empty);
+    return;
+  }
+  for (const g of groups) {
+    const head = document.createElement("div");
+    head.className = "warn-page-row";
+    const label = document.createElement("span");
+    label.textContent = `第 ${g.pageIndex + 1} 页 · ${g.blocks.length} 个异常块`;
+    const btn = document.createElement("button");
+    btn.className = "secondary";
+    btn.textContent = "重译此页";
+    btn.onclick = (ev) => { ev.stopPropagation(); retranslatePage(g.pageIndex); };
+    head.appendChild(label); head.appendChild(btn);
+    box.appendChild(head);
+    for (const it of g.blocks) {
+      const row = document.createElement("div");
+      row.className = "warn-item";
+      const idEl = document.createElement("span");
+      idEl.textContent = it.block.id;
+      const tagEl = document.createElement("span");
+      tagEl.className = "wtag";
+      tagEl.textContent = it.tags.join(", ");
+      row.appendChild(idEl); row.appendChild(tagEl);
+      row.onclick = () => {
+        selectBlock(it.block);
+        const el = document.querySelector(`.dst-box[data-block-id="${it.block.id}"]`);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+      box.appendChild(row);
+    }
+  }
+}
+
+async function retranslatePage(pageIndex) {
+  if (!jobId) return;
+  setStatus(`正在重译第 ${pageIndex + 1} 页...`);
+  try {
+    const res = await fetch(`/api/v1/jobs/${jobId}/pages/${pageIndex}/retranslate`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lang: dstLang, instruction: "", provider: "openai" }),
+    });
+    const data = await res.json();
+    if (!res.ok) return setStatus("单页重译失败: " + (data.message || res.status));
+    irDoc.ir_revision = data.ir_revision;
+    const idx = irDoc.pages.findIndex(p => p.page_index === data.page.page_index);
+    if (idx >= 0) irDoc.pages[idx] = data.page;
+    drawPageOverlay(data.page);
+    updateWarnBadge();
+    renderWarnList();
+    setStatus(`第 ${pageIndex + 1} 页重译完成`);
+  } catch (err) { setStatus("单页重译异常: " + err.message); }
+}
+
+let glossaryCache = {};
+
+async function openGlossary() {
+  if (!jobId) { setStatus("请先上传并解析 PDF 后编辑术语表"); return; }
+  const drawer = document.getElementById("glossaryDrawer");
+  document.getElementById("warnPanel").classList.remove("open");
+  drawer.classList.add("open");
+  document.getElementById("glossaryStatus").textContent = "正在读取...";
+  try {
+    const res = await fetch(`/api/v1/jobs/${jobId}/glossary?lang=${encodeURIComponent(dstLang)}`);
+    const data = await res.json();
+    if (!res.ok) { document.getElementById("glossaryStatus").textContent = "读取失败"; return glossaryCache; }
+    glossaryCache = data.glossary || {};
+    const rows = document.getElementById("glossaryRows");
+    rows.innerHTML = "";
+    for (const [k, v] of Object.entries(glossaryCache)) addGlossaryRow(k, v);
+    document.getElementById("glossaryStatus").textContent = `共 ${Object.keys(glossaryCache).length} 条`;
+  } catch (err) { document.getElementById("glossaryStatus").textContent = "读取异常: " + err.message; }
+  return glossaryCache;
+}
+
+function addGlossaryRow(key, value) {
+  const rows = document.getElementById("glossaryRows");
+  const row = document.createElement("div");
+  row.className = "gl-row";
+  const kEl = document.createElement("input");
+  kEl.className = "gl-key"; kEl.value = key; kEl.placeholder = "原文术语";
+  const vEl = document.createElement("input");
+  vEl.className = "gl-val"; vEl.value = value; vEl.placeholder = "译文术语";
+  const del = document.createElement("button");
+  del.className = "secondary"; del.textContent = "×";
+  del.onclick = () => row.remove();
+  row.appendChild(kEl); row.appendChild(vEl); row.appendChild(del);
+  rows.appendChild(row);
+}
+
+function collectGlossaryRows() {
+  const out = {};
+  for (const row of document.querySelectorAll("#glossaryRows .gl-row")) {
+    const k = row.querySelector(".gl-key").value.trim();
+    const v = row.querySelector(".gl-val").value.trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+async function saveGlossary() {
+  if (!jobId) return;
+  const payload = collectGlossaryRows();
+  document.getElementById("glossaryStatus").textContent = "正在保存...";
+  try {
+    const res = await fetch(`/api/v1/jobs/${jobId}/glossary?lang=${encodeURIComponent(dstLang)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ glossary: payload }),
+    });
+    const data = await res.json();
+    if (!res.ok) { document.getElementById("glossaryStatus").textContent = "保存失败: " + (data.message || res.status); return; }
+    irDoc.ir_revision = data.ir_revision;
+    glossaryCache = data.glossary || payload;
+    document.getElementById("glossaryStatus").textContent = `已保存 ${Object.keys(glossaryCache).length} 条 (rev ${data.ir_revision})`;
+  } catch (err) { document.getElementById("glossaryStatus").textContent = "保存异常: " + err.message; }
+}
+
+function closeGlossary() { document.getElementById("glossaryDrawer").classList.remove("open"); }
+
+document.getElementById("btnGlossary").onclick = () => openGlossary();
+
 document.getElementById("btnWarn").onclick = () => {
-  const els = Array.from(document.querySelectorAll(".dst-box.warn"));
-  if (!els.length) return;
-  const el = els[warnCursor % els.length]; warnCursor++;
-  el.scrollIntoView({ behavior: "smooth", block: "center" });
-  const blk = irDoc.pages.flatMap(p => p.blocks).find(b => b.id === el.dataset.blockId);
-  if (blk) selectBlock(blk);
+  const panel = document.getElementById("warnPanel");
+  if (panel.classList.contains("open")) { panel.classList.remove("open"); return; }
+  document.getElementById("glossaryDrawer").classList.remove("open");
+  renderWarnList();
+  panel.classList.add("open");
 };
 
 document.getElementById("btnStart").onclick = async () => {

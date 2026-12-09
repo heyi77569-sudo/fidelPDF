@@ -679,3 +679,100 @@ def test_validate_translation_multilang_numerals_and_ocr_pronoun_and_soft_fallba
     b0 = out.pages[0].blocks[0]
     assert b0.dst_text == "本人/我们确认持股比例达到 {{KEEP_0}} 以上。"
     assert "WARN_TRANSLATE_FALLBACK" not in b0.warnings
+
+
+def test_split_flow_translation_mixed_cjk_latin_visual_weight() -> None:
+    """flow_link splitting must balance *visual* width, never cut a word or a {{KEEP_n}} token."""
+    from fidelpdf.passes.pass6_translator import _visual_weight
+
+    text = (
+        "该控制器会在每个采样周期内读取 {{KEEP_0}} 的测量值 "
+        "and forwards results to the cloud"
+    )
+    parts = _split_flow_translation(text, [0.5, 0.5])
+    assert len(parts) == 2
+    assert all(parts), parts
+
+    # 1. No {{KEEP_n}} token is ever sliced apart.
+    assert sum(p.count("{{KEEP_0}}") for p in parts) == 1
+    for p in parts:
+        assert "{{KEEP" not in p.replace("{{KEEP_0}}", ""), p
+
+    # 2. No *latin* word is cut in half (CJK has no intra-sentence word boundary by design).
+    for p in parts:
+        for word in ("controller", "forwards", "results", "cloud"):
+            if word in p:
+                idx = p.find(word)
+                assert idx == 0 or p[idx - 1] in " ,.;:，。；：", f"word {word} was truncated in {p!r}"
+
+    # 3. Lossless reconstruction (ignoring the whitespace stripped at the cut).
+    assert "".join(parts).replace(" ", "") == text.replace(" ", "")
+
+    # 4. Visual weights are more balanced than a naive len//2 split.
+    def _weights(chunks: list[str]) -> tuple[float, float]:
+        return tuple(sum(_visual_weight(c) for c in ch) for ch in chunks)  # type: ignore[return-value]
+
+    w_l, w_r = _weights(parts)
+    half = len(text) // 2
+    n_l, n_r = _weights([text[:half], text[half:]])
+    imbalance = abs(w_l - w_r) / max(w_l + w_r, 1.0)
+    naive_imbalance = abs(n_l - n_r) / max(n_l + n_r, 1.0)
+    assert imbalance < naive_imbalance, (imbalance, naive_imbalance)
+    assert imbalance <= 0.10, imbalance
+
+
+def test_estimate_char_budget_refines_latin_family_widths() -> None:
+    """Latin char budgets must differ per font family (mono > sans > serif glyph width)."""
+    from fidelpdf.ir.schema import BlockIR, BlockStyle
+    from fidelpdf.passes.pass6_translator import _estimate_char_budget
+
+    def _budget(family: str) -> int:
+        blk = BlockIR(
+            id=f"p0_{family}",
+            block_type="table_cell",
+            src_bbox=[0.0, 0.0, 120.0, 20.0],
+            layout_bbox=[0.0, 0.0, 120.0, 20.0],
+            src_text="Rated operating voltage value",
+            style=BlockStyle(font_family=family, font_size=10.0),  # type: ignore[arg-type]
+        )
+        bud = _estimate_char_budget(blk, "en")
+        assert bud is not None
+        return bud
+
+    mono, sans, serif = _budget("mono"), _budget("sans"), _budget("serif")
+    assert mono < sans < serif, (mono, sans, serif)
+    # CJK stays on the 0.95 full-width factor: a zh budget is much narrower than any latin one.
+    blk = BlockIR(
+        id="p0_cjk",
+        block_type="table_cell",
+        src_bbox=[0.0, 0.0, 120.0, 20.0],
+        layout_bbox=[0.0, 0.0, 120.0, 20.0],
+        src_text="Rated operating voltage value",
+        style=BlockStyle(font_family="sans", font_size=10.0),
+    )
+    cjk_bud = _estimate_char_budget(blk, "zh")
+    assert cjk_bud is not None and cjk_bud < sans
+
+
+def test_translate_lang_runs_pass7_once_per_page(tmp_path: Path, make_sample_pdf, monkeypatch) -> None:
+    """translate_lang must typeset each page exactly once (no Pass 7 re-run of done pages)."""
+    import fidelpdf.pipeline as pl
+    from fidelpdf.passes.pass6_translator import MockTranslatorProvider
+
+    src = make_sample_pdf()
+    ws_dir = tmp_path / "ws_pass7_once"
+    engine = FidelPDFEngine()
+    base_ir = engine.parse(src, ws_dir)
+    assert len(base_ir.pages) == 1
+
+    calls: list[int] = []
+    real_typeset = pl.typeset_page
+
+    def _counting(page):
+        calls.append(page.page_index)
+        return real_typeset(page)
+
+    monkeypatch.setattr(pl, "typeset_page", _counting)
+    engine.translate_lang(ws_dir, "zh", MockTranslatorProvider(target_lang="zh"))
+
+    assert calls.count(0) == 1, f"page 0 typeset {calls.count(0)} times, expected 1 (calls={calls})"

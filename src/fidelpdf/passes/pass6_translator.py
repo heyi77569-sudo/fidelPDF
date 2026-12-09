@@ -306,8 +306,28 @@ def _extract_json_object(raw: str) -> dict[str, str]:
     raise ValueError("LLM response did not contain a valid JSON object")
 
 
+def _visual_weight(ch: str) -> float:
+    """Per-character visual width weight: CJK/full-width glyphs occupy ~1.8 latin advances."""
+    code = ord(ch)
+    if (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x3040 <= code <= 0x30FF
+        or 0xAC00 <= code <= 0xD7AF
+        or 0xFF00 <= code <= 0xFF60
+        or 0x3000 <= code <= 0x303F
+        or 0xF900 <= code <= 0xFAFF
+    ):
+        return 1.8
+    return 1.0
+
+
 def _split_flow_translation(text: str, ratios: list[float]) -> list[str]:
-    """Split merged flow_link translation by ratios at word/punctuation boundaries, never cutting {{KEEP_n}}."""
+    """Split merged flow_link translation at word/punctuation boundaries, never cutting {{KEEP_n}}.
+
+    Cut points are chosen by cumulative *visual width* rather than raw character count so a
+    mixed CJK/Latin sentence is divided evenly on the page, not evenly by codepoint index.
+    """
     if len(ratios) <= 1:
         return [text]
     # Protect {{KEEP_n}} spans as atomic ranges
@@ -320,11 +340,27 @@ def _split_flow_translation(text: str, ratios: list[float]) -> list[str]:
     if total_len == 0:
         return [""] * len(ratios)
 
+    weights = [_visual_weight(ch) for ch in text]
+    cum_w: list[float] = [0.0]
+    for w in weights:
+        cum_w.append(cum_w[-1] + w)
+    total_w = cum_w[-1] or 1.0
+
+    def index_at_weight(target_w: float) -> int:
+        lo, hi = 0, total_len
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if cum_w[mid] < target_w:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
+
     cuts: list[int] = [0]
     acc = 0.0
     for r in ratios[:-1]:
         acc += r
-        target = max(cuts[-1], min(total_len, int(round(acc * total_len))))
+        target = max(cuts[-1], min(total_len, index_at_weight(acc * total_w)))
         # Search nearby whitespace or CJK boundary
         best = target
         for delta in range(0, min(40, total_len)):
@@ -461,7 +497,12 @@ def _estimate_char_budget(blk: Any, target_lang: Optional[str]) -> Optional[int]
         return None
     est_lines = 1 if bh < fs * 1.9 else max(1, int(bh / (fs * 1.15)))
     cjk = (target_lang or "").lower().startswith(("zh", "ja", "ko"))
-    avg_cw = fs * (0.95 if cjk else 0.54)
+    if cjk:
+        avg_cw = fs * 0.95
+    else:
+        family = str(getattr(style, "font_family", "sans") or "sans").lower()
+        latin_factor = 0.60 if family == "mono" else (0.48 if family == "serif" else 0.52)
+        avg_cw = fs * latin_factor
     raw_cap = int((bw / max(avg_cw, 3.0)) * est_lines * 1.15)
     return max(raw_cap, 8)
 
@@ -510,6 +551,75 @@ async def retranslate_block_text(
     cand = parsed.get("b", src_text)
     ok, norm = validate_translation(src_text, cand)
     return norm if ok else cand
+
+
+async def retranslate_page_blocks(
+    ir: IRDocument,
+    page: Any,
+    provider: TranslatorProvider,
+    instruction: str = "",
+    max_concurrency: int = 8,
+) -> None:
+    """Concurrently re-translate every unlocked, non-empty block of a single page.
+
+    Deliberately bypasses the on-disk cache: the whole point of a single-page retry is to
+    escape a previously cached failure. Glossary, ``{{KEEP_n}}`` and numeric equivalence are
+    still enforced; any per-block exception degrades to the source text plus a fallback
+    warning instead of aborting the whole page.
+    """
+    targets = [
+        blk
+        for blk in getattr(page, "blocks", [])
+        if not blk.locked and (blk.src_text or "").strip()
+    ]
+    if not targets:
+        return
+
+    sem = asyncio.Semaphore(max(1, max_concurrency))
+    glossary_json = json.dumps(ir.doc_meta.glossary, ensure_ascii=False)
+
+    def _sys_prompt() -> str:
+        base = (
+            f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
+            f"(preset={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
+            f"Glossary: {glossary_json}. "
+            "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim. "
+            "Return ONLY a valid JSON object mapping the EXACT same block IDs."
+        )
+        if instruction:
+            base += f" Style instruction: {instruction}."
+        return base
+
+    async def _one(blk: Any) -> None:
+        async with sem:
+            try:
+                raw = await _call_with_backoff(
+                    lambda: provider.complete(_sys_prompt(), json.dumps({blk.id: blk.src_text}, ensure_ascii=False)),
+                    retries=2,
+                )
+                res = _extract_json_object(raw)
+            except Exception:
+                if WARN_PAGE_TRANSLATE_FAILED not in page.runtime_warnings:
+                    page.runtime_warnings.append(WARN_PAGE_TRANSLATE_FAILED)
+                if WARN_TRANSLATE_FALLBACK not in blk.warnings:
+                    blk.warnings.append(WARN_TRANSLATE_FALLBACK)
+                blk.dst_text = blk.src_text
+                return
+        cand = res.get(blk.id)
+        ok, norm, _reason = (
+            validate_translation_detail(blk.src_text, cand, blk.protected_tokens)
+            if cand is not None
+            else (False, "", "missing block ID in JSON output")
+        )
+        if ok and norm:
+            blk.dst_text = norm
+            blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
+        else:
+            blk.dst_text = blk.src_text
+            if WARN_TRANSLATE_FALLBACK not in blk.warnings:
+                blk.warnings.append(WARN_TRANSLATE_FALLBACK)
+
+    await asyncio.gather(*(_one(b) for b in targets))
 
 
 def _build_char_budget_batches(

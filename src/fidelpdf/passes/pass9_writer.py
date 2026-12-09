@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import decimal
+import math
 from pathlib import Path
 from typing import Any, Optional
 
@@ -77,9 +78,17 @@ def _build_page_overlay_bytes(
             r, g, b = [max(0.0, min(1.0, v / 255.0)) for v in blk.style.color_rgb[:3]]
             color_cmd = f"{_format_num(r)} {_format_num(g)} {_format_num(b)} rg\n"
 
+        # Rotated blocks advance lines along the rotated "visual down" basis instead of +Y.
+        rot_deg = float(blk.rotation or 0.0)
+        rotated = abs(rot_deg) > 1e-3
+        if rotated:
+            rad = math.radians(rot_deg)
+            cos_r, sin_r = math.cos(rad), math.sin(rad)
+        else:
+            cos_r, sin_r = 1.0, 0.0
+
         chunks.append(color_cmd)
         for li, line_toks in enumerate(tok_lines):
-            y_base = y0_base + li * fs * lh
             # Measure line width for align
             line_w = 0.0
             for tok in line_toks:
@@ -89,27 +98,46 @@ def _build_page_overlay_bytes(
                 else:
                     line_w += (handle.shape_line(tok, ls).total_advance_em / 1000.0) * fs
 
-            if blk.style.align == "center":
-                cur_vx = lx0 + (box_w - line_w) * 0.5
-            elif blk.style.align == "right":
-                cur_vx = lx1 - line_w
+            if rotated:
+                # Visual down basis after clockwise rotation: (-sin_r, cos_r)
+                line_vx = lx0 - li * fs * lh * sin_r
+                line_vy = y0_base + li * fs * lh * cos_r
+                if blk.style.align == "center":
+                    align_off = (box_w - line_w) * 0.5
+                elif blk.style.align == "right":
+                    align_off = box_w - line_w
+                else:
+                    align_off = 0.0
+                cur_vx = line_vx + align_off * cos_r
+                cur_vy = line_vy + align_off * sin_r
             else:
-                cur_vx = lx0
+                cur_vy = y0_base + li * fs * lh
+                if blk.style.align == "center":
+                    cur_vx = lx0 + (box_w - line_w) * 0.5
+                elif blk.style.align == "right":
+                    cur_vx = lx1 - line_w
+                else:
+                    cur_vx = lx0
 
             for tok in line_toks:
                 ptok = blk.protected_tokens.get(tok)
                 if ptok and ptok.kind == "inline_formula" and ptok.xobj_id:
-                    a, b, c, d, e, f = visual_to_pdf_text_matrix(cur_vx, y_base, cbox_t, rot, blk.rotation)
+                    a, b, c, d, e, f = visual_to_pdf_text_matrix(cur_vx, cur_vy, cbox_t, rot, blk.rotation)
                     xname = "/" + ptok.xobj_id.lstrip("/")
                     chunks.append(f"q {_format_num(a)} {_format_num(b)} {_format_num(c)} {_format_num(d)} {_format_num(e)} {_format_num(f)} cm {xname} Do Q\n")
-                    cur_vx += ptok.bbox_size[0] if ptok.bbox_size else fs * 1.5
+                    step = ptok.bbox_size[0] if ptok.bbox_size else fs * 1.5
+                    if rotated:
+                        cur_vx += step * cos_r
+                        cur_vy += step * sin_r
+                    else:
+                        cur_vx += step
                     continue
                 if not tok:
                     continue
                 run = handle.shape_line(tok, letter_spacing_em=ls)
                 if not run.gids:
                     continue
-                a, b, c, d, e, f = visual_to_pdf_text_matrix(cur_vx, y_base, cbox_t, rot, blk.rotation)
+                a, b, c, d, e, f = visual_to_pdf_text_matrix(cur_vx, cur_vy, cbox_t, rot, blk.rotation)
                 tm_str = f"{_format_num(a * fs)} {_format_num(b * fs)} {_format_num(c * fs)} {_format_num(d * fs)} {_format_num(e)} {_format_num(f)} Tm"
                 # Build TJ array with explicit GID advance corrections
                 tj_parts: list[str] = []
@@ -120,7 +148,12 @@ def _build_page_overlay_bytes(
                     if abs(adj) >= 0.5:
                         tj_parts.append(f"{adj:.2f}")
                 chunks.append(f"BT /{handle.resource_name.lstrip('/')} 1 Tf {tm_str} [{' '.join(tj_parts)}] TJ ET\n")
-                cur_vx += (run.total_advance_em / 1000.0) * fs
+                adv = (run.total_advance_em / 1000.0) * fs
+                if rotated:
+                    cur_vx += adv * cos_r
+                    cur_vy += adv * sin_r
+                else:
+                    cur_vx += adv
 
     chunks.append("Q\n")
     return "".join(chunks).encode("ascii")
@@ -145,6 +178,124 @@ def _write_outlines(pdf: pikepdf.Pdf, outlines: list[OutlineNode], page_multipli
     with pdf.open_outline() as outline:
         outline.root.clear()
         outline.root.extend(build_items(outlines))
+
+
+_REMAPPED_TAG = "/FidelPDFRemapped"
+
+
+def _dest_target_index(dest: Any, page_objgen_to_dst_page: dict[tuple[int, int], int]) -> Optional[int]:
+    """Resolve the first element of a /Dest (or /GoTo /D) array to a destination page index."""
+    if not isinstance(dest, pikepdf.Array) or len(dest) == 0:
+        return None
+    try:
+        og = dest[0].objgen
+    except Exception:
+        return None
+    if not isinstance(og, tuple) or len(og) != 2:
+        return None
+    return page_objgen_to_dst_page.get((int(og[0]), int(og[1])))
+
+
+def _link_target_index(annot: pikepdf.Dictionary, page_objgen_to_dst_page: dict[tuple[int, int], int]) -> Optional[int]:
+    """Find the internal jump target page index of a /Link annotation (direct /Dest or /GoTo action)."""
+    try:
+        dest = annot.get("/Dest")
+        if isinstance(dest, pikepdf.Array):
+            return _dest_target_index(dest, page_objgen_to_dst_page)
+        action = annot.get("/A")
+        if isinstance(action, pikepdf.Dictionary) and str(action.get("/S", "")) == "/GoTo":
+            return _dest_target_index(action.get("/D"), page_objgen_to_dst_page)
+    except Exception:
+        return None
+    return None
+
+
+def _rewrite_link_target(annot: pikepdf.Dictionary, target_idx: int, out_pdf: pikepdf.Pdf) -> None:
+    """Point a (already copied) link annotation at out_pdf.pages[target_idx] keeping /XYZ leftovers."""
+    new_page_obj = out_pdf.pages[target_idx].obj
+    dest = annot.get("/Dest")
+    if isinstance(dest, pikepdf.Array) and len(dest) > 0:
+        dest[0] = new_page_obj
+        return
+    action = annot.get("/A")
+    if isinstance(action, pikepdf.Dictionary):
+        d = action.get("/D")
+        if isinstance(d, pikepdf.Array) and len(d) > 0:
+            d[0] = new_page_obj
+
+
+def _remap_annots(
+    dst_page: pikepdf.Page,
+    src_page: pikepdf.Page,
+    page_objgen_to_dst_page: dict[tuple[int, int], int],
+    out_pdf: pikepdf.Pdf,
+    rect_x_offset: float = 0.0,
+) -> None:
+    """Copy /Link annotations onto dst_page, shifting /Rect by rect_x_offset and remapping internal /GoTo."""
+    try:
+        raw = src_page.obj.get("/Annots")
+    except Exception:
+        return
+    if not isinstance(raw, pikepdf.Array):
+        return
+    try:
+        src_annots = list(raw)
+    except Exception:
+        return
+
+    copied: list[Any] = []
+    copied_objgens: set[tuple[int, int]] = set()
+    for annot in src_annots:
+        try:
+            if not isinstance(annot, pikepdf.Dictionary):
+                continue
+            if str(annot.get("/Subtype", "")) != "/Link":
+                continue
+            target_idx = _link_target_index(annot, page_objgen_to_dst_page)
+            new_annot = out_pdf.copy_foreign(annot)
+            if not isinstance(new_annot, pikepdf.Dictionary):
+                continue
+            if rect_x_offset != 0.0:
+                rect = new_annot.get("/Rect")
+                if isinstance(rect, pikepdf.Array) and len(rect) == 4:
+                    x0, y0, x1, y1 = (float(v) for v in rect)
+                    new_annot["/Rect"] = pikepdf.Array([x0 + rect_x_offset, y0, x1 + rect_x_offset, y1])
+            if target_idx is not None and 0 <= target_idx < len(out_pdf.pages):
+                _rewrite_link_target(new_annot, target_idx, out_pdf)
+            # Tag our own copies so a later _remap_annots() call on the same destination page
+            # (dual_side calls it twice: source column then translated column) keeps them.
+            new_annot[_REMAPPED_TAG] = pikepdf.String("1")
+            try:
+                copied_objgens.add(tuple(new_annot.objgen))
+            except Exception:
+                pass
+            copied.append(new_annot)
+        except Exception:
+            continue
+
+    # add_overlay()/page-append already carry the source /Link annotations across, but with
+    # unshifted /Rect and destinations still pointing at the *input* page objects. Drop those
+    # (untagged, or a duplicate of the copy we just made) and keep everything else.
+    kept: list[Any] = []
+    try:
+        existing = dst_page.obj.get("/Annots")
+        if isinstance(existing, pikepdf.Array):
+            for old in list(existing):
+                try:
+                    if isinstance(old, pikepdf.Dictionary) and str(old.get("/Subtype", "")) == "/Link":
+                        try:
+                            if tuple(old.objgen) in copied_objgens:
+                                continue
+                        except Exception:
+                            pass
+                        if _REMAPPED_TAG not in old:
+                            continue
+                except Exception:
+                    pass
+                kept.append(old)
+    except Exception:
+        kept = []
+    dst_page.obj["/Annots"] = pikepdf.Array(kept + copied)
 
 
 def _save_pdf(
@@ -263,7 +414,16 @@ def run_pass9_write(
 
         with pikepdf.open(source_ref_path) as src_pdf:
             out_pdf = pikepdf.new()
+            out_pos = {p_idx: i for i, p_idx in enumerate(active_indices)}
+            # src_pdf and mono_pdf are independent documents, so their object numbers collide.
+            # Two separate mapping tables are therefore required (never one shared dict).
             if mode == "dual_side":
+                src_objgen_to_dst: dict[tuple[int, int], int] = {
+                    tuple(src_pdf.pages[p].objgen): out_pos[p] for p in active_indices
+                }
+                mono_objgen_to_dst: dict[tuple[int, int], int] = {
+                    tuple(mono_pdf.pages[p].objgen): out_pos[p] for p in active_indices
+                }
                 for p_idx in active_indices:
                     p_ir = ir.pages[p_idx]
                     cbox_t = (p_ir.crop_box[0], p_ir.crop_box[1], p_ir.crop_box[2], p_ir.crop_box[3])
@@ -271,11 +431,31 @@ def run_pass9_write(
                     dst_p = out_pdf.add_blank_page(page_size=(vw * 2.0, vh))
                     dst_p.add_overlay(src_pdf.pages[p_idx], pikepdf.Rectangle(0.0, 0.0, vw, vh))
                     dst_p.add_overlay(mono_pdf.pages[p_idx], pikepdf.Rectangle(vw, 0.0, vw * 2.0, vh))
+                # All destination pages exist now; remap links in a second pass so that
+                # forward references (page 0 -> page 1) resolve against real targets.
+                for p_idx in active_indices:
+                    p_ir = ir.pages[p_idx]
+                    cbox_t = (p_ir.crop_box[0], p_ir.crop_box[1], p_ir.crop_box[2], p_ir.crop_box[3])
+                    vw, _vh = visual_dimensions(cbox_t, p_ir.page_rotation)
+                    out_idx = out_pos[p_idx]
+                    _remap_annots(out_pdf.pages[out_idx], src_pdf.pages[p_idx], src_objgen_to_dst, out_pdf, 0.0)
+                    _remap_annots(out_pdf.pages[out_idx], mono_pdf.pages[p_idx], mono_objgen_to_dst, out_pdf, vw)
                 _write_outlines(out_pdf, ir.outlines, page_multiplier=1)
             elif mode == "dual_alt":
+                # Even slot = source page, odd slot = translated page.
+                src_objgen_to_dst = {
+                    tuple(src_pdf.pages[p].objgen): out_pos[p] * 2 for p in active_indices
+                }
+                mono_objgen_to_dst = {
+                    tuple(mono_pdf.pages[p].objgen): out_pos[p] * 2 + 1 for p in active_indices
+                }
                 for p_idx in active_indices:
                     out_pdf.pages.append(src_pdf.pages[p_idx])
                     out_pdf.pages.append(mono_pdf.pages[p_idx])
+                for p_idx in active_indices:
+                    base = out_pos[p_idx] * 2
+                    _remap_annots(out_pdf.pages[base], src_pdf.pages[p_idx], src_objgen_to_dst, out_pdf, 0.0)
+                    _remap_annots(out_pdf.pages[base + 1], mono_pdf.pages[p_idx], mono_objgen_to_dst, out_pdf, 0.0)
                 _write_outlines(out_pdf, ir.outlines, page_multiplier=2)
             else:
                 raise ValueError(f"Unsupported export mode: {mode}")

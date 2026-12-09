@@ -26,9 +26,9 @@
 
 | 编号 | PRD 来源 | 待做功能点 | 代码现状与缺口 | 改造落点与工作量估算 |
 | :---: | :--- | :--- | :--- | :--- |
-| **G1** | PRD §6.5 / §9.2 | **`dual_side` / `dual_alt` 页内链接与目标页码重映射** | `pass9_writer.py` 目前已对 `outlines` 做了 `page_multiplier=2` 映射；但页面 `/Annots` 内的 `/Link` 跳转（`/GoTo`、`/Dest` 目标页索引及 `dual_side` 右半幅 `/Rect` 横向平移 `+CropBox.width`）尚未重映射。 | `src/fidelpdf/passes/pass9_writer.py` 新增 `_remap_annots`（1~2 天） |
-| **G2** | PRD §8 / SPEC §1.2 | **超大文件（`> 500 页`）分片流式执行与内存回收** | `pass0_gatekeeper.py` 与 `IRDocument` 已写入 `chunked_execution = true` 标记，但 `pipeline.py` 仍按整本遍历累加页对象，尚未按 PRD §8 落实“每 20 页/批 + 跨批 `flow_link` 前瞻缓冲 + `gc.collect()` 限制峰值 `<= 1.5GB`”。 | `src/fidelpdf/pipeline.py` 改造分批 parse/render 调度（2~3 天） |
-| **G3** | PRD §7.3 | **前端微调台补全高阶交互** | 当前 [index.html](../src/fidelpdf/server/static/index.html) 已支持 PNG 预览、双击编辑、单块拖拽、调字号、锁定、重译、导出；尚未完成：左侧 `PDF.js` 原生矢量渲染、8 控制点独立拉伸缩放、“重置恢复自适应字号”按钮、顶部 `WARN_OVERFLOW`/`FALLBACK` 预警汇总直达列表、以及单页 `WARN_PAGE_TRANSLATE_FAILED` 失败重跑按钮。 | `src/fidelpdf/server/static/index.html` + 新增单页重译接口（3~5 天） |
+| **G1** | PRD §6.5 / §9.2 | **`dual_side` / `dual_alt` 页内链接与目标页码重映射** | **已完成**：`pass9_writer.py` `_remap_annots` 支持右栏 `/Rect` 平移 `+vw` 并重写内部 `/Dest`、`/GoTo` 目标页索引。 | 已闭环（`pass9_writer.py`） |
+| **G2** | PRD §8 / SPEC §1.2 | **超大文件（`> 500 页`）分片流式执行与内存回收** | **已完成**：`pipeline.py` 按 `batch_size=20` 分批解析并立即释放 `pil_img`/`vis_regions`，`pass5_clean_base.py` 每 20 个 OCR 页强制 `gc.collect()`。 | 已闭环（`pipeline.py` / `pass5_clean_base.py`） |
+| **G3** | PRD §7.3 | **前端微调台补全高阶交互** | **主体已完成**：已补全 8 控制点缩放、多语种下拉（9 语种）、恢复自动缩放、顶部可展开预警列表与点击跳转、单页 `WARN_PAGE_TRANSLATE_FAILED` 绕缓存重译接口与按钮；**仅余**：左侧 `PDF.js` 原生矢量渲染。 | `index.html`（余 `PDF.js` 1~2 天） |
 | **G4** | PRD §9.2 | **20~30 份高难度 Golden 样本基准门禁与耗时 CI 断言** | 已交付 `fidelpdf qa` 命令；尚未建立固定脱敏测试语料库（含纯CPU解析速度 `<= 0.35s/页`、体积比 `<= 1.5x` 自动化压测断言）。 | `tests/` + 语料脚本（1~2 天） |
 
 ### P1 — 体验精修与小语种边界补齐
@@ -36,9 +36,9 @@
 | 编号 | PRD 来源 | 待做功能点 | 代码现状与缺口 | 改造落点 |
 | :---: | :--- | :--- | :--- | :--- |
 | **G5** | SPEC §2.3 | **行内混排富文本 `BlockIR.spans` 渲染与多色切换** | Schema 已定义 `spans` 列表，目前仅作字段留存，Pass 7/9 按统一区块样式排印；若单句内包含“加粗关键词+蓝色超链接+红色警告词”，译后将统一为段首主色。 | `pass6`（XML/HTML 标签保留语义段）+ `pass7/9` 分片塑形（3~4 天） |
-| **G6** | PRD §6.4 / §7.3 | **全书术语表 UI 编辑与局部重排连动** | API 与 CLI 支持传入 `--glossary`；Web 工作台尚无侧边术语表编辑器及全书一致性重刷按钮。 | `server/app.py` + `index.html`（1~2 天） |
+| **G6** | PRD §6.4 / §7.3 | **全书术语表 UI 编辑与局部重排连动** | **已完成**：新增 `GET / PUT /api/v1/jobs/{job_id}/glossary?lang=`，前端配备侧边「术语表」抽屉可增删保存并配合单页/全书重译生效。 | 已闭环（`server/app.py` / `index.html`） |
 | **G7** | PRD §6.5 / SPEC §2.3 | **竖排日/韩/繁中版面处理 (`writing_mode="vertical"`)** | Schema 与 Pass 3 已识别竖排旋转信息；Pass 7 尚未支持竖排直出转横排安全重构或保留竖排流。 | `pass3` + `pass7_typesetter.py` + `pass9_writer.py`（3 天） |
-| **G8** | PRD §6.5 | **单页级矢量旋转区块 (`BlockIR.rotation != 0`) 回写验证** | Schema 含 `rotation` 且 `pass7` 锁垂直窄边栏，但大角度斜置水印/斜排标签译后按斜角旋转写回尚未覆盖完整测试。 | `pass9_writer.py` + 单测（1 天） |
+| **G8** | PRD §6.5 | **单页级矢量旋转区块 (`BlockIR.rotation != 0`) 回写验证** | **已完成**：`pass9_writer.py` 修复斜排多行文本按旋转基线法向推进并补充 `rotation=45` 多行回写单测。 | 已闭环（`pass9_writer.py`） |
 
 ---
 

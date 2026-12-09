@@ -13,7 +13,13 @@ import pikepdf
 import pypdfium2 as pdfium
 
 from fidelpdf.config import LLMConfig
-from fidelpdf.errors import ERR_BLOCK_NOT_FOUND, WARN_OVERFLOW, FidelPDFError
+from fidelpdf.errors import (
+    ERR_BLOCK_NOT_FOUND,
+    WARN_OVERFLOW,
+    WARN_PAGE_TRANSLATE_FAILED,
+    WARN_TRANSLATE_FALLBACK,
+    FidelPDFError,
+)
 from fidelpdf.geometry import visual_dimensions
 from fidelpdf.ir.schema import DocMeta, IRDocument, ImageBlock, PageIR
 from fidelpdf.ir.workspace import JobWorkspace
@@ -33,6 +39,7 @@ from fidelpdf.passes.pass6_translator import (
     OpenAICompatibleProvider,
     TranslatorProvider,
     retranslate_block_text,
+    retranslate_page_blocks,
     run_pass6_translate,
     shorten_text_with_llm,
 )
@@ -149,6 +156,8 @@ class FidelPDFEngine:
                         for idx in range(start, end):
                             in_range = target_pages is None or idx in target_pages
                             p_page = pdfium_doc[idx]
+                            pil_img = None
+                            vis_regions = None
                             try:
                                 preflight, image_blocks, mbox, cbox, rot = preflight_page(
                                     idx, pike_pdf.pages[idx], p_page, in_page_range=in_range
@@ -294,6 +303,10 @@ class FidelPDFEngine:
                                     )
                                 pages_ir.append(p_ir)
                             finally:
+                                # Release per-page raster references eagerly: a 500+ page scan job
+                                # otherwise keeps every full-page PIL image alive until the batch ends.
+                                pil_img = None
+                                vis_regions = None
                                 p_page.close()
                     finally:
                         pdfium_doc.close()
@@ -347,12 +360,14 @@ class FidelPDFEngine:
 
         def _on_page(p_idx: int) -> None:
             typeset_page(ir.pages[p_idx])
+            typeset_done_pages.add(p_idx)
             if on_event:
                 on_event(
                     "page_ready",
                     {"page_index": p_idx, "lang": target_lang, "page": serialize_page_for_ui(ir.pages[p_idx])},
                 )
 
+        typeset_done_pages: set[int] = set()
         max_conc = getattr(getattr(provider, "config", None), "max_concurrency", 8)
         await run_pass6_translate(
             ir,
@@ -363,7 +378,9 @@ class FidelPDFEngine:
             on_page_done=_on_page,
             on_stage=on_event,
         )
-        run_pass7_typeset(ir)
+        for p_idx, page in enumerate(ir.pages):
+            if p_idx not in typeset_done_pages:
+                typeset_page(page)
 
         run_shorten = (
             enable_tier4_shorten
@@ -376,7 +393,10 @@ class FidelPDFEngine:
                 if p.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
                     continue
                 for b in p.blocks:
-                    if b.locked or not b.dst_text or len(b.dst_text) < 18:
+                    if b.locked or not b.dst_text:
+                        continue
+                    cjk_cnt = sum(1 for ch in b.dst_text if "\u4e00" <= ch <= "\u9fff")
+                    if (cjk_cnt > 0 and len(b.dst_text) < 8) or (cjk_cnt == 0 and len(b.dst_text) < 18):
                         continue
                     tr = b.typeset_result
                     if tr is None or tr.warning != WARN_OVERFLOW:
@@ -552,6 +572,61 @@ class FidelPDFEngine:
                     ws.save_lang_ir(target_lang, ir)
                     return {"ir_revision": ir.ir_revision, "block": blk.model_dump(exclude=_UI_BLOCK_EXCLUDE)}
         raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Block {block_id} not found", 404)
+
+    async def retranslate_page_async(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        page_index: int,
+        provider: TranslatorProvider,
+        instruction: str = "",
+    ) -> dict[str, Any]:
+        """Re-run translation for a single page, bypassing the stale failure disk cache."""
+        ws = JobWorkspace(workspace_dir)
+        ir = ws.load_lang_ir(target_lang)
+        page = next((p for p in ir.pages if p.page_index == page_index), None)
+        if page is None:
+            raise FidelPDFError(
+                ERR_BLOCK_NOT_FOUND,
+                f"Page {page_index} out of range (0..{max(len(ir.pages) - 1, 0)})",
+                404,
+            )
+
+        page.runtime_warnings = [w for w in page.runtime_warnings if w != WARN_PAGE_TRANSLATE_FAILED]
+        for blk in page.blocks:
+            blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
+
+        max_conc = getattr(getattr(provider, "config", None), "max_concurrency", 8)
+        await retranslate_page_blocks(ir, page, provider, instruction=instruction, max_concurrency=max_conc)
+
+        typeset_page(page)
+        ir.ir_revision += 1
+        ws.save_lang_ir(target_lang, ir)
+        return {"ir_revision": ir.ir_revision, "page": serialize_page_for_ui(page)}
+
+    def update_glossary(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        glossary: dict[str, str],
+    ) -> dict[str, Any]:
+        """Sanitize and overwrite the document glossary, bumping ir_revision."""
+        ws = JobWorkspace(workspace_dir)
+        if ws.lang_ir_path(target_lang).is_file():
+            ir = ws.load_lang_ir(target_lang)
+        else:
+            ir = ws.load_base_ir().derive_for_language(target_lang)
+            ws.save_lang_ir(target_lang, ir)
+        cleaned: dict[str, str] = {}
+        for raw_k, raw_v in (glossary or {}).items():
+            k = str(raw_k).strip()
+            if not k:
+                continue
+            cleaned[k] = str(raw_v).strip()
+        ir.doc_meta.glossary = cleaned
+        ir.ir_revision += 1
+        ws.save_lang_ir(target_lang, ir)
+        return {"ir_revision": ir.ir_revision, "glossary": ir.doc_meta.glossary}
 
     def translate_pdf(
         self,

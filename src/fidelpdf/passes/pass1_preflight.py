@@ -16,7 +16,7 @@ from fidelpdf.errors import (
     WARN_OUTLINED_TEXT_SKIPPED,
     WARN_SCAN_PAGE_SKIPPED,
 )
-from fidelpdf.geometry import bbox_ioa, pdf_to_visual_bbox, visual_dimensions
+from fidelpdf.geometry import Matrix, bbox_ioa, pdf_to_visual_bbox, visual_dimensions
 from fidelpdf.ir.schema import ImageBlock, PagePreflight, PagePreflightMetrics, SuspectFont
 from fidelpdf.pdfium_guard import PDFIUM_LOCK
 
@@ -210,6 +210,142 @@ def _garbled_exceeds_threshold(bad_count: int, eff_chars: int) -> bool:
     return ratio > 0.50 and bad_count >= 4
 
 
+_TEXT_SHOW_OPS = frozenset({"Tj", "TJ", "'", '"'})
+_PATH_PAINT_OPS = frozenset({"n", "f", "F", "f*", "S", "s", "B", "B*", "b", "b*"})
+_CURVE_PATH_OPS = frozenset({"c", "v", "y"})
+
+
+def _intersect_rect_lists(
+    a: list[tuple[float, float, float, float]],
+    b: list[tuple[float, float, float, float]],
+) -> list[tuple[float, float, float, float]]:
+    out: list[tuple[float, float, float, float]] = []
+    for ax0, ay0, ax1, ay1 in a:
+        for bx0, by0, bx1, by1 in b:
+            x0, y0 = max(ax0, bx0), max(ay0, by0)
+            x1, y1 = min(ax1, bx1), min(ay1, by1)
+            if x1 > x0 and y1 > y0:
+                out.append((x0, y0, x1, y1))
+    return out
+
+
+def _scan_text_clip_regions(
+    page: pikepdf.Page,
+    crop_box: tuple[float, float, float, float],
+    page_rotation: int,
+) -> tuple[
+    list[Optional[list[tuple[float, float, float, float]]]],
+    list[Optional[list[tuple[float, float, float, float]]]],
+]:
+    """Return per-BT-block and per-text-showing-operator active rect clip regions (visual coords).
+
+    An entry of ``None`` means "no definite rectangular clip in effect" and is never used to
+    flag characters. Non-rectangular clip paths (curves ``c/v/y``) conservatively reset the
+    entry to None so normal body text is never misclassified as clipped. Both lists are empty
+    when the content stream cannot be walked reliably.
+    """
+    try:
+        instructions = list(pikepdf.parse_content_stream(page))
+    except Exception:
+        return [], []
+
+    stack: list[tuple[Matrix, Optional[list[tuple[float, float, float, float]]]]] = [
+        (Matrix.identity(), None)
+    ]
+    pending_rects: list[tuple[float, float, float, float]] = []
+    pending_has_curve = False
+    pending_clip = False
+    per_bt: list[Optional[list[tuple[float, float, float, float]]]] = []
+    per_text_op: list[Optional[list[tuple[float, float, float, float]]]] = []
+
+    for inst in instructions:
+        try:
+            op = str(inst.operator)
+        except Exception:
+            return [], []
+        operands = inst.operands
+        ctm, clip = stack[-1]
+        if op == "q":
+            stack.append((ctm, clip))
+        elif op == "Q":
+            if len(stack) > 1:
+                stack.pop()
+        elif op == "cm":
+            try:
+                vals = [float(v) for v in operands]
+            except Exception:
+                vals = []
+            if len(vals) == 6:
+                new_ctm = Matrix(*vals).matmul(ctm)
+                stack[-1] = (new_ctm, clip)
+        elif op == "re":
+            try:
+                x, y, w, h = (float(v) for v in operands)
+            except Exception:
+                pending_has_curve = True
+                continue
+            x0, x1 = (x, x + w) if w >= 0 else (x + w, x)
+            y0, y1 = (y, y + h) if h >= 0 else (y + h, y)
+            pending_rects.append((x0, y0, x1, y1))
+        elif op in _CURVE_PATH_OPS:
+            pending_has_curve = True
+        elif op in ("W", "W*"):
+            pending_clip = True
+        elif op in _PATH_PAINT_OPS:
+            if pending_clip:
+                if pending_has_curve or not pending_rects:
+                    # Curve/scalar clip: unknown region -> treat as unclipped (conservative).
+                    stack[-1] = (ctm, None)
+                else:
+                    visual_rects: list[tuple[float, float, float, float]] = []
+                    for rx0, ry0, rx1, ry1 in pending_rects:
+                        pdf_rect = ctm.transform_bbox((rx0, ry0, rx1, ry1))
+                        visual_rects.append(pdf_to_visual_bbox(pdf_rect, crop_box, page_rotation))
+                    merged = visual_rects if clip is None else _intersect_rect_lists(clip, visual_rects)
+                    stack[-1] = (ctm, merged)
+            pending_rects = []
+            pending_has_curve = False
+            pending_clip = False
+        elif op == "BT":
+            per_bt.append(clip)
+        elif op in _TEXT_SHOW_OPS:
+            per_text_op.append(clip)
+
+    return per_bt, per_text_op
+
+
+def _normalize_clip_region(
+    region: Optional[list[tuple[float, float, float, float]]],
+    vis_w: float,
+    vis_h: float,
+) -> Optional[list[tuple[float, float, float, float]]]:
+    """Drop degenerate clip regions; a near-full-page clip is treated as "no clip"."""
+    if not region:
+        return None
+    page_area = max(vis_w * vis_h, 1.0)
+    kept: list[tuple[float, float, float, float]] = []
+    for x0, y0, x1, y1 in region:
+        w, h = x1 - x0, y1 - y0
+        if w <= 0.5 or h <= 0.5:
+            continue
+        if (w * h) / page_area >= 0.995:
+            continue
+        kept.append((x0, y0, x1, y1))
+    return kept or None
+
+
+def _rect_contains_center(
+    rects: list[tuple[float, float, float, float]],
+    cx: float,
+    cy: float,
+    tol: float,
+) -> bool:
+    for x0, y0, x1, y1 in rects:
+        if (x0 - tol) <= cx <= (x1 + tol) and (y0 - tol) <= cy <= (y1 + tol):
+            return True
+    return False
+
+
 def preflight_page(
     page_index: int,
     pike_page: pikepdf.Page,
@@ -238,19 +374,24 @@ def preflight_page(
     large_images: list[ImageBlock] = []
     glyph_path_bboxes: list[tuple[float, float, float, float]] = []
     text_obj_z: dict[int, int] = {}
+    text_obj_ordinal: dict[int, int] = {}
+    text_obj_seen = 0
     compound_filled_segments = 0
 
     def scan_objects(objs: Any, z_counter: list[int]) -> None:
-        nonlocal compound_filled_segments
+        nonlocal compound_filled_segments, text_obj_seen
         for obj in objs:
             otype = obj.type
             if otype == pdfium_raw.FPDF_PAGEOBJ_TEXT:
                 z = z_counter[0]
                 z_counter[0] += 1
+                ordinal = text_obj_seen
+                text_obj_seen += 1
                 try:
                     ptr = int(ctypes.cast(obj.raw, ctypes.c_void_p).value or 0)
                     if ptr:
                         text_obj_z[ptr] = z
+                        text_obj_ordinal[ptr] = ordinal
                 except Exception:
                     pass
             elif otype == pdfium_raw.FPDF_PAGEOBJ_IMAGE:
@@ -329,6 +470,15 @@ def preflight_page(
 
     suspect_by_clean_name = {_strip_subset_prefix(sf.base_font): sf for sf in suspect_fonts.values()}
 
+    # Rectangular clip (`re W n`) tracking: only used when the count of BT blocks matches the
+    # count of granted text objects, otherwise we conservatively treat the page as unclipped.
+    bt_clips, _ = _scan_text_clip_regions(pike_page, cbox_t, rot)
+    clip_rack: list[Optional[list[tuple[float, float, float, float]]]]
+    if bt_clips and len(bt_clips) == text_obj_seen:
+        clip_rack = [_normalize_clip_region(c, vis_w, vis_h) for c in bt_clips]
+    else:
+        clip_rack = []
+
     prev_was_newline = True
     try:
         total_chars = tp.count_chars()
@@ -354,6 +504,7 @@ def preflight_page(
 
             tr = 0
             tz = z_counter[0]
+            tptr = -1
             try:
                 tobj = pdfium_raw.FPDFText_GetTextObject(tp.raw, i)
                 if tobj:
@@ -371,6 +522,18 @@ def preflight_page(
             is_ca0 = has_ca_zero and a_c.value < 3
             is_white = r_c.value >= 253 and g_c.value >= 253 and b_c.value >= 253
             is_occluded = any(iz > tz and bbox_ioa(vbox, lb) >= 0.95 for iz, lb in large_img_z_boxes)
+            region: Optional[list[tuple[float, float, float, float]]] = None
+            ordinal = text_obj_ordinal.get(tptr, -1)
+            if 0 <= ordinal < len(clip_rack):
+                region = clip_rack[ordinal]
+            is_clipped = False
+            if region is not None:
+                is_clipped = not _rect_contains_center(
+                    region,
+                    (vbox[0] + vbox[2]) * 0.5,
+                    (vbox[1] + vbox[3]) * 0.5,
+                    2.0,
+                )
             if is_tr3:
                 tr3_count += 1
             if is_tr7:
@@ -381,8 +544,10 @@ def preflight_page(
                 white_text_count += 1
             if is_occluded:
                 occluded_count += 1
+            if is_clipped:
+                clipped_count += 1
 
-            char_invisible = is_tr3 or is_ca0 or is_occluded
+            char_invisible = is_tr3 or is_ca0 or is_occluded or is_clipped
             if char_invisible:
                 invisible_count += 1
                 if is_occluded or any(bbox_ioa(vbox, lb) >= 0.50 for _, lb in large_img_z_boxes):
@@ -454,7 +619,7 @@ def preflight_page(
         )
 
     is_scan_by_cov = visible_non_ws < 15 and (max_img_cov >= 0.70 or total_img_cov >= 0.80)
-    is_scan_by_sparse = text_area_ratio <= 0.01 and fs_p90 <= 12.0 and max_img_cov >= 0.25
+    is_scan_by_sparse = visible_non_ws < 40 and text_area_ratio <= 0.01 and fs_p90 <= 12.0 and max_img_cov >= 0.25
     if is_scan_by_cov or is_scan_by_sparse:
         return (
             PagePreflight(

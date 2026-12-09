@@ -92,3 +92,18 @@
    - **方案**：依据 `style.font_family` 映射衬线/等宽/无衬线字体族与斜体，单行窄框自动垂直居中，当浏览器文字宽度略超盒宽时施加 `0.75~1.0` 横向 `scaleX` 平滑自适应，提升画布与导出成品一致性。
 4. **自动化 QA 门禁（`src/fidelpdf/qa_gate.py` & `cli.py`）**
    - **方案**：新增 `fidelpdf qa` 子命令与 `evaluate_rendered_pdf` 量化指标（幽灵字符、框重叠、文字碰撞、右界溢出、字号缩放），支撑 CI 与 Golden 回归验证。
+
+---
+
+## 八、Wave 1（P0/P1 核心缺陷修复）与 Wave 2（Phase 1 PRD 闭环）
+
+1. **核心依赖与边界静默缺陷治理（Wave 1）**
+   - **核心依赖补齐（`pyproject.toml`）**：将 `pillow`、`numpy`、`opencv-python-headless` 纳入核心 `dependencies`，消除裸装导入异常。
+   - **未映射流操作符审计（`pass3_layout.py` / `errors.py`）**：统计原生文本 `op_index < 0` 字符，记录 `WARN_UNMAPPED_STREAM_OPS`，占比 `>= 30%` 自动锁定防重影叠印。
+   - **流水线与分诊加固（`pipeline.py` / `pass0_gatekeeper.py` / `pass1_preflight.py`）**：Pass 7 按页去重消除重复排版；Tier 4 缩句按 CJK (`<8`) / Latin (`<18`) 分流；`/Outlines` 解析异常记录 `WARN_OUTLINE_EXTRACT_FAILED`；`is_scan_by_sparse` 增加 `visible_non_ws < 40` 防误杀。
+2. **双语对照 `/Link` 重映射与斜排多行写回（`pass9_writer.py`）**
+   - 新增 `_remap_annots` 支持 `dual_side`（右栏 `/Rect` 右移 `+vw`）与 `dual_alt` 内部 `/Dest`、`/GoTo` 目标页索引重写；修复 `abs(blk.rotation) > 1e-3` 多行文本按旋转基线法向推进。
+3. **单页重译、术语表接口与活画布工作台升级（`pass6_translator.py` / `pipeline.py` / `server/app.py` / `index.html`）**
+   - 后端新增 `retranslate_page_blocks` / `retranslate_page_async`（绕过失败缓存重译整页）及 `POST .../pages/{page_index}/retranslate`、`GET/PUT .../glossary`；前端补齐 9 语种切换、8 控制点拉伸、可展开预警清单直达跳块、「重译此页」与侧边「术语表」抽屉。
+4. **视觉宽切分、字体族预算、分批内存回收与矩形裁剪统计（`pass6_translator.py` / `pass5_clean_base.py` / `pass1_preflight.py`）**
+   - `flow_link` 按视觉宽（CJK `1.8` / Latin `1.0`）切分且保护 `{{KEEP_n}}`；拉丁字宽细分为 `serif 0.48 / sans 0.52 / mono 0.60`；分批解析即时释放整页 `pil_img` 并在每 20 页 OCR 修图后强制 `gc.collect()`；保守追踪 `re W/W* n` 矩形裁剪统计 `clipped_count`。

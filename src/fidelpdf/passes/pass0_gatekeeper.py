@@ -11,6 +11,7 @@ import pypdfium2 as pdfium
 from fidelpdf.errors import (
     ERR_INVALID_PDF,
     ERR_PDF_ENCRYPTED,
+    WARN_OUTLINE_EXTRACT_FAILED,
     WARN_PERMISSION_STRIPPED,
     WARN_XFA_UNSUPPORTED,
     FidelPDFError,
@@ -39,7 +40,8 @@ def _resolve_dest_page(pdf: pikepdf.Pdf, dest: Any) -> tuple[int, Any]:
     return 0, None
 
 
-def _extract_outlines(pdf: pikepdf.Pdf) -> list[OutlineNode]:
+def _extract_outlines(pdf: pikepdf.Pdf) -> tuple[list[OutlineNode], bool]:
+    """Extract nested outlines; the flag reports whether extraction failed abnormally."""
     counter = [0]
 
     def walk(items: list[Any]) -> list[OutlineNode]:
@@ -68,9 +70,9 @@ def _extract_outlines(pdf: pikepdf.Pdf) -> list[OutlineNode]:
 
     try:
         with pdf.open_outline() as outline:
-            return walk(list(outline.root))
+            return walk(list(outline.root)), False
     except Exception:
-        return []
+        return [], True
 
 
 def run_pass0_gatekeeper(
@@ -107,7 +109,9 @@ def run_pass0_gatekeeper(
         if page_count == 0:
             raise FidelPDFError(ERR_INVALID_PDF, "PDF contains zero pages.", 400)
 
-        outlines = _extract_outlines(pdf)
+        outlines, outline_failed = _extract_outlines(pdf)
+        if outline_failed:
+            warnings.append(WARN_OUTLINE_EXTRACT_FAILED)
         pdf.save(workspace.source_ref_path)
 
     # Cross-verify readability with PDFium

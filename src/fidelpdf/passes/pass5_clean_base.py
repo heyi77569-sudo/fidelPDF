@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import decimal
+import gc
 import io
 from pathlib import Path
 from typing import Any, Optional
@@ -716,8 +717,16 @@ def run_pass5_clean_base(
     """Generate clean_base.pdf from source_ref.pdf using base_locked flags."""
     with pikepdf.open(source_ref_path) as pdf:
         ref_counts = _count_form_refs(pdf)
+        ocr_pages_done = 0
+        total = len(pages_ir)
         for p_ir in pages_ir:
             strip_page_in_pdf(pdf, p_ir.page_index, p_ir, ref_counts, use_base_locked=True, source_ref_path=source_ref_path)
+            if p_ir.preflight.route_channel == "ocr_inpainted":
+                ocr_pages_done += 1
+                # Inpainting allocates a full-page raster per OCR page; force a collection
+                # every 20 such pages so a 500+ page scan job does not grow unbounded.
+                if ocr_pages_done % 20 == 0 and p_ir.page_index < total - 1:
+                    gc.collect()
         pdf.save(clean_base_path)
     return Path(clean_base_path)
 

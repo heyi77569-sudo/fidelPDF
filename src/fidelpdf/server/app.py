@@ -33,6 +33,17 @@ class RetranslateBlockRequest(BaseModel):
     model: Optional[str] = None
 
 
+class RetranslatePageRequest(BaseModel):
+    lang: str = "zh"
+    instruction: str = ""
+    provider: str = "openai"
+    model: Optional[str] = None
+
+
+class GlossaryUpdateRequest(BaseModel):
+    glossary: dict[str, str] = Field(default_factory=dict)
+
+
 class ExportRequest(BaseModel):
     lang: str = "zh"
     mode: str = "mono"
@@ -263,6 +274,42 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
             body.instruction,
             prov,
         )
+
+    @app.post("/api/v1/jobs/{job_id}/pages/{page_index}/retranslate")
+    async def retranslate_page(
+        job_id: str,
+        page_index: int,
+        body: RetranslatePageRequest,
+    ) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, body.lang), None)
+        prov = build_provider(provider_name=body.provider, target_lang=body.lang, model=body.model)
+        return await engine.retranslate_page_async(
+            ws.root,
+            body.lang,
+            page_index,
+            prov,
+            instruction=body.instruction,
+        )
+
+    @app.get("/api/v1/jobs/{job_id}/glossary")
+    async def get_glossary(job_id: str, lang: str = Query("zh")) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        if ws.lang_ir_path(lang).is_file():
+            ir = ws.load_lang_ir(lang)
+        else:
+            ir = ws.load_base_ir()
+        return {"lang": lang, "glossary": ir.doc_meta.glossary, "ir_revision": ir.ir_revision}
+
+    @app.put("/api/v1/jobs/{job_id}/glossary")
+    async def put_glossary(
+        job_id: str,
+        body: GlossaryUpdateRequest,
+        lang: str = Query("zh"),
+    ) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, lang), None)
+        return await asyncio.to_thread(engine.update_glossary, ws.root, lang, body.glossary)
 
     @app.post("/api/v1/jobs/{job_id}/export")
     async def export_pdf(job_id: str, body: ExportRequest) -> dict[str, Any]:

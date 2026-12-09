@@ -56,10 +56,10 @@ flowchart TD
 ## 3. 各 Pass 详细工程设计（Pass 0 ~ Pass 5）
 
 ### 3.1 Pass 0（Gatekeeper）与 Pass 1（PreFlightRouter）
-- **Pass 0（`pass0_gatekeeper.py`）**：损坏 PDF 抛出 `ERR_INVALID_PDF`（HTTP 400）；非空打开密码抛出 `ERR_PDF_ENCRYPTED`（HTTP 422）；仅权限加密以空密码剥离并记 `WARN_PERMISSION_STRIPPED` 保存 `source_ref.pdf`；检测 `/AcroForm /XFA` 记 `WARN_XFA_UNSUPPORTED`；递归抽取 `/Outlines` 目录书签（`OutlineNode`）。
+- **Pass 0（`pass0_gatekeeper.py`）**：损坏 PDF 抛出 `ERR_INVALID_PDF`（HTTP 400）；非空打开密码抛出 `ERR_PDF_ENCRYPTED`（HTTP 422）；仅权限加密以空密码剥离并记 `WARN_PERMISSION_STRIPPED` 保存 `source_ref.pdf`；检测 `/AcroForm /XFA` 记 `WARN_XFA_UNSUPPORTED`；递归抽取 `/Outlines` 目录书签（`OutlineNode`），目录树提取异常时记录 `WARN_OUTLINE_EXTRACT_FAILED` 而不静默丢失告警。
 - **Pass 1（`pass1_preflight.py`）**：严格按 **0 → 7 短路顺序** 判定 `page_type`（`out_of_range_bypass` → `invisible_ocr_layer` → `scan_or_image` → `outlined_curves` → `blank_or_graphic` → `cmap_garbled` → `native_mixed` → `native`）：
-  - 当页面命中 `scan_or_image` / `outlined_curves` / `invisible_ocr_layer` / `cmap_garbled` 时，若 `vision_ocr_available()`（即 `FIDELPDF_VISION_OCR != "0"` 且 RapidOCR 可用），`pipeline.py` 将 `route_channel` 升级为 **`ocr_inpainted`**；否则降级为 `bypass_visual` 原页保留并记录告警。
-  - **已知高风险字体审计**：识别无 `/ToUnicode` 的自定义 `/Differences`、未映射 Type3、`/Identity-H` Type0 字体并输出 `suspect_fonts`，支持块级隔离 `WARN_FONT_GARBLED_LOCKED`。
+  - 当页面命中 `scan_or_image` / `outlined_curves` / `invisible_ocr_layer` / `cmap_garbled` 时，若 `vision_ocr_available()`（即 `FIDELPDF_VISION_OCR != "0"` 且 RapidOCR 可用），`pipeline.py` 将 `route_channel` 升级为 **`ocr_inpainted`**；否则降级为 `bypass_visual` 原页保留并记录告警。`is_scan_by_sparse` 增加 `visible_non_ws < 40` 护栏，防止含小字与配图的章节扉页被误判为扫描件。
+  - **矩形裁剪路径与已知高风险字体审计**：通过保守矩形裁剪跟踪（`q`/`Q` + `re W/W* n`，自动跳过曲线路径以免误杀）统计 `clipped_count`；识别无 `/ToUnicode` 的自定义 `/Differences`、未映射 Type3、`/Identity-H` Type0 字体并输出 `suspect_fonts`，支持块级隔离 `WARN_FONT_GARBLED_LOCKED`。
 
 ### 3.2 Pass 2（`pass2_parser.py`）双轨流解析
 - **坐标统一**：全部坐标统一通过 `/CropBox`（缺省 `/MediaBox`）与 `/Rotate`（0°/90°/180°/270°）映射为**左上角原点视觉坐标系（pt，X 向右，Y 向下）**。
@@ -75,7 +75,7 @@ flowchart TD
   - 原生页面（可选开启 `FIDELPDF_VISION_LAYOUT=1`）对 `formula`/`table`/`figure` 锁定保护并隔离分栏；
   - 扫描光栅页（`ocr_inpainted`）自动将识别到的 `image` / `chart` / `seal` / `header_image` / `footer_image`（`score >= 0.45`）写入 `PageIR.image_blocks`，供 Pass 7 阻止文字压图；
   - `native_mixed` 页面上未覆盖在常规矢量文字下的内嵌图片（如海报图/插图文字）由 `extract_embedded_image_prose_blocks` 额外 OCR 提取并作为 `source_layer="ocr_image"` 区块参与翻译。
-- **水平分割线采集（`PageIR.h_dividers`）**：仅保留位于段落外、非内联文本下划线的宽水平矢量线，作为 Pass 7 纵向收紧的硬屏障。
+- **水平分割线采集与未绑定指令审计（`PageIR.h_dividers` / `_make_block`）**：仅保留位于段落外、非内联文本下划线的宽水平矢量线，作为 Pass 7 纵向收紧的硬屏障；原生矢量区块生成时审计未绑定流操作符字符（`op_index < 0`），命中即记 `WARN_UNMAPPED_STREAM_OPS`，当未绑定非空字符占比 `>= 30%` 时自动设置 `base_locked=True, locked=True` 防止双语重影叠印。
 
 ### 3.4 Pass 4（`pass4_guard.py`）与 Pass 5（`pass5_clean_base.py`）
 - **Pass 4 保护守卫**：区分块级公式（`display_math` 锁定留白）与句内行内公式（`inline_formula` 随段剥离转私有 `Form XObject`）；正则锁定 URL、邮箱、型号料号（如 `XR-900`）、认证号、工程量值与非数量级货币为 `{{KEEP_n}}`；对含中文数量级（`万/亿/兆`）及普通数词放行交 Pass 6 做跨语种等价校验。
@@ -94,8 +94,8 @@ flowchart TD
 
 ### 4.1 Pass 6（`pass6_translator.py`）并发翻译与多语种强校验
 - **术语预扫（Pass 6a）**：抽取目录与前 3 页高频内容生成 `doc_summary` 与 `glossary`，并与用户自定义术语表合并；同步翻译目录书签 `outlines`（Pass 6c）。
-- **段落原子分批 + 滚动上下文（Pass 6b）**：通过 `_build_char_budget_batches(pending, max_chars=2200, max_blocks=10)` 按字符预算构造段落原子批次（绝不从段落中间切断），附带前一批次尾部只读上下文（`180` 字符）保证术语与代词衔接；支持跨栏/跨页 `flow_link` 合句翻译后再按 `char_ratio` 于词边界安全切分。
-- **二分拆批重试与失败恢复**：单批遭遇超时/截断异常时自动递归二分拆批（`mid = len(batch) // 2`）重发；若单块校验失败触发最多 2 次精准纠偏重试。
+- **段落原子分批 + 滚动上下文（Pass 6b）**：通过 `_build_char_budget_batches(pending, max_chars=2200, max_blocks=10)` 按字符预算构造段落原子批次（绝不从段落中间切断），附带前一批次尾部只读上下文（`180` 字符）保证术语与代词衔接；`_estimate_char_budget` 按字体族区分拉丁字宽系数（`serif 0.48 / sans 0.52 / mono 0.60`）；支持跨栏/跨页 `flow_link` 合句翻译后再按 **视觉宽度权重**（CJK 全角 `1.8` / Latin `1.0`，原子保护 `{{KEEP_n}}`）于词边界安全切分。
+- **二分拆批重试、单页绕缓存重译与失败恢复**：单批遭遇超时/截断异常时自动递归二分拆批（`mid = len(batch) // 2`）重发；若单块校验失败触发最多 2 次精准纠偏重试；`retranslate_page_blocks` 支持绕过磁盘失败缓存并发重译整页。Pass 7 按页去重执行，仅对未逐页排版的页面兜底补排；Tier 4 缩句按脚本区分最小字数阈值（含 CJK `< 8` / 纯拉丁 `< 18`）。
 - **跨语种数值等价与软回退护栏（`validate_translation_detail`）**：
   - 强校验所有 `{{KEEP_n}}` 占位符完整（支持字面量自动自愈回填 `{{KEEP_n}}`）；
   - 源侧过滤 OCR 常见代词误识（如 `1 am` / `1/We`），目标侧同时解析阿拉伯数字、`万/亿/兆` 与 `thousand/million/billion`、中文数词（`一~九百九十九`）、英文数词/序数词及字母粘连编号（如 `T2` → `2`）；
@@ -112,7 +112,7 @@ flowchart TD
 - **自适应阶梯与微调优先级**：`舒适行距` → `字距微缩 (-0.03em)` → `等比缩字 (下限 max(orig_fs * 0.65, 6.0pt))` → `Tier 4 LLM 长度约束精炼`；手动改字号时 `custom_font_size=True` 严格锁定字号只重排断行，最终兜底标记 `WARN_OVERFLOW` 不丢字。
 
 ### 4.3 Pass 8 & Pass 9（`pass8_subsetter.py` & `pass9_writer.py`）与 QA 门禁
-- **Pass 8 & 9**：`fontTools` 按全书实际用到字符集做最小化 `CIDFontType2` 子集并强制生成 `/ToUnicode CMap`（确保成品 100% 可复制/检索）；`pass9_writer.py` 输出按需 `DeviceCMYK`/`DeviceRGB` 矢量流、行内公式 `/Fm_xxx Do` 贴回，支持 `mono` / `dual_side` / `dual_alt` 三模态导出与目录 `outlines` 写回。
+- **Pass 8 & 9**：`fontTools` 按全书实际用到字符集做最小化 `CIDFontType2` 子集并强制生成 `/ToUnicode CMap`（确保成品 100% 可复制/检索）；`pass9_writer.py` 输出按需 `DeviceCMYK`/`DeviceRGB` 矢量流、行内公式 `/Fm_xxx Do` 贴回，支持倾斜块（`abs(blk.rotation) > 1e-3`）多行按旋转基线法向推进；支持 `mono` / `dual_side` / `dual_alt` 三模态导出、目录 `outlines` 写回，以及通过 `_remap_annots` 重映射 `dual_side`（右栏 `/Rect` 右移 `+vw`）与 `dual_alt` 页内 `/Link` 注释及内部 `/Dest`、`/GoTo` 目标页。
 - **自动化质量门禁（`qa_gate.py`）**：`evaluate_rendered_pdf` 量化检查 6 项红线：
   1. `total_ghost_chars == 0`（无双语幽灵残字）
   2. `total_layout_overlaps == 0`（无排版容器框碰撞）
@@ -155,7 +155,8 @@ workspace/{job_id}/
 - **Web API（`fidelpdf.server.app`）**：
   - `POST /api/v1/jobs`、`GET /api/v1/jobs/{job_id}/events`（SSE 实时流：`stage_changed` / `page_ready` / `job_completed` / `error`）
   - `GET /source-pdf`、`GET /base-pdf?lang=`、`GET /pages/{page_index}/image?side=src|base&lang=&scale=`
-  - `GET / PATCH /ir?lang=`（带 `ir_revision` 乐观锁，HTTP 409 冲突保护；锁块自动增量重剥离底板）、`POST /blocks/{block_id}/retranslate`
+  - `GET / PATCH /ir?lang=`（带 `ir_revision` 乐观锁，HTTP 409 冲突保护；锁块自动增量重剥离底板）、`POST /blocks/{block_id}/retranslate`、`POST /pages/{page_index}/retranslate`（单页绕缓存重译并清理失败告警）、`GET / PUT /glossary?lang=`（全书术语表读写）
+  - Web 前端（`index.html`）支持多语种下拉（`zh/en/de/ja/ko/fr/es/ru/ar`）、8 控制点（四角+四边）拉伸、可切换预警清单（点击跳转与按页重译）及侧边术语表抽屉
   - `POST /export`（`mono | dual_side | dual_alt`，支持 `slice_only`）、`GET /downloads/{filename}`
 - **环境变量总表**：
 
