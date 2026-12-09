@@ -372,6 +372,7 @@ def preflight_page(
 
     image_bboxes: list[tuple[int, tuple[float, float, float, float]]] = []
     large_images: list[ImageBlock] = []
+    large_image_cnt = 0
     glyph_path_bboxes: list[tuple[float, float, float, float]] = []
     text_obj_z: dict[int, int] = {}
     text_obj_ordinal: dict[int, int] = {}
@@ -379,7 +380,7 @@ def preflight_page(
     compound_filled_segments = 0
 
     def scan_objects(objs: Any, z_counter: list[int]) -> None:
-        nonlocal compound_filled_segments, text_obj_seen
+        nonlocal compound_filled_segments, text_obj_seen, large_image_cnt
         for obj in objs:
             otype = obj.type
             if otype == pdfium_raw.FPDF_PAGEOBJ_TEXT:
@@ -410,6 +411,10 @@ def preflight_page(
                     clipped = (cx0, cy0, cx1, cy1)
                     image_bboxes.append((z, clipped))
                     if (cx1 - cx0) >= 80.0 and (cy1 - cy0) >= 80.0:
+                        large_image_cnt += 1
+                    # Record >=8x8pt raster icons/avatars as layout obstacles while keeping
+                    # >=80x80pt strictly for large_image_count and native_mixed triage.
+                    if (cx1 - cx0) >= 8.0 and (cy1 - cy0) >= 8.0:
                         large_images.append(
                             ImageBlock(
                                 id=f"p{page_index}_img{len(large_images) + 1}",
@@ -595,7 +600,7 @@ def preflight_page(
         total_image_coverage=round(total_img_cov, 4),
         text_area_ratio=round(text_area_ratio, 6),
         font_size_p90=round(fs_p90, 2),
-        large_image_count=len(large_images),
+        large_image_count=large_image_cnt,
         glyph_like_path_count=len(glyph_path_bboxes),
         line_band_count=line_bands,
         line_cluster_ratio=round(line_cluster_ratio, 4),
@@ -676,7 +681,7 @@ def preflight_page(
             rot,
         )
 
-    if large_images:
+    if large_image_cnt > 0:
         return (
             PagePreflight(page_type="native_mixed", route_channel="native_vector", metrics=metrics),
             large_images,

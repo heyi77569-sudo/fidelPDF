@@ -11,6 +11,7 @@ from fidelpdf.fonts.resolver import FontSpec, detect_script, resolve_font
 from fidelpdf.ir.schema import BlockIR, IRDocument, PageIR, TypesetResult
 
 _INLINE_TOKEN_RE = re.compile(r"(\{\{KEEP_\d+\}\})")
+_KEEP_TOKEN_RE = re.compile(r"\{\{KEEP_\d+\}\}")
 
 
 def expand_display_tokens(blk: BlockIR, raw_text: str) -> list[tuple[str, str]]:
@@ -25,6 +26,9 @@ def expand_display_tokens(blk: BlockIR, raw_text: str) -> list[tuple[str, str]]:
                 out.append(("formula", part))
             else:
                 out.append(("text", tok.text))
+        elif _KEEP_TOKEN_RE.fullmatch(part):
+            # Orphan placeholder (no protected-token mapping): never print it literally.
+            continue
         else:
             out.append(("text", part))
     return out
@@ -774,36 +778,81 @@ def _elastic_push_down(page: PageIR, blk: BlockIR, extra_h: float, min_gap: floa
         if min(bx1, ix1) - max(bx0, ix0) > 2.0 and iy0 >= by0 + 1.0 and iy0 < target_y1 + min_gap:
             return False
 
+    left_prose = sum(
+        1
+        for o in page.blocks
+        if not o.locked
+        and (o.src_bbox[0] + o.src_bbox[2]) * 0.5 < page.width * 0.48
+        and (o.src_bbox[3] - o.src_bbox[1]) >= max(o.style.font_size * 2.0, 18.0)
+    )
+    right_prose = sum(
+        1
+        for o in page.blocks
+        if not o.locked
+        and (o.src_bbox[0] + o.src_bbox[2]) * 0.5 > page.width * 0.52
+        and (o.src_bbox[3] - o.src_bbox[1]) >= max(o.style.font_size * 2.0, 18.0)
+    )
+    lock_horizontal_rows = not (left_prose >= 2 and right_prose >= 2)
+
     downstream = sorted(
         (o for o in page.blocks if o.id != blk.id and o.layout_bbox[1] >= by0 + 1.0),
         key=lambda o: (o.layout_bbox[1], o.layout_bbox[0]),
     )
     active: list[tuple[float, float, float]] = [(bx0, bx1, target_y1)]
     shifts: dict[str, float] = {}
-    for cand in downstream:
-        cx0, cy0, cx1, cy1 = cand.layout_bbox
-        req_y0 = cy0
-        for ax0, ax1, push_y1 in active:
-            if min(ax1, cx1) - max(ax0, cx0) > 2.0 and cy0 < push_y1 + min_gap:
-                req_y0 = max(req_y0, push_y1 + min_gap)
-        dy = req_y0 - cy0
-        if dy <= 0.0:
+    i = 0
+    n_down = len(downstream)
+    while i < n_down:
+        cand = downstream[i]
+        row_group = [cand]
+        cand_single = (
+            lock_horizontal_rows
+            and cand.table_cell_ref is None
+            and (cand.src_bbox[3] - cand.src_bbox[1]) < max(cand.style.font_size * 2.2, 20.0)
+        )
+        j = i + 1
+        while cand_single and j < n_down:
+            nxt = downstream[j]
+            if (
+                nxt.table_cell_ref is None
+                and (nxt.src_bbox[3] - nxt.src_bbox[1]) < max(nxt.style.font_size * 2.2, 20.0)
+                and abs(nxt.layout_bbox[1] - cand.layout_bbox[1]) <= 4.0
+                and abs(nxt.src_bbox[1] - cand.src_bbox[1]) <= 4.0
+            ):
+                row_group.append(nxt)
+                j += 1
+            else:
+                break
+        i = j if len(row_group) > 1 else i + 1
+
+        row_dy = 0.0
+        for member in row_group:
+            cx0, cy0, cx1, _ = member.layout_bbox
+            req_y0 = cy0
+            for ax0, ax1, push_y1 in active:
+                if min(ax1, cx1) - max(ax0, cx0) > 2.0 and cy0 < push_y1 + min_gap:
+                    req_y0 = max(req_y0, push_y1 + min_gap)
+            row_dy = max(row_dy, req_y0 - cy0)
+        if row_dy <= 0.0:
             continue
-        if _is_hard_anchor(page, cand):
-            return False
-        new_y1 = cy1 + dy
-        if new_y1 > page.height * 0.94:
-            return False
-        for grid in page.table_grids:
-            gx0, gy0, gx1, gy1 = grid.bbox
-            if min(cx1, gx1) - max(cx0, gx0) > 2.0 and gy1 > cy0 + dy - 2.0 and gy0 < new_y1 + min_gap:
+
+        for member in row_group:
+            cx0, cy0, cx1, cy1 = member.layout_bbox
+            if _is_hard_anchor(page, member):
                 return False
-        for ib in _non_bg_images(page):
-            ix0, iy0, ix1, iy1 = ib
-            if min(cx1, ix1) - max(cx0, ix0) > 2.0 and iy1 > cy0 + dy - 2.0 and iy0 < new_y1 + min_gap:
+            new_y1 = cy1 + row_dy
+            if new_y1 > page.height * 0.94:
                 return False
-        shifts[cand.id] = dy
-        active.append((cx0, cx1, new_y1))
+            for grid in page.table_grids:
+                gx0, gy0, gx1, gy1 = grid.bbox
+                if min(cx1, gx1) - max(cx0, gx0) > 2.0 and gy1 > cy0 + row_dy - 2.0 and gy0 < new_y1 + min_gap:
+                    return False
+            for ib in _non_bg_images(page):
+                ix0, iy0, ix1, iy1 = ib
+                if min(cx1, ix1) - max(cx0, ix0) > 2.0 and iy1 > cy0 + row_dy - 2.0 and iy0 < new_y1 + min_gap:
+                    return False
+            shifts[member.id] = row_dy
+            active.append((cx0, cx1, new_y1))
 
     blk.layout_bbox[3] = round(target_y1, 2)
     for cand in downstream:
@@ -898,6 +947,106 @@ def _try_push_and_commit(
     return False
 
 
+def _try_nudge_right_row_sibling(
+    page: PageIR,
+    blk: BlockIR,
+    spec: FontSpec,
+    text: str,
+    orig_fs: float,
+    orig_lh: float,
+    box_w: float,
+    box_h_raw: float,
+) -> bool:
+    """On a flex-style header row (`[Title] [Role]      [Date]`), nudge `[Role]` into open right space."""
+    if (
+        blk.table_cell_ref is not None
+        or blk.user_edited
+        or blk.style.bg_color_rgb is not None
+        or blk.style.align not in ("left", "justify")
+        or blk.writing_mode != "horizontal"
+        or abs(blk.rotation) > 1e-3
+    ):
+        return False
+
+    bx0, by0, bx1, by1 = blk.layout_bbox
+    sib: Optional[BlockIR] = None
+    for other in page.blocks:
+        if other.id == blk.id:
+            continue
+        ox0, oy0, _, oy1 = other.layout_bbox
+        if min(by1, oy1) - max(by0, oy0) > 2.0 and ox0 >= bx1 - 2.0:
+            if sib is None or ox0 < sib.layout_bbox[0]:
+                sib = other
+    if sib is None:
+        return False
+
+    sx0, sy0, sx1, sy1 = sib.layout_bbox
+    if (
+        sib.locked
+        or sib.user_edited
+        or sib.table_cell_ref is not None
+        or sib.style.bg_color_rgb is not None
+        or sib.writing_mode != "horizontal"
+        or abs(sib.rotation) > 1e-3
+        or (sy1 - sy0) >= max(sib.style.font_size * 1.9, 18.0)
+        or (sx0 - bx1) > max(orig_fs * 6.0, 48.0)
+    ):
+        return False
+
+    non_bg = _non_bg_images(page)
+    # Never expand across an inline icon or table border sitting between `blk` and `sib`.
+    for ix0, iy0, ix1, iy1 in non_bg:
+        if min(by1, iy1) - max(by0, iy0) > -1.0 and ix1 > bx1 - 2.0 and ix0 < sx0 + 2.0:
+            return False
+    for grid in page.table_grids:
+        gx0, gy0, gx1, gy1 = grid.bbox
+        if min(by1, gy1) - max(by0, gy0) > -1.0 and gx1 > bx1 - 2.0 and gx0 < sx0 + 2.0:
+            return False
+
+    sib_txt = sib.dst_text if sib.dst_text is not None else sib.src_text
+    sib_plain = "".join(v for k, v in expand_display_tokens(sib, sib_txt) if k == "text")
+    sib_fs = max(sib.style.font_size, 4.0)
+    sib_spec = resolve_font(sib.style.font_family, sib.style.is_bold, sib.style.is_italic, sib_plain or sib_txt)
+    _, _, sib_lw = _wrap_and_measure(sib, sib_spec, sib_txt, sib_fs, 0.0, page.width, allow_word_break=False)
+    sib_need_w = max(sx1 - sx0, sib_lw + 2.0)
+
+    sib_max_x1 = page.width * 0.94
+    for other in page.blocks:
+        if other.id in (blk.id, sib.id):
+            continue
+        ox0, oy0, _, oy1 = other.layout_bbox
+        if min(sy1, oy1) - max(sy0, oy0) > -2.0 and ox0 >= sx1 - 2.0:
+            sib_max_x1 = min(sib_max_x1, ox0 - 12.0)
+    for ix0, iy0, _, iy1 in non_bg:
+        if min(sy1, iy1) - max(sy0, iy0) > -2.0 and ix0 >= sx0 - 1.0:
+            sib_max_x1 = min(sib_max_x1, ix0 - 6.0)
+    for grid in page.table_grids:
+        gx0, gy0, _, gy1 = grid.bbox
+        if min(sy1, gy1) - max(sy0, gy0) > -2.0 and gx0 >= sx0 - 1.0:
+            sib_max_x1 = min(sib_max_x1, gx0 - 6.0)
+
+    max_shift = sib_max_x1 - (sx0 + sib_need_w)
+    if max_shift <= 6.0:
+        return False
+
+    gap = max(10.0, min(16.0, sx0 - bx1))
+    flex_w = (sx0 + max_shift - gap) - bx0
+    if flex_w <= box_w + 4.0:
+        return False
+
+    for fs_mult in (1.0, 0.94, 0.88, 0.82):
+        cur_fs = max(orig_fs * fs_mult, min(6.0, orig_fs))
+        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, 0.0, flex_w, allow_word_break=False)
+        if len(lines) == 1 and max_lw <= flex_w * 1.01:
+            new_w = max(box_w, max_lw + 2.0)
+            new_sx0 = round(max(sx0, bx0 + new_w + gap), 2)
+            sib.layout_bbox[0] = new_sx0
+            sib.layout_bbox[2] = round(max(sx1 + (new_sx0 - sx0), new_sx0 + sib_need_w), 2)
+            _commit_typeset(blk, cur_fs, orig_lh, 0.0, lines, tok_lines, max_lw, box_w, new_w, box_h_raw)
+            return True
+    return False
+
+
 def _fit_single_block(
     page: PageIR,
     blk: BlockIR,
@@ -985,6 +1134,8 @@ def _fit_single_block(
                 blk.layout_bbox[0] = orig_x0
 
     if is_inline_row_label:
+        if _try_nudge_right_row_sibling(page, blk, spec, text, orig_fs, orig_lh, box_w, box_h_raw):
+            return
         inline_floor = max(orig_fs * 0.70, min(6.0, orig_fs))
         fs = orig_fs * 0.95
         while fs >= inline_floor - 1e-4:
@@ -1111,10 +1262,21 @@ def typeset_page(
 ) -> None:
     if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
         return
-    ordered_blocks = sorted(
+    unlocked_by_y = sorted(
         (b for b in page.blocks if not b.locked),
         key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]),
     )
+    ordered_blocks: list[BlockIR] = []
+    idx_u = 0
+    while idx_u < len(unlocked_by_y):
+        row_y = unlocked_by_y[idx_u].layout_bbox[1]
+        row_slice = [unlocked_by_y[idx_u]]
+        idx_u += 1
+        while idx_u < len(unlocked_by_y) and abs(unlocked_by_y[idx_u].layout_bbox[1] - row_y) <= 3.5:
+            row_slice.append(unlocked_by_y[idx_u])
+            idx_u += 1
+        row_slice.sort(key=lambda b: b.layout_bbox[0])
+        ordered_blocks.extend(row_slice)
     for blk in ordered_blocks:
         # G7: unlocked vertical columns get the dedicated column/rotation branch.
         if blk.writing_mode == "vertical":

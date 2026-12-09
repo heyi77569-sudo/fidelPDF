@@ -243,6 +243,25 @@ def _token_literal(tok: Any) -> str:
     return str(getattr(tok, "text", "") or "")
 
 
+_KEEP_ANY_RE = re.compile(r"\{\{KEEP_\d+\}\}")
+
+
+def strip_unknown_keep_tokens(text: str, src_text: str) -> str:
+    """Drop `{{KEEP_n}}` placeholders that the source never contained.
+
+    LLMs (especially when asked to *shorten* a translation under a "preserve every {{KEEP_n}}"
+    instruction) sometimes hallucinate a placeholder in a block that has none. Such a token has no
+    protected-token mapping, so it would be printed literally on the page.
+    """
+    allowed = set(_KEEP_ANY_RE.findall(src_text or ""))
+    if not text or "{{" not in text:
+        return text
+    out = _KEEP_ANY_RE.sub(lambda m: m.group(0) if m.group(0) in allowed else "", text)
+    if out != text:
+        out = re.sub(r"[ \t]{2,}", " ", out).strip()
+    return out
+
+
 def validate_translation_detail(
     src_text: str,
     dst_text: str,
@@ -269,6 +288,9 @@ def validate_translation_detail(
                         if second_pos >= 0:
                             norm_dst = norm_dst[:second_pos] + k + norm_dst[second_pos + len(k_other) :]
                             break
+
+    # Self-heal hallucinated placeholders that do not exist in the source block.
+    norm_dst = strip_unknown_keep_tokens(norm_dst, src_text)
 
     missing = [k for k in req_keeps if k not in norm_dst]
     if missing:
@@ -669,14 +691,19 @@ async def shorten_text_with_llm(
     protected_tokens: Optional[dict[str, Any]] = None,
 ) -> str:
     """Tier-4 overflow shortening while preserving all {{KEEP_n}} tokens."""
+    keep_clause = (
+        "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
+        if "{{" in (src_text or "")
+        else "Preserve numeric values verbatim and do NOT invent or output any {{KEEP_n}} placeholders."
+    )
     sys_p = (
         f"Shorten the {target_lang} translation so it fits within {max_chars} characters. "
-        "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim. Return ONLY the shortened text."
+        f"{keep_clause} Return ONLY the shortened text."
     )
     usr_p = f"SOURCE: {src_text}\nTEXT: {dst_text}"
     try:
         cand = await _call_with_backoff(lambda: provider.complete(sys_p, usr_p), retries=2)
-        cand = cand.strip().strip('"')
+        cand = strip_unknown_keep_tokens(cand.strip().strip('"'), src_text)
         ok, norm, _ = validate_translation_detail(src_text, cand, protected_tokens=protected_tokens)
         return norm if ok and norm and len(norm) < len(dst_text) else dst_text
     except Exception:
@@ -689,10 +716,15 @@ async def retranslate_block_text(
     src_text: str,
     instruction: str = "",
 ) -> str:
+    keep_clause = (
+        "Preserve ALL {{KEEP_n}} placeholders and numbers verbatim."
+        if "{{" in (src_text or "")
+        else "Preserve numbers verbatim and do NOT output any {{KEEP_n}} placeholders."
+    )
     sys_p = (
         f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
         f"(preset={ir.doc_meta.preset}). Glossary: {json.dumps(ir.doc_meta.glossary, ensure_ascii=False)}. "
-        "Preserve ALL {{KEEP_n}} placeholders and numbers verbatim. Return ONLY JSON {\"b\": \"...\"}."
+        f"{keep_clause} Return ONLY JSON {{\"b\": \"...\"}}."
     )
     if instruction:
         sys_p += f" Style instruction: {instruction}."
@@ -701,7 +733,7 @@ async def retranslate_block_text(
         retries=2,
     )
     parsed = _extract_json_object(raw)
-    cand = parsed.get("b", src_text)
+    cand = strip_unknown_keep_tokens(parsed.get("b", src_text), src_text)
     ok, norm = validate_translation(src_text, cand)
     return norm if ok else cand
 
@@ -904,7 +936,8 @@ async def run_pass6_translate(
             ckey = _DiskCache.make_key(provider.model_name, ir.doc_meta.source_lang, ir.doc_meta.target_lang or "en", preset_key, g_hash, blk.src_text)
             cached = cache.get(ckey)
             if cached is not None:
-                blk.dst_text = apply_span_dst_ranges(blk, cached)
+                # Older cache entries may carry hallucinated {{KEEP_n}} tokens; scrub on every hit.
+                blk.dst_text = apply_span_dst_ranges(blk, strip_unknown_keep_tokens(cached, blk.src_text))
             else:
                 pending.append(blk)
 

@@ -716,3 +716,128 @@ def test_workbench_html_includes_pdfjs_vector_renderer_and_fallback() -> None:
     assert html.count("cdn.jsdelivr.net") == 1
 
 
+def test_api_jobs_list_delete_and_ttl_reaper(tmp_path: Path, make_sample_pdf) -> None:
+    """GET lists workspaces newest-first, DELETE shreds one (404 for unknown), TTL reaper only expires old ones."""
+    import os
+    import time as _time
+
+    from fidelpdf.server.app import cleanup_expired_workspaces
+
+    ws_root = tmp_path / "hist_ws"
+    app = create_app(workspace_root=ws_root)
+    client = TestClient(app)
+
+    created: list[str] = []
+    for i in range(2):
+        with open(make_sample_pdf(), "rb") as f:
+            resp = client.post(
+                "/api/v1/jobs",
+                files={"file": (f"sample{i}.pdf", f, "application/pdf")},
+                data={"src_lang": "en", "dst_lang": "zh", "preset": "general", "provider": "mock"},
+            )
+        assert resp.status_code == 200, resp.text
+        created.append(resp.json()["job_id"])
+
+    # ---- GET /api/v1/jobs ----
+    r_list = client.get("/api/v1/jobs")
+    assert r_list.status_code == 200, r_list.text
+    jobs = r_list.json()["jobs"]
+    listed_ids = [j["job_id"] for j in jobs]
+    assert set(created).issubset(set(listed_ids)), (created, listed_ids)
+    for j in jobs:
+        assert j["filename"] == "upload.pdf"
+        assert isinstance(j["page_count"], int)
+        assert isinstance(j["langs"], list)
+        assert j["updated_at"] >= j["created_at"] - 1e-6
+    # Newest activity first.
+    stamps = [j["updated_at"] for j in jobs]
+    assert stamps == sorted(stamps, reverse=True), stamps
+
+    # ---- DELETE 404 for an unknown job ----
+    r_404 = client.delete("/api/v1/jobs/job_does_not_exist")
+    assert r_404.status_code == 404, r_404.text
+
+    # ---- DELETE physically removes the workspace ----
+    target = created[0]
+    target_dir = ws_root / target
+    assert target_dir.is_dir()
+    r_del = client.delete(f"/api/v1/jobs/{target}")
+    assert r_del.status_code == 200, r_del.text
+    assert r_del.json()["deleted"] == target
+    assert not target_dir.exists(), "workspace directory was not shredded"
+    assert target not in [j["job_id"] for j in client.get("/api/v1/jobs").json()["jobs"]]
+    # The surviving job is untouched.
+    assert (ws_root / created[1]).is_dir()
+
+    # ---- TTL reaper: only stale directories go ----
+    reap_root = tmp_path / "reap_ws"
+    stale = reap_root / "job_stale"
+    fresh = reap_root / "job_fresh"
+    hidden = reap_root / ".cache"
+    plain_file = reap_root / "notes.txt"
+    for d in (stale, fresh, hidden):
+        d.mkdir(parents=True)
+        (d / "base_ir.json").write_text("{}", encoding="utf-8")
+    plain_file.write_text("keep me", encoding="utf-8")
+
+    old = _time.time() - 30 * 3600
+    os.utime(stale, (old, old))
+    os.utime(hidden, (old, old))
+
+    removed = cleanup_expired_workspaces(reap_root, 24.0)
+    assert removed == ["job_stale"], removed
+    assert not stale.exists()
+    assert fresh.is_dir(), "unexpired workspace must survive"
+    assert hidden.is_dir(), "hidden directories must be ignored"
+    assert plain_file.is_file(), "non-directory entries must be ignored"
+
+    # ttl <= 0 disables the sweep entirely.
+    os.utime(fresh, (old, old))
+    assert cleanup_expired_workspaces(reap_root, 0.0) == []
+    assert cleanup_expired_workspaces(reap_root, -5.0) == []
+    assert fresh.is_dir()
+    # A non-existent root is a no-op, not an exception.
+    assert cleanup_expired_workspaces(tmp_path / "nope", 24.0) == []
+
+
+def test_workbench_html_includes_history_drawer_and_restore() -> None:
+    """History drawer, DELETE wiring, localStorage restore, and every legacy DOM id survive."""
+    from fidelpdf.server.app import _STATIC_INDEX
+
+    html = _STATIC_INDEX.read_text(encoding="utf-8")
+
+    required_ids = [
+        "pdfFile", "dstLang", "preset", "pagesSpec", "btnStart", "zoomSelect", "chkBoxes",
+        "chkVectorLeft", "btnWarn", "warnCount", "btnGlossary", "exportMode", "btnExport",
+        "status", "workspaceMain", "leftPane", "rightPane", "warnPanel", "warnList",
+        "glossaryDrawer", "glossaryRows", "glossaryStatus", "inspector", "insId", "insMeta",
+        "insSrc", "insText",
+        # W5-3 additions
+        "btnHistory", "historyDrawer", "historyList",
+    ]
+    missing = [i for i in required_ids if f'id="{i}"' not in html]
+    assert not missing, f"missing DOM ids: {missing}"
+
+    # History drawer wiring
+    assert "历史任务" in html
+    assert "openHistory" in html and "loadHistory" in html and "closeHistory" in html
+    assert "deleteJob" in html and "粉碎删除" in html
+    assert 'method: "DELETE"' in html, "must call DELETE for shredding"
+    assert "/api/v1/jobs`" in html or '"/api/v1/jobs"' in html, "must list jobs from the API"
+
+    # Refresh restore contract
+    assert "localStorage" in html
+    assert "fidelpdf.lastJob" in html
+    assert "restoreLastJob" in html
+    assert "rememberJob" in html and "forgetJob" in html
+    assert "resetToEmptyState" in html, "404 restore must fall back to the dropzone"
+    assert "openJob" in html
+
+    # Existing Wave 4 contract still intact
+    assert "page-canvas" in html and "syncVectorViews" in html
+    assert "function spanRuns" in html and "buildStyledPreview" in html
+    assert 'id="dropzone"' in html and 'id="progressFill"' in html
+    assert "backdrop-filter: blur(" in html
+
+
+

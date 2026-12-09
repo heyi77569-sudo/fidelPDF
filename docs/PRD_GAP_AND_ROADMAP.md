@@ -47,12 +47,11 @@
 虽然当前已提前交付 `PP-DocLayoutV3` 与 `RapidOCR + OpenCV` 实色/TELEA 修图，距离 MRD & PRD 中 Phase 2 的**高复杂画册/红章/拍照件全能级交付**，以下能力仍待接入：
 
 1. **`LaMa`（Apache-2.0）深度学习背景修复接入**
-   - 现状：多色/摄影背景目前回退 OpenCV `cv2.INPAINT_TELEA`，面对复杂纹理、渐变海报或商品摄影图存在模糊涂抹感。
-   - 目标：将 `LaMa` ONNX（或 Serverless GPU 推理服务）作为 `inpaint_page_image` 的高级插件分支，仅在 `bg_frac < 0.30` 复杂底纹上触发（避免全页跑模型耗时）。
-2. **红章 / 手写批注顶层前景蒙版（`PageIR.foreground_overlays`）**
-   - 现状：**纯 CPU 核心已落地**（`extract_red_seal_overlay` + `erase_red_seal_from_raster` + Pass 9 RGB/`/SMask` 顶层 `/FidelFg{k}` 回盖“红章压译文”已实现，并与手写签名自动锁定协同）。
-3. **手机拍照透视矫正与阴影均衡**
-   - 现状：**纯 CPU 核心已落地**（`preprocess_photo_image` 已实现干净扫描件直通快路径、`[-12°, +12°]` 轻度倾角仿射纠偏及 LAB `L` 通道阴影均衡，并与 Pass 5 修图底板共享同一入口保持像素对齐；仅余极端大角度四点透视梯形畸变矫正按需扩展）。
+   - 现状：**可插拔架构已落地**（`vision/lama_inpainter.py` 支持通过 `FIDELPDF_LAMA_ONNX_PATH` 惰性加载本地 CPU ONNX 修复 `bg_frac < 0.30` 复杂底纹，未配置权重时无缝回退 `cv2.INPAINT_TELEA`；后续可在云端接入 Serverless GPU 加速）。
+2. **红章 / 骑缝章 / 手写批注顶层前景蒙版（`PageIR.foreground_overlays`）**
+   - 现状：**已完成**（`extract_red_seal_overlay` 同时支持全圆公章与贴近左/右页边的**半圆形骑缝章**提取，`erase_red_seal_from_raster` 清理底图 + Pass 9 `/SMask` 顶层回盖“红章压译文”，并与手写签名自动锁定协同）。
+3. **手机拍照四点透视矫正、轻度纠偏与阴影均衡**
+   - 现状：**已完成**（`dewarp_photo_quad` + `preprocess_photo_image` 已实现梯形纸面四点透视拉正、`[-12°, +12°]` 倾角纠偏、LAB `L` 通道光照均衡及干净扫描件 `<2ms` 直通快路径）。
 4. **漫画 / 设定集气泡识别与拟声词嵌字**
    - 需求来源：[REQUIREMENTS_AND_STRATEGY.md](./REQUIREMENTS_AND_STRATEGY.md) §2 场景 2，需定制气泡分割与手写体/美术字渲染策略。
 
@@ -62,4 +61,4 @@
 
 1. **云端异步任务集群**：接入 Redis 任务队列与独立 Worker，替换当前单机内存 `asyncio` SSE；为重度 `LaMa` 页接 Serverless GPU。
 2. **前 3 页免费预览钩子 & 混合计费**：上传后前 3 页高清渲染开放微调，第 4 页起遮罩解锁；点数包 + 订阅制 + Stripe / 微信支付宝收银台。
-3. **企业安全与隐私**：用户鉴权、多租户工作区隔离、企业私有术语库管理、24 小时源文件自动定时粉碎销毁。
+3. **企业安全与隐私**：**本地历史任务管理、`DELETE /api/v1/jobs/{job_id}` 立即物理粉碎与 24 小时 TTL 自动定时销毁（`cleanup_expired_workspaces`）已落地**；多租户用户鉴权与企业私有云术语库管理待云端版接入。

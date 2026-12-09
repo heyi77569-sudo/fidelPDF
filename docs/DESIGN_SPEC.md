@@ -79,6 +79,7 @@ flowchart TD
   - `PageIR.h_dividers` 仅保留段落外、非内联下划线的宽水平矢量线，作为 Pass 7 纵向收紧硬屏障；
   - `_extract_inline_spans` 对原生矢量块按字符采集 `(is_bold, is_italic, color_rgb)` 子段，仅当存在 `>= 2` 种显著不同样式且偏离主样式段 `1..8` 时写入 `BlockIR.spans`（单一样式块严格保持 `[]` 且 `raw_src_text`/`src_text` 保持纯文本）；
   - `_build_vertical_blocks` 在 `FIDELPDF_TRANSLATE_VERTICAL=1` 时解锁有效竖排 CJK 正文列并按从右向左列序排阅读序，非 CJK 旋转边栏保持锁定；
+  - `_build_lines_from_chars` 在 CJK 与西文回退字体（如 `LiberationSerif`）混排时优先以 CJK 主体字体确定 `font_family`；`_detect_and_expand_right_aligned_columns` 严格校验紧凑右界与参差左界避免误伤左对齐列表；
   - 原生矢量区块生成时审计未绑定流操作符字符（`op_index < 0`），命中即记 `WARN_UNMAPPED_STREAM_OPS`，当未绑定非空字符占比 `>= 30%` 时自动设置 `base_locked=True, locked=True` 防止双语重影叠印。
 
 ### 3.4 Pass 4（`pass4_guard.py`）与 Pass 5（`pass5_clean_base.py`）
@@ -88,11 +89,11 @@ flowchart TD
   - 通过 `_find_faux_bold_paint_ops` 自动置空 (`n`)：WPS/Word 矢量假粗体描边（含 `ca=0` / 多次重绘）、空心 Type3 轮廓字、以及 **`is_inline_underline_rect` 匹配的内联文本/超链接下划线**（严格保留表格框线、段落外通栏分割线、公式横线）；
   - 通过 `_strip_link_underline_annots` 清零与未锁定文本重叠的 `/Link` 注释下划线边宽。
 - **Pass 5 光栅底板无痕修复与拍照/红章前景处理（`ocr_inpainted`）**：
-  - **手机拍照轻度纠偏与光照均衡（`preprocess_photo_image`）**：Pass 3 与 Pass 5 共用同一确定性纯 CPU OpenCV 预处理入口（确保 OCR 识别框与修图底图 100% 像素对齐）；干净扫描件走零改动快路径直通，对存在 `0.7°..12°` 倾角或阴影梯度的拍照件执行仿射纠偏与 LAB 亮度 `L` 通道光照均衡（保留 A/B 色彩通道不洗白红章）。
+  - **手机拍照四点透视矫正、轻度纠偏与光照均衡（`dewarp_photo_quad` + `preprocess_photo_image`）**：Pass 3 与 Pass 5 共用同一确定性纯 CPU OpenCV 预处理入口（确保 OCR 识别框与修图底图 100% 像素对齐）；干净扫描件走零改动快路径直通，带深色外框的梯形纸面拍照件先经四点透视拉正，再对 `0.7°..12°` 倾角或阴影梯度执行仿射纠偏与 LAB 亮度 `L` 通道光照均衡（保留 A/B 色彩通道不洗白红章）。
   - `RapidOCR` 启用 `Global.use_cls=False`（规避正立宽行误翻转 180°）、`Det.box_thresh=0.30, Det.thresh=0.20`（召回含虚线/留白填空行），并做 OCR 字高墨迹校准、正文主体字号归一化与 `_is_handwritten_signature_line` 手写签名自动锁定保留；
-  - **红章/公章前景抠图（`extract_red_seal_overlay` / `erase_red_seal_from_raster`）**：HSV 红色通道 + 环形/内部笔画连通域过滤，排除红字与细长红条后将透明底 RGBA 印章落盘至 `workspace/overlays/p{idx}_seal.png` 并记录于 `PageIR.foreground_overlays`，同时在 Pass 5 光栅底板上擦除旧红章，交由 Pass 9 顶层回盖；
+  - **全圆公章与页边半印骑缝章前景抠图（`extract_red_seal_overlay` / `erase_red_seal_from_raster`）**：HSV 红色通道 + 全圆环形/贴边半圆弧及内部独立红斑连通域过滤，排除红字与细长红条后将透明底 RGBA 印章落盘至 `workspace/overlays/p{idx}_seal.png` 并记录于 `PageIR.foreground_overlays`，同时在 Pass 5 光栅底板上擦除旧红章，交由 Pass 9 顶层回盖；
   - `_merge_fill_blank_ocr_lines` 扫描基线空白区真实横线像素，将横线两侧或左缩进前的文本片段桥接为完整语义句（插入 `______` 占位）并扩展 `ocr_line_bboxes`；
-  - `inpaint_page_image` 按逐行 `ocr_line_bboxes` 做 16-bin 量化主色聚类填充（`bg_frac >= 0.30`，抑制 JPEG 振铃灰斑与反色），多色背景回退笔画级 TELEA 修复；外圈 `3px` 边界优先保留表格框线（`block_type=="table_cell"`）与向盒外延伸的签名底线/分割线，同时净除段落内联填空横线。
+  - `inpaint_page_image` 按逐行 `ocr_line_bboxes` 做 16-bin 量化主色聚类填充（`bg_frac >= 0.30`，抑制 JPEG 振铃灰斑与反色），复杂纹理底纹（`bg_frac < 0.30`）在配置 `FIDELPDF_LAMA_ONNX_PATH` 时优先调用可插拔 Apache-2.0 `LaMa` ONNX（`lama_inpainter.py`），未配置或异常时无缝回退笔画级 TELEA 修复；外圈 `3px` 边界优先保留表格框线与向盒外延伸的签名底线/分割线，同时净除段落内联填空横线。
 
 ---
 
@@ -103,7 +104,7 @@ flowchart TD
 - **段落原子分批 + 滚动上下文（Pass 6b）**：通过 `_build_char_budget_batches(pending, max_chars=2200, max_blocks=10)` 按字符预算构造段落原子批次（绝不从段落中间切断），附带前一批次尾部只读上下文（`180` 字符）保证术语与代词衔接；`_estimate_char_budget` 按字体族区分拉丁字宽系数（`serif 0.48 / sans 0.52 / mono 0.60`）；支持跨栏/跨页 `flow_link` 合句翻译后再按 **视觉宽度权重**（CJK 全角 `1.8` / Latin `1.0`，原子保护 `{{KEEP_n}}`）于词边界安全切分；多样式块自动包裹 `<sN>...</sN>` 标签透传并命中 `|sp` 独立缓存，回写时剥离标签还原纯文本 `dst_text` 并写回 `dst_start`/`dst_end`（模型漏标则平滑回退块默认样式）。
 - **二分拆批重试、单页绕缓存重译与失败恢复**：单批遭遇超时/截断异常时自动递归二分拆批（`mid = len(batch) // 2`）重发；若单块校验失败触发最多 2 次精准纠偏重试；`retranslate_page_blocks` 支持绕过磁盘失败缓存并发重译整页。Pass 7 按页去重执行，仅对未逐页排版的页面兜底补排；Tier 4 缩句按脚本区分最小字数阈值（含 CJK `< 8` / 纯拉丁 `< 18`）。
 - **跨语种数值等价与软回退护栏（`validate_translation_detail`）**：
-  - 强校验所有 `{{KEEP_n}}` 占位符完整（支持字面量自动自愈回填 `{{KEEP_n}}`）；
+  - 强校验源文真实存在的 `{{KEEP_n}}` 占位符完整（支持字面量自动自愈回填），并通过 `strip_unknown_keep_tokens` 与渲染端兜底净除模型幻觉产生的孤立 `{{KEEP_n}}`；
   - 源侧过滤 OCR 常见代词误识（如 `1 am` / `1/We`），目标侧同时解析阿拉伯数字、`万/亿/兆` 与 `thousand/million/billion`、中文数词（`一~九百九十九`）、英文数词/序数词及字母粘连编号（如 `T2` → `2`）；
   - 若 2 次重试后所有 `{{KEEP_n}}` 完整、译文非空且不等于原文，仅存在软数字差异（`missing numeric value`），直接采纳译文而不再粗暴回退英文原文；仅在占位符缺失或请求彻底失败时回退原文并标记 `WARN_TRANSLATE_FALLBACK`。
 
@@ -111,8 +112,8 @@ flowchart TD
 - **字形真宽测量**：使用 `uharfbuzz` 结合 `fonts/resolver.py`（跨 Windows / macOS / Linux Noto 字体解析）与系统通用回退链精确测宽，行内公式预留 `bbox_size` 行内盒；对含有效 `spans` 的区块（`_wrap_spans`）逐段切换粗斜字体变体测宽；对未锁定的 `writing_mode == "vertical"` 区块，支持 CJK 直排从右向左堆叠与译为拉丁文时自动 `rotation=90.0` 横排防溢出。
 - **空间保护与防挤压规则**：
   - 表格单元格（`table_cell`）及具备 `bg_color_rgb` 的色块卡片在 `ocr_inpainted` 页及表格网格内作为硬锚点（`_is_hard_anchor`），绝不发生位置下滑偏移；
-  - 检测 `PageIR.image_blocks` 障碍物，阻断水平借宽使译文压盖人像/图表，必要时通过 `_left_horizontal_clearance` 对右边缘窄框向左安全借宽；
-  - 章节标题底部预留安全留白（`_min_bottom_gap`）；若段落向下溢出进入相邻空白安全区，通过 `_elastic_push_down` 联动下移后续浮动段落（在 `ocr_inpainted` 页面禁用下推以严守扫描底图边框）。
+  - 检测 `PageIR.image_blocks`（覆盖 `>= 8x8pt` 行内小图标、证件照及大图）障碍物，阻断水平借宽使译文压盖图标/人像/图表；对同行多字段标题行（`[公司/项目] [岗位] [日期]`）支持 `_try_nudge_right_row_sibling` 向右侧开放留白安全弹性顺移右邻标签，必要时通过 `_left_horizontal_clearance` 对右边缘窄框向左安全借宽；
+  - 章节标题底部预留安全留白（`_min_bottom_gap`）；若段落向下溢出进入相邻空白安全区，通过 `_elastic_push_down` 联动下移后续浮动段落（单栏多字段同行元素整行同步下移防错行，在 `ocr_inpainted` 页面禁用下推以严守扫描底图边框）。
 - **多语种脚本舒适行距（`_script_leading_candidates`）**：按译文字符占比自动选择紧凑度档位——CJK/全角表意文字默认起始 `max(orig_lh, 1.48)`、RTL（阿语/希伯来语）与 Indic/东南亚复杂脚本 `max(orig_lh, 1.52)`、纯拉丁脚本 `max(orig_lh, 1.32)`；先尝试高可读性行距，仅在空间不足时逐步回落至 `1.05`。
 - **安全向上收紧（`_compact_vertical_flow`）**：在尊重 `_is_hard_anchor`、栏间距、同行兄弟对齐以及 `_has_vertical_barrier`（表格边框、`image_blocks`、`h_dividers` 水平分割线）的前提下，消除译文缩短后留下的异常大空行。
 - **自适应阶梯与微调优先级**：`舒适行距` → `字距微缩 (-0.03em)` → `等比缩字 (下限 max(orig_fs * 0.65, 6.0pt))` → `Tier 4 LLM 长度约束精炼`；手动改字号时 `custom_font_size=True` 严格锁定字号只重排断行，最终兜底标记 `WARN_OVERFLOW` 不丢字。
@@ -159,7 +160,7 @@ workspace/{job_id}/
 ### 5.3 CLI、HTTP/SSE API 与核心环境变量
 - **CLI（`fidelpdf.cli:app`）**：`fidelpdf inspect`（Pass 0~1 分诊表）、`fidelpdf translate`（全流程解析翻译导出）、`fidelpdf render`（工作区重压导出）、`fidelpdf serve`（FastAPI 工作台）、`fidelpdf qa`（自动化 QA 质量门禁）。
 - **Web API（`fidelpdf.server.app`）**：
-  - `POST /api/v1/jobs`、`GET /api/v1/jobs/{job_id}/events`（SSE 实时流：`stage_changed` / `page_ready` / `job_completed` / `error`）
+  - `GET / POST /api/v1/jobs`（历史任务列表与创建）、`DELETE /api/v1/jobs/{job_id}`（物理粉碎删除工作区，配合 `FIDELPDF_WORKSPACE_TTL_HOURS` 默认 24h 自动定时清理）、`GET /api/v1/jobs/{job_id}/events`（SSE 实时流）
   - `GET /source-pdf`、`GET /base-pdf?lang=`、`GET /pages/{page_index}/image?side=src|base&lang=&scale=`
   - `GET / PATCH /ir?lang=`（带 `ir_revision` 乐观锁，HTTP 409 冲突保护；锁块自动增量重剥离底板）、`POST /blocks/{block_id}/retranslate`、`POST /pages/{page_index}/retranslate`（单页绕缓存重译并清理失败告警）、`GET / PUT /glossary?lang=`（全书术语表读写）
   - Web 前端（`index.html`）支持多语种下拉（`zh/en/de/ja/ko/fr/es/ru/ar`）、左侧 `PDF.js`（Apache-2.0）渐进矢量渲染与离线 PNG 回退（`#chkVectorLeft`）、居中拖拽上传区、3px 实时进度条、8 控制点（四角+四边）拉伸、行内富文本 `spans` 预览、可切换预警清单（点击跳转与按页重译）及侧边术语表抽屉
@@ -181,3 +182,6 @@ workspace/{job_id}/
 | `FIDELPDF_RED_SEAL_OVERLAY` | `"1"` | `"0"` 时禁用 `ocr_inpainted` 页面红章抠图与顶层回盖 |
 | `FIDELPDF_PHOTO_PREPROCESS` | `"1"` | `"0"` 时禁用 `ocr_inpainted` 页面拍照纠偏与光照阴影均衡 |
 | `FIDELPDF_TRANSLATE_VERTICAL` | `"1"` | `"0"` 时禁用竖排 CJK 正文列自动解锁重排（恢复全锁） |
+| `FIDELPDF_PHOTO_DEWARP` | `"1"` | `"0"` 时禁用拍照梯形纸面四点透视矫正 |
+| `FIDELPDF_LAMA_ONNX_PATH` | `""` | 本地 Apache-2.0 `LaMa` ONNX 模型路径（未配置回退 TELEA） |
+| `FIDELPDF_WORKSPACE_TTL_HOURS` | `"24.0"` | 工作台历史任务自动粉碎保留小时数（`<=0` 关闭） |

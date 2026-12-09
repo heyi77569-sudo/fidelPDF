@@ -130,3 +130,16 @@
    - 受 `FIDELPDF_TRANSLATE_VERTICAL`（默认 `"1"`）控制，Pass 3 解锁 CJK 正文竖排柱并按传统从右向左列序排阅读序（非 CJK 旋转边栏保持锁定）；Pass 7/9 支持目标为 CJK 时正立直排从右向左列写、译为拉丁文时自动 `rotation=90.0` 横排无溢出回写。
 3. **左侧 `PDF.js` 渐进矢量渲染与工作台 UI/UX 视觉重构（`server/static/index.html`）**
    - 新增「原稿矢量渲染」开关（`#chkVectorLeft`），渐进加载 Apache-2.0 `PDF.js` 直接渲染 `/source-pdf`（缩放重绘并对齐 `#left-ov-*` 选框），离线/取消时无缝回退 PNG；全面升级为深空点阵工作台设计系统（分组顶栏、美化文件胶囊、居中拖拽上传卡片、3px 进度条与呼吸状态灯、吸顶栏头、页面 `P1/P2` 角标、磨砂抽屉与分段检查器）。
+
+---
+
+## 十一、Wave 5（骑缝章/透视矫正/可插拔 LaMa/生产化任务管理）与多语种同行弹性排版加固
+
+1. **页边半圆骑缝章、四点透视矫正与可插拔 `LaMa` ONNX（`vision/ocr_inpaint.py` / `vision/lama_inpainter.py`）**
+   - `_red_seal_mask` 扩展支持贴近左/右页边的半圆形骑缝章提取与顶层 `/SMask` 回盖；`dewarp_photo_quad` 对深色背景梯形纸面拍照件做四点透视矫正（干净扫描件直通）；新增 `lama_inpainter.py` 按 `FIDELPDF_LAMA_ONNX_PATH` 惰性加载 Apache-2.0 ONNX 修复复杂底纹（未配置或异常无缝回退 `TELEA`）。
+2. **历史任务列表、F5 刷新恢复、立即粉碎与 24h TTL 自动销毁（`server/app.py` / `index.html`）**
+   - 新增 `GET /api/v1/jobs`、`DELETE /api/v1/jobs/{job_id}` 与 `cleanup_expired_workspaces`（`FIDELPDF_WORKSPACE_TTL_HOURS=24` 后台周期清理），前端补齐「历史任务」磨砂抽屉与 `localStorage` 刷新自动恢复。
+3. **中法/中西混排字体统一、同行弹性顺移与幻觉 `{{KEEP_n}}` 根治（`pass1` / `pass3` / `pass6` / `pass7` / `pipeline.py`）**
+   - **幻觉占位符净除**：`shorten_text_with_llm` 在源文无占位符时显式禁生 `{{KEEP_n}}`，`strip_unknown_keep_tokens` 与 `expand_display_tokens` 全链路剥离源文未定义的孤立 `{{KEEP_n}}`。
+   - **混排主体字体统一**：`_build_lines_from_chars` 在 CJK 与西文回退字体（如 `LiberationSerif`）同行混排时优先继承 CJK 主体字体族（`sans`/`serif`），消除列表项字体跳变。
+   - **行内小图标避障、同行整行下推与弹性顺移**：`pass1` 将 `>= 8x8pt` 图标/头像纳入 `PageIR.image_blocks` 障碍物（保持 `>= 80pt` 分诊阈值不变）；`_detect_and_expand_right_aligned_columns` 增加紧凑右界与左界众数护栏；`_elastic_push_down` 对同行多字段元素整行同步下移，`_try_nudge_right_row_sibling` 在不跨越图标的前提下将同行右邻角色标签推向右侧空白，避免多语种长标题换行挤压。

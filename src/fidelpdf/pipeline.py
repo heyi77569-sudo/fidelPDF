@@ -179,10 +179,14 @@ class FidelPDFEngine:
                                     )
                                     vis_regions = None
                                     pil_img = None
+                                    has_prose_img = any(
+                                        (ib.bbox[2] - ib.bbox[0]) >= 110.0 and (ib.bbox[3] - ib.bbox[1]) >= 55.0
+                                        for ib in image_blocks
+                                    )
                                     embed_ocr_on = (
                                         ocr_on
                                         and (os.getenv("FIDELPDF_EMBEDDED_IMAGE_OCR", "1") != "0")
-                                        and bool(image_blocks)
+                                        and has_prose_img
                                     )
                                     if vision_on or embed_ocr_on:
                                         r_scale = 2.0 if embed_ocr_on else 1.5
@@ -201,6 +205,22 @@ class FidelPDFEngine:
                                         page_size=(vw, vh),
                                     )
                                     annotate_block_backgrounds(blocks, filled_rects)
+                                    # Clamp Pass 3 layout_bbox expansion so adjacent text never encroaches onto
+                                    # inline raster icons or side avatars whose bbox sits outside src_bbox.
+                                    page_area = max(vw * vh, 1.0)
+                                    for ib in image_blocks:
+                                        ix0, iy0, ix1, iy1 = ib.bbox
+                                        if ((ix1 - ix0) * (iy1 - iy0)) >= 0.55 * page_area:
+                                            continue
+                                        for blk in blocks:
+                                            if blk.locked or blk.source_layer != "vector_text":
+                                                continue
+                                            if min(blk.layout_bbox[3], iy1) - max(blk.layout_bbox[1], iy0) <= 1.0:
+                                                continue
+                                            if blk.src_bbox[2] <= ix0 + 1.5 and blk.layout_bbox[2] > ix0 - 2.0:
+                                                blk.layout_bbox[2] = round(max(blk.src_bbox[2], ix0 - 2.0), 2)
+                                            elif blk.src_bbox[0] >= ix1 - 1.5 and blk.layout_bbox[0] < ix1 + 2.0:
+                                                blk.layout_bbox[0] = round(min(blk.src_bbox[0], ix1 + 2.0), 2)
                                     if embed_ocr_on and pil_img is not None:
                                         ocr_extra = extract_embedded_image_prose_blocks(
                                             pil_img,

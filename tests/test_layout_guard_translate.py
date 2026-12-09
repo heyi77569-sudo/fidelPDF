@@ -940,3 +940,158 @@ def test_inline_spans_fall_back_cleanly_on_tag_dropping_model() -> None:
     assert out2 == "Alfa BETA gamma"
     assert all(s.get("dst_start") is None and s.get("dst_end") is None for s in blk2.spans)
 
+
+def test_strip_hallucinated_keep_tokens_and_mixed_cjk_latin_font_harmony() -> None:
+    """Hallucinated {{KEEP_n}} tokens are stripped, and mixed CJK+ASCII lines inherit CJK prose family."""
+    from fidelpdf.ir.schema import BlockIR, BlockStyle, CharMap, ProtectedToken
+    from fidelpdf.passes.pass3_layout import _build_lines_from_chars
+    from fidelpdf.passes.pass6_translator import strip_unknown_keep_tokens, validate_translation_detail
+    from fidelpdf.passes.pass7_typesetter import expand_display_tokens
+
+    # 1. Source without {{KEEP_0}}: hallucinated token is stripped cleanly and passes validation.
+    ok, norm, reason = validate_translation_detail(
+        "小卖柜无人零售平台",
+        "Plateforme de vente autonome {{KEEP_0}}",
+        protected_tokens={},
+    )
+    assert ok is True, reason
+    assert norm == "Plateforme de vente autonome"
+
+    # Real {{KEEP_0}} in source is still strictly required and preserved.
+    ok2, norm2, _ = validate_translation_detail(
+        "升级 {{KEEP_0}} 系统",
+        "Mise à niveau de {{KEEP_0}} {{KEEP_9}}",
+        protected_tokens={"{{KEEP_0}}": ProtectedToken(text="EMPI6.X", kind="model")},
+    )
+    assert ok2 is True
+    assert norm2 == "Mise à niveau de {{KEEP_0}}"
+    assert strip_unknown_keep_tokens("Titre {{KEEP_0}}", "纯中文标题") == "Titre"
+
+    # Render-level guard drops any orphan {{KEEP_n}} lacking a protected_tokens mapping.
+    blk = BlockIR(
+        id="p1_b17",
+        src_bbox=[0.0, 0.0, 150.0, 16.0],
+        layout_bbox=[0.0, 0.0, 150.0, 16.0],
+        src_text="小卖柜无人零售平台",
+        dst_text="Plateforme autonome {{KEEP_0}}",
+        style=BlockStyle(font_family="sans", font_size=11.0),
+    )
+    rendered_txt = "".join(v for k, v in expand_display_tokens(blk, blk.dst_text or "") if k == "text").strip()
+    assert "{{KEEP" not in rendered_txt
+    assert rendered_txt == "Plateforme autonome"
+
+    # 2. Mixed CJK sans + fallback ASCII serif ("3. 升级20多家卫宁6.X EMPI") resolves to "sans".
+    sample = "3.升级20多家卫宁6.XEMPI"
+    chars: list[CharMap] = []
+    for idx, ch in enumerate(sample):
+        is_cjk = "\u4e00" <= ch <= "\u9fff"
+        chars.append(
+            CharMap(
+                char=ch,
+                src_bbox=[30.0 + idx * 8.0, 100.0, 37.5 + idx * 8.0, 110.0],
+                stream_id="main",
+                op_index=0,
+                elem_index=idx,
+                code=ord(ch),
+                advance_pt=8.0,
+                font_name="AlibabaPuHuiTi" if is_cjk else "LiberationSerif",
+                font_family="sans" if is_cjk else "serif",
+                font_size=10.0,
+                baseline_y=108.0,
+            )
+        )
+    lines = _build_lines_from_chars(chars)
+    assert len(lines) == 1
+    assert lines[0].font_family == "sans"
+
+
+def test_inline_row_flex_nudge_and_lockstep_row_push_down() -> None:
+    """Flex header rows nudge unlocked right siblings without crossing icons, and rows push down in lockstep."""
+    from fidelpdf.ir.schema import BlockIR, BlockStyle, ImageBlock, PageIR, PagePreflight
+    from fidelpdf.passes.pass7_typesetter import typeset_page
+
+    # Row 1 (y=100): upper paragraph that wraps into 3 lines and pushes Row 2 down.
+    b_upper = BlockIR(
+        id="p0_up",
+        src_bbox=[30.0, 100.0, 180.0, 110.0],
+        layout_bbox=[30.0, 100.0, 180.0, 110.0],
+        src_text="2. 参与微服务架构设计",
+        dst_text="2. Participation à la conception produit de l'architecture microservices Weining 60",
+        style=BlockStyle(font_family="sans", font_size=10.0),
+    )
+    # Row 2 (y=124): [Company]  [Role]                  [Date]
+    b_comp = BlockIR(
+        id="p0_comp",
+        src_bbox=[30.0, 124.0, 138.0, 135.0],
+        layout_bbox=[30.0, 124.0, 155.0, 135.0],
+        src_text="美的智能科技有限公司",
+        dst_text="Midea Intelligent Technology Co., Ltd.",
+        style=BlockStyle(font_family="sans", font_size=11.0, is_bold=True),
+    )
+    b_role = BlockIR(
+        id="p0_role",
+        src_bbox=[160.0, 123.99, 203.0, 135.0],
+        layout_bbox=[160.0, 123.99, 203.0, 135.0],
+        src_text="高级研发",
+        dst_text="Développeur senior",
+        style=BlockStyle(font_family="sans", font_size=11.0),
+    )
+    b_date = BlockIR(
+        id="p0_date",
+        src_bbox=[488.0, 124.4, 564.0, 133.5],
+        layout_bbox=[488.0, 124.4, 564.0, 133.5],
+        src_text="2021.04-2023.06",
+        dst_text="2021.04-2023.06",
+        style=BlockStyle(font_family="sans", font_size=9.5),
+    )
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[b_upper, b_comp, b_role, b_date],
+    )
+    typeset_page(page)
+    # Lockstep push-down: Company, Role, and Date remain on the exact same horizontal row (~<=1pt delta)
+    assert abs(b_comp.layout_bbox[1] - b_role.layout_bbox[1]) <= 1.0
+    assert abs(b_comp.layout_bbox[1] - b_date.layout_bbox[1]) <= 1.0
+    # Flex nudge: Role shifted right to make room for single-line Company at full size without touching Date
+    assert len(b_comp.typeset_result.lines) == 1  # type: ignore[union-attr]
+    assert len(b_role.typeset_result.lines) == 1  # type: ignore[union-attr]
+    assert b_role.layout_bbox[0] >= b_comp.layout_bbox[2] + 8.0
+    assert b_role.layout_bbox[2] <= b_date.layout_bbox[0] - 10.0
+
+    # Icon guard: an inline 12x12pt icon between two blocks blocks sibling nudging across the icon.
+    b_left = BlockIR(
+        id="p0_l",
+        src_bbox=[30.0, 72.0, 99.0, 82.0],
+        layout_bbox=[30.0, 72.0, 100.5, 82.0],
+        src_text="男 | 26岁",
+        dst_text="Homme | Âge : 26 ans |",
+        style=BlockStyle(font_family="sans", font_size=10.0),
+    )
+    b_phone = BlockIR(
+        id="p0_ph",
+        src_bbox=[121.0, 72.0, 185.0, 82.0],
+        layout_bbox=[121.0, 72.0, 185.0, 82.0],
+        src_text="18325379033",
+        dst_text="18325379033",
+        style=BlockStyle(font_family="sans", font_size=10.0),
+    )
+    icon_page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        image_blocks=[ImageBlock(id="p0_img1", bbox=[102.7, 71.2, 114.7, 83.2])],
+        blocks=[b_left, b_phone],
+    )
+    typeset_page(icon_page)
+    assert b_left.layout_bbox[2] <= 102.7
+    assert b_phone.layout_bbox[0] == 121.0
+
+

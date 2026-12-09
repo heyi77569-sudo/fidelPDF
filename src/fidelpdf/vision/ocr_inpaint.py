@@ -75,6 +75,130 @@ _SEAL_MIN_RING_CIRCULARITY = 0.60
 _SEAL_RING_SQUARENESS = 1.60
 _SEAL_MIN_INNER_BLOBS = 2
 
+# Wave 5 W5-1: half-circle seam seals (骑缝章) pressed across a page edge.
+_SEAL_EDGE_PX = 12
+_SEAL_HALF_MIN_SIDE_PX = 24
+_SEAL_HALF_MAX_HEIGHT_RATIO = 0.45
+_SEAL_HALF_MAX_ASPECT = 3.2
+_SEAL_HALF_MIN_INNER_BLOBS = 2
+_SEAL_HALF_CENTER_EDGE_TOL = 0.55
+_SEAL_HALF_MIN_RADIUS_RATIO = 0.42
+
+
+def _edge_of_box(x: int, w: int, img_w: int) -> int:
+    """0 = not page-edge touching, 1 = left edge, 2 = right edge."""
+    if x <= _SEAL_EDGE_PX:
+        return 1
+    if x + w >= img_w - _SEAL_EDGE_PX:
+        return 2
+    return 0
+
+
+def _half_seal_keep(
+    raw: np.ndarray,
+    merged: np.ndarray,
+    labels: np.ndarray,
+    stats: np.ndarray,
+    n_lbl: int,
+    img_w: int,
+    img_h: int,
+) -> np.ndarray:
+    """Mask out page-edge semicircle chops and the strokes they enclose.
+
+    A seam seal (骑缝章) is stamped across the stitch, so each page only carries one half. The
+    visible arc is a semi-annulus sitting flush against the left or right page edge, with a star
+    and/or character strokes inside it. Discriminators against the red artwork that must NOT be
+    lifted (thin vertical rules, full-height red frames, long horizontal red banners):
+
+    * must touch within 12px of the left or right edge,
+    * both bbox sides >= 24px, height <= 45% of the page (kills full-height frame lines),
+    * aspect <= 3.2 (kills thin rules in either orientation),
+    * pixel fill 0.04..0.75 (a solid line fills its bbox completely),
+    * the min-enclosing circle centre must sit on the touched edge (a true page-edge semicircle),
+    * at least 2 independent red marks must live inside the semicircle projection.
+    """
+    keep = np.zeros_like(merged)
+    if n_lbl <= 1:
+        return keep
+
+    boxes: list[tuple[int, int, int, int, int]] = [
+        (int(stats[i][0]), int(stats[i][1]), int(stats[i][2]), int(stats[i][3]), int(stats[i][4]))
+        for i in range(1, n_lbl)
+    ]
+    img_area = float(img_w * img_h)
+
+    for lbl in range(1, n_lbl):
+        x, y, w, h, area = boxes[lbl - 1]
+        edge = _edge_of_box(x, w, img_w)
+        if edge == 0:
+            continue
+        if w < _SEAL_HALF_MIN_SIDE_PX or h < _SEAL_HALF_MIN_SIDE_PX:
+            continue
+        if h > _SEAL_HALF_MAX_HEIGHT_RATIO * img_h:
+            continue
+        if max(w, h) / float(max(min(w, h), 1)) > _SEAL_HALF_MAX_ASPECT:
+            continue
+        if float(w * h) > _SEAL_MAX_BBOX_AREA_RATIO * img_area:
+            continue
+        fill = float(area) / float(max(w * h, 1))
+        if not (_SEAL_MIN_FILL <= fill <= _SEAL_MAX_FILL):
+            continue
+
+        comp = (labels[y : y + h, x : x + w] == lbl).astype(np.uint8) * 255
+        ys_i, xs_i = np.nonzero(comp)
+        if xs_i.size < _SEAL_MIN_BLOB_PX:
+            continue
+        pts = np.column_stack([xs_i, ys_i]).astype(np.float32)
+        (ccx, ccy), radius = cv2.minEnclosingCircle(pts)
+        if radius < _SEAL_HALF_MIN_RADIUS_RATIO * h:
+            continue
+        # A page-edge semicircle has its circumscribing centre sitting on the stitched edge.
+        edge_dist = float(ccx) if edge == 1 else float(w - ccx)
+        if edge_dist > _SEAL_HALF_CENTER_EDGE_TOL * radius:
+            continue
+
+        # The arc must be hollow (ring band), not a filled wedge.
+        cnts, _hier = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not cnts:
+            continue
+        boundary = max(cnts, key=cv2.contourArea)
+        hull = cv2.convexHull(boundary)
+        hull_area = float(cv2.contourArea(hull))
+        band_area = float(cv2.contourArea(boundary))
+        if hull_area <= 0.0 or band_area / hull_area > 0.92:
+            continue
+
+        # Independent red marks (star corners / arc characters / inner ring) inside the projection.
+        pad_x, pad_y = w * 0.12, h * 0.08
+        inner: list[int] = []
+        for other in range(1, n_lbl):
+            if other == lbl:
+                continue
+            bx, by, bw, bh, barea = boxes[other - 1]
+            if barea < _SEAL_MIN_BLOB_PX:
+                continue
+            if bw > w * 0.95 or bh > h * 0.95:
+                continue
+            gx = float(stats[other][0] + stats[other][2] * 0.5)
+            gy = float(stats[other][1] + stats[other][3] * 0.5)
+            if not (x - pad_x <= gx <= x + w + pad_x and y - pad_y <= gy <= y + h + pad_y):
+                continue
+            inner.append(other)
+        if len(inner) < _SEAL_HALF_MIN_INNER_BLOBS:
+            continue
+
+        region = (slice(y, y + h), slice(x, x + w))
+        keep[region] = np.maximum(keep[region], np.where(labels[region] == lbl, 255, 0).astype(np.uint8))
+        for other in inner:
+            bx, by, bw, bh, _ba = boxes[other - 1]
+            pad = max(4, int(round(max(bw, bh) * 0.25)))
+            sx0, sy0 = max(0, bx - pad), max(0, by - pad)
+            sx1, sy1 = min(img_w, bx + bw + pad), min(img_h, by + bh + pad)
+            sub = (slice(sy0, sy1), slice(sx0, sx1))
+            keep[sub] = np.maximum(keep[sub], np.where(labels[sub] == other, 255, 0).astype(np.uint8))
+
+    return cv2.bitwise_and(keep, raw)
+
 
 def _red_seal_mask(rgb_arr: np.ndarray) -> np.ndarray:
     """Return a 0/255 mask holding only chop-like annular red blobs plus the strokes they enclose.
@@ -105,6 +229,8 @@ def _red_seal_mask(rgb_arr: np.ndarray) -> np.ndarray:
     merged = cv2.morphologyEx(raw, cv2.MORPH_CLOSE, kernel, iterations=1)
 
     n_lbl, labels, stats, centroids = cv2.connectedComponentsWithStats(merged, connectivity=8)
+    if n_lbl <= 1:
+        return empty
     img_area = float(img_w * img_h)
     max_side = _SEAL_MAX_SIDE_RATIO * float(min(img_w, img_h))
 
@@ -144,7 +270,8 @@ def _red_seal_mask(rgb_arr: np.ndarray) -> np.ndarray:
         rings.append(lbl)
 
     if not rings:
-        return empty
+        # No full circle chop, but a page-edge semicircle seam seal may still be present.
+        return _half_seal_keep(raw, merged, labels, stats, n_lbl, img_w, img_h)
 
     keep = np.zeros_like(merged)
     for ring_lbl in rings:
@@ -182,8 +309,12 @@ def _red_seal_mask(rgb_arr: np.ndarray) -> np.ndarray:
             keep[sub] = np.maximum(keep[sub], np.where(labels[sub] == lbl, 255, 0).astype(np.uint8))
 
     # Restrict back to genuinely red pixels so anti-aliased halo pixels are not stamped as opaque.
-    return cv2.bitwise_and(keep, raw)
-
+    full = cv2.bitwise_and(keep, raw)
+    # W5-1: page-edge semicircle seam seals (骑缝章) are found by a separate detector and merged in.
+    half = _half_seal_keep(raw, merged, labels, stats, n_lbl, img_w, img_h)
+    if half.any():
+        full = np.maximum(full, half)
+    return full
 
 def extract_red_seal_overlay(
     pil_img: Image.Image,
@@ -314,10 +445,141 @@ def estimate_skew_angle(gray: np.ndarray) -> Optional[float]:
     return angle
 
 
+def _order_quad_clockwise(pts: np.ndarray) -> np.ndarray:
+    """Sort four points as top-left, top-right, bottom-right, bottom-left."""
+    pts = np.asarray(pts, dtype=np.float32).reshape(4, 2)
+    s = pts.sum(axis=1)
+    d = np.diff(pts, axis=1).reshape(-1)
+    tl = pts[int(np.argmin(s))]
+    br = pts[int(np.argmax(s))]
+    tr = pts[int(np.argmin(d))]
+    bl = pts[int(np.argmax(d))]
+    return np.array([tl, tr, br, bl], dtype=np.float32)
+
+
+def _quad_is_trapezoid(quad: np.ndarray) -> bool:
+    """Return True when the quad shows real perspective distortion, not just a slight jitter."""
+    (tl, tr, br, bl) = [np.asarray(p, dtype=np.float64) for p in quad]
+
+    def _dist(a: np.ndarray, b: np.ndarray) -> float:
+        return float(np.hypot(a[0] - b[0], a[1] - b[1]))
+
+    top, bottom = _dist(tl, tr), _dist(bl, br)
+    left, right = _dist(tl, bl), _dist(tr, br)
+    for a, b in ((top, bottom), (left, right)):
+        if min(a, b) <= 1.0:
+            return False
+        if abs(a - b) / min(a, b) >= 0.03:
+            return True
+
+    def _angle(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray) -> float:
+        v1 = p0 - p1
+        v2 = p2 - p1
+        n1, n2 = np.linalg.norm(v1), np.linalg.norm(v2)
+        if n1 <= 1e-6 or n2 <= 1e-6:
+            return 90.0
+        cos_t = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+        return math.degrees(math.acos(cos_t))
+
+    corners = [(tl, tr, bl), (tr, br, tl), (br, bl, tr), (bl, tl, br)]
+    return any(abs(_angle(p, v, q) - 90.0) >= 3.0 for p, v, q in corners)
+
+
+_PHOTO_DEWARP_MIN_AREA = 0.45
+_PHOTO_DEWARP_MAX_AREA = 0.95
+_PHOTO_DEWARP_BG_DARKER = 12.0
+_PHOTO_DEWARP_MIN_SIDE = 0.28
+
+
+def dewarp_photo_quad(pil_img: Image.Image) -> tuple[Image.Image, bool]:
+    """Perspective-correct a photo whose bright paper sheet sits on a darker background.
+
+    Returns `(dewarped, True)` only when a large bright sheet is found whose corner quad is a
+    genuine trapezoid (opposite sides differ by >= 3% or a corner deviates >= 3 degrees from 90).
+    Everything else -- clean scans, flat captures, borderline noise -- returns `(pil_img, False)`
+    untouched, so the existing fast paths stay byte-identical.
+    """
+    if os.getenv("FIDELPDF_PHOTO_DEWARP", "1") == "0":
+        return pil_img, False
+
+    rgb = pil_img.convert("RGB")
+    arr = np.asarray(rgb)
+    h, w = arr.shape[:2]
+    if h < 96 or w < 96:
+        return pil_img, False
+
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    step = max(1.0, float(max(h, w)) / 512.0)
+    sw, sh = max(32, int(round(w / step))), max(32, int(round(h / step)))
+    thumb = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA) if (sw, sh) != (w, h) else gray
+
+    # Paper must be markedly brighter than the surrounding background to be a real photo sheet.
+    p_high = float(np.percentile(thumb, 88))
+    p_low = float(np.percentile(thumb, 12))
+    if p_high - p_low < _PHOTO_DEWARP_BG_DARKER * 2.0:
+        return pil_img, False
+    thresh = int(round((p_high + p_low) * 0.5))
+    blurred = cv2.GaussianBlur(thumb, (5, 5), 0)
+    _, binary = cv2.threshold(blurred, thresh, 255, cv2.THRESH_BINARY)
+    binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8), iterations=2)
+
+    cnts, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return pil_img, False
+    biggest = max(cnts, key=cv2.contourArea)
+    thumb_area = float(sw * sh)
+    area_ratio = float(cv2.contourArea(biggest)) / max(thumb_area, 1.0)
+    if not (_PHOTO_DEWARP_MIN_AREA <= area_ratio <= _PHOTO_DEWARP_MAX_AREA):
+        return pil_img, False
+
+    peri = float(cv2.arcLength(biggest, True))
+    approx = cv2.approxPolyDP(biggest, 0.02 * peri, True)
+    if len(approx) != 4:
+        return pil_img, False
+    if not cv2.isContourConvex(approx):
+        return pil_img, False
+
+    quad_small = _order_quad_clockwise(approx.reshape(4, 2).astype(np.float32))
+    if not _quad_is_trapezoid(quad_small):
+        return pil_img, False
+
+    scale_x, scale_y = w / float(sw), h / float(sh)
+    quad = np.column_stack([quad_small[:, 0] * scale_x, quad_small[:, 1] * scale_y]).astype(np.float32)
+
+    (tl, tr, br, bl) = quad
+    width_top = float(np.hypot(*(tr - tl)))
+    width_bottom = float(np.hypot(*(br - bl)))
+    height_left = float(np.hypot(*(bl - tl)))
+    height_right = float(np.hypot(*(br - tr)))
+    out_w = int(round(max(width_top, width_bottom)))
+    out_h = int(round(max(height_left, height_right)))
+    if out_w < int(w * _PHOTO_DEWARP_MIN_SIDE) or out_h < int(h * _PHOTO_DEWARP_MIN_SIDE):
+        return pil_img, False
+    out_w, out_h = min(out_w, w * 2), min(out_h, h * 2)
+    if out_w <= 8 or out_h <= 8:
+        return pil_img, False
+
+    dst = np.array(
+        [[0.0, 0.0], [float(out_w - 1), 0.0], [float(out_w - 1), float(out_h - 1)], [0.0, float(out_h - 1)]],
+        dtype=np.float32,
+    )
+    try:
+        mat = cv2.getPerspectiveTransform(quad.astype(np.float32), dst)
+        warped = cv2.warpPerspective(arr, mat, (out_w, out_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    except Exception:
+        return pil_img, False
+    if warped.size == 0:
+        return pil_img, False
+    return Image.fromarray(warped), True
+
+
 def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
-    """Deskew a lightly tilted phone photo and flatten shadow gradients; clean scans pass straight through."""
+    """Dewarp, deskew, and deshadow a phone photo; clean scans pass straight through."""
     if os.getenv("FIDELPDF_PHOTO_PREPROCESS", "1") == "0":
         return pil_img, 0.0
+
+    # W5-1: four-point perspective correction runs before any linear deskew.
+    pil_img, did_dewarp = dewarp_photo_quad(pil_img)
 
     rgb = pil_img.convert("RGB")
     arr = np.asarray(rgb)
@@ -332,7 +594,8 @@ def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
     angle = estimate_skew_angle(thumb)
 
     clean_scan = (
-        p75 >= _PHOTO_CLEAN_P75
+        not did_dewarp
+        and p75 >= _PHOTO_CLEAN_P75
         and (p75 - p25) <= _PHOTO_CLEAN_SPREAD
         and block_std <= _PHOTO_CLEAN_BLOCK_STD
         and (angle is None or abs(angle) < _PHOTO_CLEAN_ANGLE)
@@ -1011,7 +1274,19 @@ def inpaint_page_image(
             )
 
     if np.any(tex_mask):
-        bgr = cv2.inpaint(bgr, tex_mask, 3, cv2.INPAINT_TELEA)
+        # W5-2: complex-texture blocks prefer the optional LaMa ONNX model when one is configured;
+        # any missing model or inference failure silently degrades to the classic TELEA path.
+        used_lama = False
+        try:
+            from fidelpdf.vision.lama_inpainter import lama_available, lama_inpaint_bgr
+
+            if lama_available():
+                bgr = lama_inpaint_bgr(bgr, tex_mask)
+                used_lama = True
+        except Exception:
+            used_lama = False
+        if not used_lama:
+            bgr = cv2.inpaint(bgr, tex_mask, 3, cv2.INPAINT_TELEA)
 
     out_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     return Image.fromarray(out_rgb)

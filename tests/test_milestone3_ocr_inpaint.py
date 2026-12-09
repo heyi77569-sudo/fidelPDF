@@ -20,6 +20,7 @@ from fidelpdf.vision.ocr_inpaint import (
     _estimate_fg_bg_rgb,
     _is_valid_ocr_line,
     _quad_line_height,
+    dewarp_photo_quad,
     estimate_skew_angle,
     extract_red_seal_overlay,
     inpaint_page_image,
@@ -646,4 +647,310 @@ def test_photo_preprocess_deskews_and_deshadows_without_mutating_clean_scan() ->
     clean_out, clean_angle = preprocess_photo_image(clean)
     assert clean_angle == 0.0
     assert clean_out is clean or np.array_equal(np.asarray(clean_out), np.asarray(clean))
+
+
+# ---------------------------------------------------------------------------------------
+# Wave 5 W5-4: seam-seal semicircle, perspective dewarp, LaMa plugin
+# ---------------------------------------------------------------------------------------
+
+_W5_W, _W5_H = 1190, 1684
+_W5_RED = (198, 24, 34)
+
+
+def _draw_half_seal(draw: ImageDraw.ImageDraw, cx: int, cy: int, r: int, bulge: str) -> None:
+    """Draw a semicircular chop whose arc bulges right (`left`) or left (`right`) from a page edge."""
+    span = (-90, 90) if bulge == "left" else (90, 270)
+    draw.arc([cx - r, cy - r, cx + r, cy + r], start=span[0], end=span[1], fill=_W5_RED, width=15)
+    draw.arc(
+        [cx - r + 32, cy - r + 32, cx + r - 32, cy + r - 32],
+        start=span[0],
+        end=span[1],
+        fill=_W5_RED,
+        width=5,
+    )
+    for ang in range(0, 360, 40):
+        rad = math.radians(ang)
+        draw.line(
+            [
+                (cx + 18 * math.cos(rad), cy + 18 * math.sin(rad)),
+                (cx + 62 * math.cos(rad), cy + 62 * math.sin(rad)),
+            ],
+            fill=_W5_RED,
+            width=8,
+        )
+
+
+def _build_seam_seal_scan_pdf(path: Path, bulge: str) -> Path:
+    """A scanned page whose seam seal half hangs off the left (or right) page edge."""
+    img = Image.new("RGB", (_W5_W, _W5_H), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype(resolve_font("sans", False, False, "Agreement Body").path, 34)
+    draw.text((200, 400), "Executed and sealed by the contracting parties.", fill=(0, 0, 0), font=font)
+    draw.text((200, 470), "This agreement remains binding upon both parties.", fill=(0, 0, 0), font=font)
+    cx = 0 if bulge == "left" else _W5_W - 1
+    _draw_half_seal(draw, cx, 620, 130, bulge)
+
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(_SEAL_PAGE_W, _SEAL_PAGE_H))
+    xobj = pdf.make_stream(img.tobytes())
+    xobj["/Type"] = pikepdf.Name("/XObject")
+    xobj["/Subtype"] = pikepdf.Name("/Image")
+    xobj["/Width"] = _W5_W
+    xobj["/Height"] = _W5_H
+    xobj["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+    xobj["/BitsPerComponent"] = 8
+    page["/Resources"] = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/Im0": xobj})})
+    page.Contents = pdf.make_stream(
+        f"q {_SEAL_PAGE_W} 0 0 {_SEAL_PAGE_H} 0 0 cm /Im0 Do Q\n".encode("ascii")
+    )
+    pdf.save(path)
+    return path
+
+
+def test_seam_seal_half_circle_extracted_and_composited(tmp_path: Path) -> None:
+    """A page-edge semicircle 骑缝章 is lifted, erased from the base, and re-stamped above the译文."""
+    for bulge in ("left", "right"):
+        src = _build_seam_seal_scan_pdf(tmp_path / f"seam_{bulge}.pdf", bulge)
+        ws_dir = tmp_path / f"ws_seam_{bulge}"
+        engine = FidelPDFEngine()
+        base_ir = engine.parse(src, ws_dir, src_lang="en")
+        p0 = base_ir.pages[0]
+        assert p0.preflight.route_channel == "ocr_inpainted", bulge
+        assert p0.foreground_overlays == [f"overlays/p0_seal.png"], bulge
+        assert (ws_dir / "overlays" / "p0_seal.png").is_file(), bulge
+
+        ir = engine.translate_lang(ws_dir, "zh", MockTranslatorProvider("zh"))
+        out_pdf = tmp_path / f"seam_{bulge}_zh.pdf"
+        engine.render(ws_dir, "zh", out_pdf, mode="mono")
+
+        rendered = _render_rgb(out_pdf)
+        clean = _render_rgb(ws_dir / "clean_base.pdf")
+        scale = rendered.shape[1] / _W5_W
+
+        # The half seal lives on the touched page edge; sample just inside it.
+        edge_x = 6 if bulge == "left" else _W5_W - 7
+        oy, ox = int(round(620 * scale)), int(round(edge_x * scale))
+        r, g, b = (int(v) for v in rendered[oy, ox])
+        # Probe the ring band rather than the exact centre pixel (the star gap sits there).
+        band = rendered[
+            int((620 - 130) * scale) : int((620 + 130) * scale),
+            (0 if bulge == "left" else int((_W5_W - 140) * scale)) : (140 if bulge == "left" else rendered.shape[1]),
+        ]
+        red_px = int(
+            ((band[:, :, 0] > 120) & (band[:, :, 0].astype(int) - band[:, :, 1] > 50)).sum()
+        )
+        assert red_px > 2000, f"{bulge}: half seal not re-stamped ({red_px} red px, probe {r,g,b})"
+
+        # The clean base must no longer carry the chop raster.
+        base_band = clean[
+            int((620 - 130) * scale) : int((620 + 130) * scale),
+            (0 if bulge == "left" else int((_W5_W - 140) * scale)) : (140 if bulge == "left" else clean.shape[1]),
+        ]
+        base_red = int(
+            ((base_band[:, :, 0] > 120) & (base_band[:, :, 0].astype(int) - base_band[:, :, 1] > 50)).sum()
+        )
+        assert base_red < 300, f"{bulge}: clean base still holds the half seal ({base_red} red px)"
+
+    # ---- Zero false positives on red page-edge artwork ----
+    rule = Image.new("RGB", (_W5_W, _W5_H), (255, 255, 255))
+    rd = ImageDraw.Draw(rule)
+    rd.line([(4, 200), (4, 1400)], fill=(200, 20, 30), width=5)
+    rd.line([(_W5_W - 6, 200), (_W5_W - 6, 1400)], fill=(200, 20, 30), width=5)
+    rd.line([(200, 60), (1000, 60)], fill=(200, 20, 30), width=4)
+    assert extract_red_seal_overlay(rule, _SEAL_PAGE_W, _SEAL_PAGE_H, tmp_path / "rule.png") is None
+
+    frame = Image.new("RGB", (_W5_W, _W5_H), (255, 255, 255))
+    fd = ImageDraw.Draw(frame)
+    fd.rectangle([2, 2, _W5_W - 3, _W5_H - 3], outline=(200, 20, 30), width=6)
+    assert extract_red_seal_overlay(frame, _SEAL_PAGE_W, _SEAL_PAGE_H, tmp_path / "frame.png") is None
+
+
+def _build_trapezoid_photo() -> Image.Image:
+    """Bright paper sheet perspective-mapped onto a dark background (a real photo trapezoid)."""
+    import cv2
+
+    page = Image.new("RGB", (900, 1200), (250, 250, 250))
+    pd = ImageDraw.Draw(page)
+    pf = ImageFont.truetype(resolve_font("sans", False, False, "Perspective body").path, 30)
+    for i in range(10):
+        pd.text((60, 100 + i * 95), f"Perspective line {i + 1}: content stays inside the sheet.", fill=(15, 15, 15), font=pf)
+
+    sarr = np.asarray(page)
+    src_pts = np.array(
+        [[0, 0], [page.width - 1, 0], [page.width - 1, page.height - 1], [0, page.height - 1]], dtype=np.float32
+    )
+    dst_pts = np.array([(250.0, 120.0), (950.0, 180.0), (1120.0, 1380.0), (90.0, 1320.0)], dtype=np.float32)
+    mat = cv2.getPerspectiveTransform(src_pts, dst_pts)
+    warped = cv2.warpPerspective(sarr, mat, (1200, 1500))
+    sheet_mask = cv2.warpPerspective(np.full(sarr.shape[:2], 255, np.uint8), mat, (1200, 1500))
+
+    bg = np.full((1500, 1200, 3), (28, 32, 38), dtype=np.uint8)
+    bg[sheet_mask > 0] = warped[sheet_mask > 0]
+    return Image.fromarray(bg)
+
+
+def test_photo_perspective_dewarp_corrects_trapezoid_and_skips_clean_scan() -> None:
+    """A dark-background trapezoid photo is squared up; a clean white scan passes through untouched."""
+    photo = _build_trapezoid_photo()
+    dewarped, did = dewarp_photo_quad(photo)
+    assert did is True, "trapezoid photo was not dewarped"
+    assert dewarped.size != photo.size
+
+    arr = np.asarray(dewarped.convert("L")).astype(np.float32)
+    # All four borders must now be paper, not the dark background (no corner clipping).
+    for band in (arr[:8, :], arr[-8:, :], arr[:, :8], arr[:, -8:]):
+        assert float(np.mean(band)) > 200.0, f"dewarped border is not paper: {float(np.mean(band))}"
+
+    # Opposite sides converge: the warped sheet is now axis-aligned within a couple of percent.
+    th, tw = arr.shape
+    assert abs(th / tw - 1200 / 900) < 0.25, f"aspect still skewed: {th}/{tw}"
+
+    # The full pipeline (dewarp is the first stage) also reports a corrected orientation.
+    fixed, angle = preprocess_photo_image(photo)
+    assert fixed.size == dewarped.size
+    assert abs(angle) <= 12.0
+
+    # ---- Clean white scan / flat capture: byte-identical passthrough ----
+    clean = Image.new("RGB", (_W5_W, _W5_H), (252, 252, 252))
+    cd = ImageDraw.Draw(clean)
+    font = ImageFont.truetype(resolve_font("sans", False, False, "Clean scan").path, 30)
+    for i in range(10):
+        cd.text((90, 150 + i * 60), f"Clean scan line {i}", fill=(10, 10, 10), font=font)
+    clean_dw, clean_did = dewarp_photo_quad(clean)
+    assert clean_did is False
+    assert clean_dw is clean
+    clean_out, clean_angle = preprocess_photo_image(clean)
+    assert clean_angle == 0.0
+    assert np.array_equal(np.asarray(clean_out), np.asarray(clean))
+
+    # ---- Env kill switch ----
+    import os as _os
+
+    old = _os.environ.get("FIDELPDF_PHOTO_DEWARP")
+    _os.environ["FIDELPDF_PHOTO_DEWARP"] = "0"
+    try:
+        off_img, off_did = dewarp_photo_quad(photo)
+        assert off_did is False and off_img is photo
+    finally:
+        if old is None:
+            _os.environ.pop("FIDELPDF_PHOTO_DEWARP", None)
+        else:
+            _os.environ["FIDELPDF_PHOTO_DEWARP"] = old
+
+
+def test_lama_inpainter_plugin_invocation_and_telea_fallback(tmp_path: Path, monkeypatch) -> None:
+    """Complex-texture regions prefer LaMa when configured; everything else stays on TELEA."""
+    import sys
+    import types
+
+    import fidelpdf.vision.lama_inpainter as lama_mod
+    from fidelpdf.vision import ocr_inpaint as ocr_mod
+
+    calls: list[int] = []
+
+    def _fake_session_run(_self: object, _outputs: object, feed: dict) -> list[np.ndarray]:
+        calls.append(int(feed[list(feed)[0]].shape[0]))
+        # Emit a plausible 1x3x512x512 in [0,1].
+        return [np.full((1, 3, 512, 512), 0.82, dtype=np.float32)]
+
+    class _FakeSession:
+        def __init__(self, *_a: object, **_kw: object) -> None:
+            pass
+
+        def get_inputs(self) -> list:
+            return [types.SimpleNamespace(name="image"), types.SimpleNamespace(name="mask")]
+
+        def run(self, outputs: object, feed: dict) -> list[np.ndarray]:
+            return _fake_session_run(self, outputs, feed)
+
+    fake_ort = types.ModuleType("onnxruntime")
+    fake_ort.InferenceSession = _FakeSession  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+
+    model_file = tmp_path / "lama_fake.onnx"
+    model_file.write_bytes(b"\x00fake-onnx")
+    monkeypatch.setenv("FIDELPDF_LAMA_ONNX_PATH", str(model_file))
+    lama_mod.reset_lama_session()
+
+    assert lama_mod.lama_available() is True
+    assert calls == [], "session must stay lazy until the first inference"
+
+    bgr = np.full((64, 64, 3), 200, dtype=np.uint8)
+    mask = np.zeros((64, 64), dtype=np.uint8)
+    mask[20:40, 20:40] = 255
+    out = lama_mod.lama_inpaint_bgr(bgr, mask)
+    assert calls, "LaMa inference was never invoked"
+    assert out.shape == bgr.shape
+    # Only masked pixels change; the surrounding paper stays bit-identical.
+    assert np.array_equal(out[0:19, :], bgr[0:19, :])
+    assert not np.array_equal(out[25:35, 25:35], bgr[25:35, 25:35])
+
+    # ---- LaMa is preferred for complex texture blocks inside inpaint_page_image ----
+    used = {"lama": 0, "telea": 0}
+    real_lama = lama_mod.lama_inpaint_bgr
+
+    def _counting_lama(image: np.ndarray, m: np.ndarray) -> np.ndarray:
+        used["lama"] += 1
+        return real_lama(image, m)
+
+    monkeypatch.setattr(lama_mod, "lama_inpaint_bgr", _counting_lama)
+    real_telea = ocr_mod.cv2.inpaint
+
+    def _counting_telea(*a: object, **kw: object) -> np.ndarray:
+        used["telea"] += 1
+        return real_telea(*a, **kw)
+
+    monkeypatch.setattr(ocr_mod.cv2, "inpaint", _counting_telea)
+
+    # A noisy high-entropy patch forces bg_frac < 0.30 -> complex texture path.
+    rng = np.random.default_rng(7)
+    textured = Image.fromarray(rng.integers(0, 255, (80, 160, 3), dtype=np.uint8))
+    tex_blk = BlockIR(
+        id="tex",
+        source_layer="ocr_image",
+        src_bbox=[10.0, 10.0, 150.0, 70.0],
+        layout_bbox=[10.0, 10.0, 150.0, 70.0],
+        ocr_line_bboxes=[[10.0, 10.0, 150.0, 70.0]],
+        style=BlockStyle(),
+    )
+    inpaint_page_image(textured, 160.0, 80.0, [tex_blk], use_base_locked=True)
+    assert used["lama"] == 1, used
+    assert used["telea"] == 0, used
+
+    # Flat solid-colour block keeps the zero-model solid-fill path.
+    flat = Image.new("RGB", (80, 160), (255, 255, 255))
+    fd = ImageDraw.Draw(flat)
+    fd.rectangle([40, 20, 120, 50], fill=(0, 0, 0))
+    flat_blk = BlockIR(
+        id="flat",
+        source_layer="ocr_image",
+        src_bbox=[40.0, 20.0, 120.0, 50.0],
+        layout_bbox=[40.0, 20.0, 120.0, 50.0],
+        ocr_line_bboxes=[[40.0, 20.0, 120.0, 50.0]],
+        style=BlockStyle(),
+    )
+    used["lama"] = 0
+    used["telea"] = 0
+    inpaint_page_image(flat, 160.0, 80.0, [flat_blk], use_base_locked=True)
+    assert used["lama"] == 0 and used["telea"] == 0, used
+
+    # ---- Model failure or empty path must fall back to TELEA without raising ----
+    def _boom(_image: np.ndarray, _m: np.ndarray) -> np.ndarray:
+        raise RuntimeError("simulated ONNX failure")
+
+    monkeypatch.setattr(lama_mod, "lama_inpaint_bgr", _boom)
+    used["lama"] = 0
+    used["telea"] = 0
+    inpaint_page_image(textured, 160.0, 80.0, [tex_blk], use_base_locked=True)
+    assert used["telea"] == 1, used
+
+    monkeypatch.setenv("FIDELPDF_LAMA_ONNX_PATH", "")
+    llama_reset = lama_mod.reset_lama_session()
+    assert llama_reset is None
+    assert lama_mod.lama_available() is False
+    used["lama"] = 0
+    used["telea"] = 0
+    inpaint_page_image(textured, 160.0, 80.0, [tex_blk], use_base_locked=True)
+    assert used["lama"] == 0 and used["telea"] == 1, used
+
 

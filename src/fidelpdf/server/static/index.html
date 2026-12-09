@@ -340,6 +340,45 @@
   }
   .warn-page-row:first-child { border-top: none; margin-top: 0; }
   #glossaryDrawer { width: 390px; max-height: 72vh; overflow-y: auto; }
+
+  /* ---- history drawer (W5-3) ---- */
+  #historyDrawer {
+    display: none; position: fixed; right: 14px; top: 78px;
+    width: 430px; max-height: 72vh; overflow-y: auto;
+    background: rgba(17, 24, 39, 0.82);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    box-shadow: var(--shadow-lg);
+    z-index: 220; padding: 12px;
+  }
+  #historyDrawer.open { display: block; }
+  #historyDrawer h3 {
+    margin: 0 2px 10px; font-size: 12px; font-weight: 650; color: #a5b4fc;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  #historyDrawer h3 .hist-actions { display: flex; gap: 5px; }
+  .hist-row {
+    display: grid; grid-template-columns: 1fr auto; gap: 8px;
+    align-items: center; padding: 7px 8px; margin-bottom: 5px;
+    border-radius: 9px; background: rgba(13, 21, 38, 0.62);
+    border: 1px solid var(--border); cursor: pointer;
+    transition: border-color .14s, background .14s;
+  }
+  .hist-row:hover { border-color: rgba(99,102,241,0.6); background: rgba(99,102,241,0.12); }
+  .hist-row.current { border-color: rgba(56,189,248,0.7); background: rgba(56,189,248,0.14); }
+  .hist-main { min-width: 0; }
+  .hist-name {
+    font-size: 12px; color: #dbe6f5; font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .hist-meta { font-size: 10.5px; color: var(--dim); margin-top: 2px; letter-spacing: .2px; }
+  .hist-del {
+    padding: 3px 8px; font-size: 10.5px; font-weight: 600;
+    background: rgba(153, 27, 27, 0.5); border: 1px solid rgba(220, 38, 38, 0.6);
+    color: #fecaca; border-radius: 6px; cursor: pointer;
+  }
+  .hist-del:hover { background: rgba(220, 38, 38, 0.72); color: #fff; }
   .gl-row { display: grid; grid-template-columns: 1fr 1fr 24px; gap: 5px; margin-bottom: 5px; }
   .gl-row input { padding: 4px 7px; font-size: 11.5px; }
 
@@ -421,9 +460,10 @@
 
   <span class="tb-sep"></span>
 
-  <!-- group 4: warnings / glossary / export -->
+  <!-- group 4: warnings / glossary / history / export -->
   <div class="tb-group">
     <button id="btnWarn" class="warn-btn" style="display:none">预警: <span id="warnCount">0</span></button>
+    <button id="btnHistory" class="secondary">历史任务</button>
     <button id="btnGlossary" class="secondary">术语表</button>
     <select id="exportMode"><option value="mono">单语覆盖 (mono)</option><option value="dual_side">左右对照 (dual_side)</option><option value="dual_alt">逐页交替 (dual_alt)</option></select>
     <button id="btnExport" class="secondary" disabled>固化导出</button>
@@ -471,6 +511,17 @@
     <button class="primary" onclick="saveGlossary()">保存术语表</button>
   </div>
   <div id="glossaryStatus" style="font-size:11px;color:#94a3b8;margin-top:7px"></div>
+</div>
+<div id="historyDrawer">
+  <h3>
+    <span>历史任务（24h 自动清理）</span>
+    <span class="hist-actions">
+      <button class="secondary" onclick="loadHistory()">刷新</button>
+      <button class="secondary" onclick="closeHistory()">关闭</button>
+    </span>
+  </h3>
+  <div id="historyList"></div>
+  <div id="historyStatus" style="font-size:11px;color:#94a3b8;margin-top:8px"></div>
 </div>
 <section id="inspector">
   <div class="ins-col">
@@ -814,7 +865,8 @@ function expandTokenText(b, raw) {
       if (tok && tok.text) txt = txt.split(k).join(tok.text);
     }
   }
-  return txt;
+  // Orphan placeholders (hallucinated by an LLM, no protected-token mapping) are never shown.
+  return txt.replace(/\{\{KEEP_\d+\}\}/g, "");
 }
 function expandTypesetLines(b) {
   if (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) {
@@ -1317,6 +1369,7 @@ document.getElementById("btnStart").onclick = async () => {
     irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
     drawAllOverlays();
     setProgress(0, job.page_count);
+    rememberJob();
     setStatus(`底板就绪 (${job.page_count} 页)，正在启动翻译...`, "live");
 
     const donePages = new Set();
@@ -1373,6 +1426,175 @@ document.getElementById("btnExport").onclick = async () => {
     window.open(data.download_url, "_blank");
   } catch (err) { setStatus("导出异常: " + err.message, "err"); }
 };
+
+/* ================= W5-3: history drawer + refresh restore ================= */
+const LAST_JOB_KEY = "fidelpdf.lastJob";
+
+function rememberJob() {
+  try {
+    if (jobId) localStorage.setItem(LAST_JOB_KEY, JSON.stringify({ jobId, dstLang }));
+  } catch (err) { /* privacy mode / quota: restore is a convenience, not a contract */ }
+}
+function forgetJob() {
+  try { localStorage.removeItem(LAST_JOB_KEY); } catch (err) { /* ignore */ }
+}
+function readRememberedJob() {
+  try {
+    const raw = localStorage.getItem(LAST_JOB_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !obj.jobId) return null;
+    return { jobId: String(obj.jobId), dstLang: obj.dstLang ? String(obj.dstLang) : "zh" };
+  } catch (err) { return null; }
+}
+
+function openHistory() {
+  document.getElementById("warnPanel").classList.remove("open");
+  document.getElementById("glossaryDrawer").classList.remove("open");
+  document.getElementById("historyDrawer").classList.add("open");
+  loadHistory();
+}
+function closeHistory() { document.getElementById("historyDrawer").classList.remove("open"); }
+
+async function loadHistory() {
+  const list = document.getElementById("historyList");
+  const statusEl = document.getElementById("historyStatus");
+  statusEl.textContent = "正在读取历史任务...";
+  try {
+    const res = await fetch("/api/v1/jobs");
+    const data = await res.json();
+    if (!res.ok) { statusEl.textContent = "读取失败"; return; }
+    const jobs = data.jobs || [];
+    list.innerHTML = "";
+    if (!jobs.length) {
+      const empty = document.createElement("div");
+      empty.className = "hist-meta";
+      empty.textContent = "暂无历史任务";
+      list.appendChild(empty);
+      statusEl.textContent = "服务端 24 小时内无任务记录";
+      return;
+    }
+    for (const j of jobs) {
+      const row = document.createElement("div");
+      row.className = "hist-row" + (jobId && j.job_id === jobId ? " current" : "");
+      row.dataset.jobId = j.job_id;
+
+      const main = document.createElement("div");
+      main.className = "hist-main";
+      const nameEl = document.createElement("div");
+      nameEl.className = "hist-name";
+      nameEl.textContent = j.filename || j.job_id;
+      const metaEl = document.createElement("div");
+      metaEl.className = "hist-meta";
+      const when = new Date((j.updated_at || 0) * 1000);
+      const stamp = isNaN(when.getTime()) ? "-" : when.toLocaleString();
+      metaEl.textContent = `${j.page_count || 0} 页 · ${j.job_id} · ${stamp}`;
+      main.appendChild(nameEl); main.appendChild(metaEl);
+      main.onclick = () => openJob(j.job_id, (j.langs && j.langs[0]) || j.dst_lang || dstLang);
+
+      const del = document.createElement("button");
+      del.className = "hist-del";
+      del.textContent = "粉碎删除";
+      del.onclick = async (ev) => {
+        ev.stopPropagation();
+        await deleteJob(j.job_id);
+      };
+      row.appendChild(main); row.appendChild(del);
+      list.appendChild(row);
+    }
+    statusEl.textContent = `共 ${jobs.length} 个任务 · 超过 24 小时自动清理`;
+  } catch (err) {
+    statusEl.textContent = "读取异常: " + err.message;
+  }
+}
+
+async function deleteJob(targetId) {
+  const statusEl = document.getElementById("historyStatus");
+  statusEl.textContent = "正在粉碎 " + targetId + " ...";
+  try {
+    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(targetId)}`, { method: "DELETE" });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      statusEl.textContent = "删除失败: " + (body.message || res.status);
+      return;
+    }
+    if (jobId === targetId) {
+      resetToEmptyState();
+    }
+    statusEl.textContent = "已粉碎 " + targetId;
+    loadHistory();
+  } catch (err) { statusEl.textContent = "删除异常: " + err.message; }
+}
+
+function resetToEmptyState() {
+  if (activeES) { try { activeES.close(); } catch (err) { /* ignore */ } activeES = null; }
+  jobId = null; irDoc = null; selectedBlock = null; pagesMetaCache = [];
+  srcPdfDoc = null;
+  leftBody.innerHTML = "";
+  rightBody.innerHTML = "";
+  document.getElementById("inspector").classList.remove("open");
+  document.getElementById("btnExport").disabled = true;
+  document.getElementById("btnWarn").style.display = "none";
+  setProgress(0, 1);
+  dropzoneEl.classList.remove("hidden");
+  forgetJob();
+  setStatus("请拖入或选择 PDF 开始", "idle");
+}
+
+async function openJob(targetId, lang) {
+  const useLang = lang || "zh";
+  closeHistory();
+  if (activeES) { try { activeES.close(); } catch (err) { /* ignore */ } activeES = null; }
+  setStatus(`正在恢复任务 ${targetId}...`, "live");
+  try {
+    const irRes = await fetch(`/api/v1/jobs/${encodeURIComponent(targetId)}/ir?lang=${encodeURIComponent(useLang)}`);
+    if (!irRes.ok) {
+      forgetJob();
+      resetToEmptyState();
+      return setStatus("任务不存在或已被清理", "err");
+    }
+    const ir = await irRes.json();
+    jobId = targetId;
+    dstLang = useLang;
+    const sel = document.getElementById("dstLang");
+    if ([...sel.options].some(o => o.value === useLang)) sel.value = useLang;
+    irDoc = ir;
+    pagesMetaCache = (ir.pages || []).map(p => ({
+      page_index: p.page_index, width: p.width, height: p.height,
+      page_type: p.preflight ? p.preflight.page_type : "native",
+    }));
+    dropzoneEl.classList.add("hidden");
+    computeViewScale(pagesMetaCache);
+    buildPageContainers(pagesMetaCache, leftBody, "left", "source");
+    buildPageContainers(pagesMetaCache, rightBody, "right", "base");
+    drawAllOverlays();
+    document.getElementById("btnExport").disabled = false;
+    setProgress(1, 1);
+    rememberJob();
+    setStatus(`已恢复任务 ${targetId}（${pagesMetaCache.length} 页）`, "done");
+  } catch (err) {
+    forgetJob();
+    resetToEmptyState();
+    setStatus("恢复任务异常: " + err.message, "err");
+  }
+}
+
+document.getElementById("btnHistory").onclick = () => {
+  const drawer = document.getElementById("historyDrawer");
+  if (drawer.classList.contains("open")) { drawer.classList.remove("open"); return; }
+  openHistory();
+};
+
+async function restoreLastJob() {
+  const remembered = readRememberedJob();
+  if (!remembered) return;
+  try {
+    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(remembered.jobId)}/ir?lang=${encodeURIComponent(remembered.dstLang)}`);
+    if (!res.ok) { forgetJob(); return; }
+  } catch (err) { forgetJob(); return; }
+  await openJob(remembered.jobId, remembered.dstLang);
+}
+window.addEventListener("load", () => { restoreLastJob(); });
 </script>
 </body>
 </html>

@@ -201,8 +201,12 @@ def _build_lines_from_chars(
             non_mono_main = [c for c in prose_chars if c.font_family != "mono" and c.font_size >= fs_max - 0.5]
             mono_ratio = sum(1 for c in prose_chars if c.font_family == "mono") / max(len(prose_chars), 1)
             style_pool = non_mono_main if (non_mono_main and mono_ratio < 0.75) else prose_chars
-            maj_fam = Counter(c.font_family for c in style_pool).most_common(1)[0][0]
-            rep = next((c for c in style_pool if c.font_family == maj_fam), non_ws[0])
+            # In CJK documents (Word/WPS/LibreOffice), inline ASCII numbers/acronyms often fall back to a
+            # Western serif face (e.g. LiberationSerif) even when the document's CJK prose font is sans.
+            cjk_pool = [c for c in style_pool if _cjk_like(c.char)] if mono_ratio < 0.75 else []
+            fam_pool = cjk_pool if len(cjk_pool) >= 2 else style_pool
+            maj_fam = Counter(c.font_family for c in fam_pool).most_common(1)[0][0]
+            rep = next((c for c in fam_pool if c.font_family == maj_fam), non_ws[0])
             fs_med = statistics.median(c.font_size for c in style_pool)
             by_med = statistics.median(c.baseline_y for c in non_ws)
             bold_cnt = sum(1 for c in style_pool if c.is_bold)
@@ -842,9 +846,20 @@ def _detect_and_expand_right_aligned_columns(blocks: list[BlockIR]) -> None:
         if len(grp) < 4:
             continue
         x0s = [b.src_bbox[0] for b in grp]
+        x1s = [b.src_bbox[2] for b in grp]
+        # Chained clustering (3.5pt hops) can drift into a loose 6pt+ band of unrelated lines; a
+        # genuinely right-aligned column shares one tight right edge.
+        if (max(x1s) - min(x1s)) > 3.5:
+            continue
         med_x0 = statistics.median(x0s)
         mad_x0 = statistics.median(abs(x - med_x0) for x in x0s)
         if (max(x0s) - min(x0s)) < 12.0 or statistics.pstdev(x0s) < 6.0 or mad_x0 < 4.0:
+            continue
+        # A genuine right-aligned label column is ragged on the LEFT. If most members actually share
+        # one left edge they are ordinary left-aligned lines (list items, headings, contact rows)
+        # whose right edges merely coincide -- forcing "right" + a shared x1 would squeeze them.
+        left_edge_mode = max(sum(1 for y in x0s if abs(y - x) <= 4.0) for x in x0s)
+        if left_edge_mode / len(grp) >= 0.5:
             continue
         col_min_x0 = min(x0s)
         anchor_x1 = max(b.src_bbox[2] for b in grp)

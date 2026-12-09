@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -19,6 +23,91 @@ from fidelpdf.pdfium_guard import render_page_png
 from fidelpdf.pipeline import FidelPDFEngine, build_provider, serialize_ir_for_ui
 
 _STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+
+ENV_WORKSPACE_TTL_HOURS = "FIDELPDF_WORKSPACE_TTL_HOURS"
+_DEFAULT_TTL_HOURS = 24.0
+_TTL_SWEEP_INTERVAL_SECONDS = 3600.0
+
+
+def _job_is_workspace(p: Path) -> bool:
+    """A directory counts as a job when it holds a parsed IR or the uploaded PDF."""
+    if not p.is_dir() or p.name.startswith("."):
+        return False
+    return (p / "base_ir.json").is_file() or (p / "upload.pdf").is_file()
+
+
+def _job_langs(job_dir: Path) -> list[str]:
+    """Languages that already have a derived `ir_{lang}.json` in this workspace."""
+    out: list[str] = []
+    for f in job_dir.glob("ir_*.json"):
+        name = f.stem
+        if name.startswith("ir_"):
+            lang = name[3:]
+            if lang and lang not in out:
+                out.append(lang)
+    return sorted(out)
+
+
+def _job_meta(job_dir: Path) -> dict[str, Any]:
+    """Summarize one workspace directory for the history sidebar."""
+    page_count = 0
+    src_lang = "auto"
+    dst_lang: Optional[str] = None
+    base_ir = job_dir / "base_ir.json"
+    if base_ir.is_file():
+        try:
+            data = json.loads(base_ir.read_text(encoding="utf-8"))
+            pages = data.get("pages") or []
+            page_count = len(pages)
+            meta = data.get("doc_meta") or {}
+            src_lang = meta.get("source_lang") or "auto"
+            dst_lang = meta.get("target_lang")
+        except Exception:
+            page_count = 0
+    filename = "upload.pdf"
+    upload = job_dir / "upload.pdf"
+    if upload.is_file():
+        filename = upload.name
+    mtime = job_dir.stat().st_mtime
+    return {
+        "job_id": job_dir.name,
+        "filename": filename,
+        "page_count": page_count,
+        "src_lang": src_lang,
+        "dst_lang": dst_lang,
+        "langs": _job_langs(job_dir),
+        "created_at": round(mtime, 3),
+        "updated_at": round(mtime, 3),
+    }
+
+
+def cleanup_expired_workspaces(ws_root: Path, ttl_hours: float) -> list[str]:
+    """Physically delete job workspaces whose mtime is older than `ttl_hours`.
+
+    Hidden entries and non-directories are always ignored, so the workspace root's own
+    bookkeeping files survive. Returns the deleted job ids, sorted for deterministic logging.
+    """
+    root = Path(ws_root)
+    if ttl_hours <= 0 or not root.is_dir():
+        return []
+    cutoff = time.time() - ttl_hours * 3600.0
+    removed: list[str] = []
+    for entry in sorted(root.iterdir()):
+        if entry.name.startswith(".") or not entry.is_dir():
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+        if mtime >= cutoff:
+            continue
+        try:
+            shutil.rmtree(entry)
+            removed.append(entry.name)
+        except OSError:
+            continue
+    return removed
+
 
 
 class PatchIRRequest(BaseModel):
@@ -54,12 +143,48 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
     ws_root = Path(workspace_root)
     ws_root.mkdir(parents=True, exist_ok=True)
     engine = FidelPDFEngine()
-    app = FastAPI(title="FidelPDF Workbench API", version="1.2")
 
     # Per-job SSE event history + condition for replay + live in-memory IR cache
     event_logs: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     event_conds: dict[str, asyncio.Condition] = {}
     live_irs: dict[tuple[str, str], Any] = {}
+
+    def _ttl_hours() -> float:
+        raw = os.getenv(ENV_WORKSPACE_TTL_HOURS, str(_DEFAULT_TTL_HOURS))
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return _DEFAULT_TTL_HOURS
+
+    def _reap_expired() -> list[str]:
+        return cleanup_expired_workspaces(ws_root, _ttl_hours())
+
+    @contextlib.asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        """Hourly 24h-TTL sweep of stale workspaces; `FIDELPDF_WORKSPACE_TTL_HOURS<=0` disables it."""
+        stop = asyncio.Event()
+
+        async def _sweeper() -> None:
+            while not stop.is_set():
+                try:
+                    await asyncio.to_thread(_reap_expired)
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=_TTL_SWEEP_INTERVAL_SECONDS)
+                except asyncio.TimeoutError:
+                    continue
+
+        task = asyncio.create_task(_sweeper()) if _ttl_hours() > 0 else None
+        try:
+            yield
+        finally:
+            stop.set()
+            if task is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(task, timeout=5.0)
+
+    app = FastAPI(title="FidelPDF Workbench API", version="1.2", lifespan=_lifespan)
 
     async def push_event(job_id: str, ev: str, data: dict[str, Any]) -> None:
         event_logs.setdefault(job_id, []).append((ev, data))
@@ -84,6 +209,34 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         if _STATIC_INDEX.is_file():
             return HTMLResponse(_STATIC_INDEX.read_text(encoding="utf-8"))
         return HTMLResponse("<h1>FidelPDF Workbench</h1>")
+
+    @app.get("/api/v1/jobs")
+    async def list_jobs() -> dict[str, Any]:
+        """List historical job workspaces, newest activity first."""
+        jobs: list[dict[str, Any]] = []
+        try:
+            for entry in ws_root.iterdir():
+                if not _job_is_workspace(entry):
+                    continue
+                jobs.append(_job_meta(entry))
+        except OSError:
+            jobs = []
+        jobs.sort(key=lambda j: j["updated_at"], reverse=True)
+        return {"jobs": jobs}
+
+    @app.delete("/api/v1/jobs/{job_id}")
+    async def delete_job(job_id: str) -> dict[str, Any]:
+        """Shred one workspace directory and purge every in-memory trace of it."""
+        ws = _get_ws(job_id)
+        target = ws.root
+        if not target.is_dir():
+            raise FidelPDFError(ERR_JOB_NOT_FOUND, f"Job {job_id} not found", 404)
+        await asyncio.to_thread(shutil.rmtree, target, True)
+        event_logs.pop(job_id, None)
+        event_conds.pop(job_id, None)
+        for key in [k for k in live_irs if k[0] == job_id]:
+            live_irs.pop(key, None)
+        return {"deleted": job_id, "existed": True}
 
     @app.post("/api/v1/jobs")
     async def create_job(
