@@ -3,134 +3,513 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>FidelPDF 双栏微调工作台</title>
+<title>FidelPDF 活画布工作台</title>
 <style>
-  :root { --bg: #0f172a; --panel: #1e293b; --border: #334155; --accent: #38bdf8; --warn: #ef4444; --text: #f8fafc; }
+  :root {
+    --bg: #0b1120;
+    --surface: #111827;
+    --elevated: #1e293b;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(148, 163, 184, 0.30);
+    --text: #e8eef8;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --indigo: #6366f1;
+    --sky: #38bdf8;
+    --warn: #ef4444;
+    --ok: #22c55e;
+    --radius: 10px;
+    --shadow-lg: 0 18px 48px rgba(2, 6, 23, 0.72);
+    --grad: linear-gradient(135deg, #6366f1 0%, #38bdf8 100%);
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-  header { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; flex-shrink: 0; }
-  header h1 { font-size: 15px; margin: 0 8px 0 0; color: var(--accent); }
-  select, input, button, textarea { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; font-size: 12px; }
-  button { cursor: pointer; background: #0284c7; border-color: #0284c7; font-weight: 600; }
-  button:disabled { opacity: 0.45; cursor: not-allowed; }
-  button.secondary { background: #334155; border-color: #475569; }
-  button.warn-btn { background: #991b1b; border-color: #dc2626; }
-  label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #cbd5e1; cursor: pointer; user-select: none; }
-  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; min-height: 0; }
-  .pane { overflow: auto; padding: 14px; border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 16px; }
-  .page-wrap { position: relative; background: #fff; box-shadow: 0 6px 24px rgba(0,0,0,.45); flex-shrink: 0; }
-  .page-wrap img.page-img { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* ---- custom thin dark scrollbars ---- */
+  *::-webkit-scrollbar { width: 9px; height: 9px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.22);
+    border-radius: 99px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.42); background-clip: content-box; }
+  * { scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.24) transparent; }
+
+  /* ================= top bar ================= */
+  header {
+    position: relative;
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 14px 11px;
+    background: linear-gradient(180deg, #131c31 0%, var(--surface) 100%);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap; flex-shrink: 0;
+    box-shadow: 0 1px 0 rgba(255,255,255,0.03) inset;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; margin-right: 2px; user-select: none; }
+  .brand .mark {
+    width: 22px; height: 22px; border-radius: 7px;
+    background: var(--grad);
+    display: grid; place-items: center;
+    box-shadow: 0 2px 10px rgba(99, 102, 241, 0.45);
+  }
+  .brand .mark svg { width: 12px; height: 12px; display: block; }
+  .brand h1 { font-size: 14px; margin: 0; letter-spacing: .2px; font-weight: 650; color: #f1f5fb; }
+  .tb-sep { width: 1px; height: 22px; background: var(--border); flex-shrink: 0; }
+  .tb-group { display: flex; align-items: center; gap: 7px; }
+
+  /* ---- controls ---- */
+  select, input, button, textarea {
+    background: #0d1526; color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px; padding: 5px 9px; font-size: 12px;
+    font-family: inherit;
+    transition: border-color .14s, background .14s, box-shadow .14s;
+  }
+  select:hover, input:hover, textarea:hover { border-color: rgba(148,163,184,0.44); }
+  select:focus, input:focus, textarea:focus {
+    outline: none; border-color: rgba(99,102,241,0.85);
+    box-shadow: 0 0 0 3px rgba(99,102,241,0.16);
+  }
+  button {
+    cursor: pointer; font-weight: 600; letter-spacing: .1px;
+    background: var(--elevated); border-color: var(--border-strong);
+  }
+  button:hover:not(:disabled) { background: #253449; border-color: rgba(148,163,184,0.5); }
+  button:disabled { opacity: .42; cursor: not-allowed; }
+  button.primary {
+    background: var(--grad); border: none; color: #fff;
+    box-shadow: 0 4px 16px rgba(79, 106, 243, 0.38);
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); box-shadow: 0 6px 20px rgba(79,106,243,0.5); }
+  button.secondary { background: var(--elevated); border-color: var(--border-strong); }
+  button.warn-btn {
+    background: linear-gradient(135deg, #991b1b, #dc2626);
+    border: none; color: #fff;
+    box-shadow: 0 4px 14px rgba(220, 38, 38, 0.35);
+  }
+  label.chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #c3cfdf; cursor: pointer; user-select: none; }
+  label.chk input[type=checkbox] { accent-color: var(--indigo); width: 13px; height: 13px; cursor: pointer; }
+
+  /* ---- decorative file pill (native input kept, fully hidden) ---- */
+  .file-pill {
+    position: relative; display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 11px; border-radius: 99px;
+    background: #0d1526; border: 1px dashed rgba(148,163,184,0.38);
+    color: var(--muted); font-size: 12px; cursor: pointer; max-width: 260px;
+    transition: border-color .14s, color .14s, background .14s;
+  }
+  .file-pill:hover { border-color: rgba(99,102,241,0.7); color: #dce6f5; background: #101a2e; }
+  .file-pill.has-file { border-style: solid; border-color: rgba(99,102,241,0.55); color: #dbeafe; }
+  .file-pill svg { width: 13px; height: 13px; flex-shrink: 0; opacity: .75; }
+  .file-pill .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-pill .fsize { color: var(--dim); font-size: 11px; flex-shrink: 0; }
+  #pdfFile {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    opacity: 0; cursor: pointer; pointer-events: none;
+  }
+
+  /* ---- segmented zoom capsule ---- */
+  .seg {
+    display: inline-flex; align-items: center;
+    background: #0d1526; border: 1px solid var(--border-strong);
+    border-radius: 8px; overflow: hidden;
+  }
+  .seg > * { border: none !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+  .seg > * + * { border-left: 1px solid var(--border) !important; }
+  .seg button { padding: 5px 9px; font-weight: 600; color: var(--muted); }
+  .seg button:hover:not(:disabled) { background: var(--elevated) !important; color: var(--text); }
+  .seg select { padding: 5px 7px; font-size: 11.5px; }
+
+  /* ---- 3px progress bar + breathing status lamp ---- */
+  .tb-progress {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+    background: rgba(148,163,184,0.10); overflow: hidden;
+  }
+  .tb-progress > i {
+    display: block; height: 100%; width: 0%;
+    background: var(--grad);
+    transition: width .32s cubic-bezier(.4,0,.2,1);
+    box-shadow: 0 0 12px rgba(99,102,241,0.85);
+  }
+  .tb-status {
+    position: absolute; left: 14px; bottom: 5px;
+    display: flex; align-items: center; gap: 7px;
+    padding: 2px 10px 2px 8px; border-radius: 99px;
+    background: rgba(13, 21, 38, 0.92);
+    border: 1px solid var(--border);
+    font-size: 11.5px; color: var(--muted);
+    max-width: min(560px, 46vw);
+    pointer-events: none;
+  }
+  .tb-status .lamp {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--sky); flex-shrink: 0;
+    box-shadow: 0 0 0 0 rgba(56,189,248,0.55);
+    animation: breathe 2.4s ease-in-out infinite;
+  }
+  .tb-status.live .lamp { background: var(--sky); }
+  .tb-status.done .lamp { background: var(--ok); animation: none; box-shadow: 0 0 8px rgba(34,197,94,0.7); }
+  .tb-status.err .lamp { background: var(--warn); animation: none; box-shadow: 0 0 8px rgba(239,68,68,0.75); }
+  .tb-status.idle .lamp { background: var(--dim); animation: none; }
+  @keyframes breathe {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(56,189,248,0.5); opacity: 1; }
+    50% { box-shadow: 0 0 0 5px rgba(56,189,248,0.0); opacity: .55; }
+  }
+  #status { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header { padding-bottom: 27px; }
+
+  /* ================= main / panes ================= */
+  main {
+    position: relative;
+    flex: 1; display: grid; grid-template-columns: 1fr 1fr;
+    overflow: hidden; min-height: 0;
+    background-image: radial-gradient(rgba(148,163,184,0.13) 1px, transparent 1px);
+    background-size: 22px 22px;
+    background-position: 0 0;
+  }
+  .pane {
+    overflow: auto; position: relative;
+    display: flex; flex-direction: column; align-items: center;
+    min-height: 0;
+  }
+  .pane + .pane { border-left: 1px solid var(--border); }
+  .pane-head {
+    position: sticky; top: 0; z-index: 40;
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 12px; width: 100%;
+    background: rgba(17, 24, 39, 0.80);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    font-size: 11.5px; color: var(--muted); letter-spacing: .3px;
+    flex-shrink: 0;
+  }
+  .pane-head .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--sky); flex-shrink: 0; }
+  .pane-head.right .dot { background: var(--indigo); }
+  .pane-body {
+    display: flex; flex-direction: column; align-items: center;
+    gap: 18px; padding: 18px 14px 40px; width: 100%;
+  }
+  .page-wrap {
+    position: relative; background: #fff; flex-shrink: 0;
+    box-shadow: 0 10px 34px rgba(2, 6, 23, 0.62), 0 0 0 1px rgba(148,163,184,0.16);
+    border-radius: 3px;
+  }
+  .page-wrap img.page-img,
+  .page-wrap canvas.page-canvas {
+    display: block; width: 100%; height: 100%;
+    user-select: none; -webkit-user-drag: none;
+    border-radius: 3px;
+  }
+  .page-badge {
+    position: absolute; left: 7px; top: 7px; z-index: 20;
+    padding: 1px 7px; border-radius: 5px;
+    background: rgba(11, 17, 32, 0.72);
+    color: #cbd5e1; font-size: 10.5px; font-weight: 600;
+    letter-spacing: .4px; pointer-events: none;
+    backdrop-filter: blur(4px);
+    border: 1px solid rgba(148,163,184,0.22);
+  }
   .overlay-layer { position: absolute; inset: 0; pointer-events: none; }
-  .src-box { position: absolute; border: 1px solid transparent; transition: background .1s, border-color .1s; pointer-events: auto; cursor: pointer; }
-  .src-box:hover { border-color: rgba(56,189,248,0.65); background: rgba(56,189,248,0.12); }
-  .src-box.active { border-color: #0284c7; background: rgba(56,189,248,0.22); }
-  .dst-box { position: absolute; border: 1px solid transparent; background: rgba(255,255,255,0.005); color: #111; pointer-events: auto; cursor: move; overflow: visible; user-select: none; }
-  .show-boxes .dst-box { border: 1px dashed rgba(56,189,248,0.28); }
-  .dst-box:hover { border: 1px solid rgba(56,189,248,0.85); z-index: 15; background: rgba(255,255,255,0.92); }
-  .dst-box.warn { border: 1px dashed rgba(239,68,68,0.55); }
+  .src-box {
+    position: absolute; border: 1px solid transparent;
+    transition: background .1s, border-color .1s;
+    pointer-events: auto; cursor: pointer;
+  }
+  .src-box:hover { border-color: rgba(56,189,248,0.7); background: rgba(56,189,248,0.12); }
+  .src-box.active { border-color: #38bdf8; background: rgba(56,189,248,0.22); }
+  .dst-box {
+    position: absolute; border: 1px solid transparent;
+    background: rgba(255,255,255,0.005); color: #111;
+    pointer-events: auto; cursor: move; overflow: visible; user-select: none;
+  }
+  .show-boxes .dst-box { border: 1px dashed rgba(99,102,241,0.42); }
+  .dst-box:hover { border: 1px solid rgba(99,102,241,0.9); z-index: 15; background: rgba(255,255,255,0.92); }
+  .dst-box.warn { border: 1px dashed rgba(239,68,68,0.6); }
   .show-boxes .dst-box.warn { background: rgba(254,226,226,0.22); }
   .dst-box.locked { border: 1px dotted transparent; }
   .show-boxes .dst-box.locked { border-color: #16a34a; background: rgba(220,252,231,0.16); }
-  .dst-box.selected { border: 1.5px solid #0284c7 !important; background: rgba(224,242,254,0.92) !important; z-index: 30; }
-  .dst-text-preview { width: 100%; height: 100%; overflow: hidden; white-space: pre; line-height: 1.15; padding: 0; }
-  .handle { position: absolute; width: 8px; height: 8px; background: #0284c7; border: 1px solid #fff; border-radius: 2px; display: none; }
+  .dst-box.selected { border: 1.5px solid #6366f1 !important; background: rgba(224,242,254,0.94) !important; z-index: 30; }
+  .dst-text-preview {
+    width: 100%; height: 100%; overflow: hidden;
+    white-space: pre; line-height: 1.15; padding: 0;
+  }
+  .dst-text-preview .sp-b { font-weight: 700; }
+  .dst-text-preview .sp-i { font-style: italic; }
+  /* 8 white-bordered shadowed dots */
+  .handle {
+    position: absolute; width: 9px; height: 9px;
+    background: #fff; border: 1.5px solid #6366f1;
+    border-radius: 50%; display: none;
+    box-shadow: 0 1px 4px rgba(2,6,23,0.5);
+  }
   .dst-box.selected .handle { display: block; }
-  .h-nw { left: -4px; top: -4px; cursor: nwse-resize; } .h-ne { right: -4px; top: -4px; cursor: nesw-resize; }
-  .h-sw { left: -4px; bottom: -4px; cursor: nesw-resize; } .h-se { right: -4px; bottom: -4px; cursor: nwse-resize; }
-  .h-n { left: 50%; top: -4px; margin-left: -4px; cursor: ns-resize; }
-  .h-s { left: 50%; bottom: -4px; margin-left: -4px; cursor: ns-resize; }
-  .h-w { left: -4px; top: 50%; margin-top: -4px; cursor: ew-resize; }
-  .h-e { right: -4px; top: 50%; margin-top: -4px; cursor: ew-resize; }
-  #warnPanel { display: none; position: fixed; right: 12px; top: 52px; width: 320px; max-height: 62vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 32px rgba(0,0,0,.6); z-index: 200; padding: 8px; }
-  #warnPanel.open { display: block; }
-  #warnPanel h3 { margin: 2px 4px 8px; font-size: 12px; color: #fca5a5; font-weight: 600; }
-  .warn-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 6px; border-radius: 5px; font-size: 11px; color: #cbd5e1; cursor: pointer; }
-  .warn-item:hover { background: #0f172a; }
-  .warn-item .wtag { color: #f87171; font-size: 10px; }
-  .warn-page-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 4px 2px; border-top: 1px solid var(--border); margin-top: 4px; font-size: 11px; color: #94a3b8; }
-  #glossaryDrawer { display: none; position: fixed; right: 12px; top: 52px; width: 380px; max-height: 70vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 32px rgba(0,0,0,.6); z-index: 210; padding: 10px; }
-  #glossaryDrawer.open { display: block; }
-  #glossaryDrawer h3 { margin: 0 0 8px; font-size: 12px; color: var(--accent); font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
-  .gl-row { display: grid; grid-template-columns: 1fr 1fr 22px; gap: 4px; margin-bottom: 4px; }
-  .gl-row input { padding: 3px 6px; font-size: 11px; }
-  #inspector { display: none; background: var(--panel); border-top: 1px solid var(--border); padding: 10px 14px; gap: 12px; align-items: stretch; flex-shrink: 0; }
-  #inspector.open { display: grid; grid-template-columns: 1fr 1.3fr auto; }
+  .h-nw { left: -5px; top: -5px; cursor: nwse-resize; } .h-ne { right: -5px; top: -5px; cursor: nesw-resize; }
+  .h-sw { left: -5px; bottom: -5px; cursor: nesw-resize; } .h-se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+  .h-n { left: 50%; top: -5px; margin-left: -4.5px; cursor: ns-resize; }
+  .h-s { left: 50%; bottom: -5px; margin-left: -4.5px; cursor: ns-resize; }
+  .h-w { left: -5px; top: 50%; margin-top: -4.5px; cursor: ew-resize; }
+  .h-e { right: -5px; top: 50%; margin-top: -4.5px; cursor: ew-resize; }
+
+  /* ================= empty state dropzone ================= */
+  #dropzone {
+    position: absolute; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px;
+    background: radial-gradient(ellipse at 50% 40%, rgba(99,102,241,0.10), transparent 62%);
+  }
+  #dropzone.hidden { display: none; }
+  #dropzone.dragover .dz-card { border-color: rgba(56,189,248,0.9); background: rgba(30,41,59,0.92); transform: translateY(-2px); }
+  .dz-card {
+    width: min(520px, 92%); padding: 38px 30px 32px;
+    text-align: center;
+    background: rgba(17, 24, 39, 0.72);
+    border: 1.5px dashed rgba(148,163,184,0.32);
+    border-radius: 18px;
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-lg);
+    transition: border-color .18s, background .18s, transform .18s;
+  }
+  .dz-icon {
+    width: 58px; height: 58px; margin: 0 auto 16px;
+    border-radius: 16px; display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(99,102,241,0.26), rgba(56,189,248,0.22));
+    border: 1px solid rgba(148,163,184,0.22);
+  }
+  .dz-icon svg { width: 26px; height: 26px; }
+  .dz-card h2 { margin: 0 0 7px; font-size: 16px; font-weight: 650; color: #eef3fb; }
+  .dz-card p { margin: 0 0 18px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+  .dz-card .dz-pick {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 9px 20px; border-radius: 9px; cursor: pointer;
+    background: var(--grad); color: #fff; font-size: 12.5px; font-weight: 650;
+    box-shadow: 0 6px 22px rgba(79,106,243,0.42);
+    position: relative;
+  }
+  .dz-card .dz-pick:hover { filter: brightness(1.08); }
+  .dz-file {
+    margin-top: 16px; font-size: 12px; color: #cbd5e1;
+    display: none; align-items: center; justify-content: center; gap: 8px;
+    padding: 7px 12px; border-radius: 8px;
+    background: rgba(13,21,38,0.8); border: 1px solid var(--border);
+  }
+  .dz-file.on { display: inline-flex; }
+  .dz-file .fsize { color: var(--dim); font-size: 11px; }
+  .dz-hint { margin-top: 14px; font-size: 11px; color: var(--dim); }
+
+  /* ================= frosted overlays ================= */
+  #warnPanel, #glossaryDrawer {
+    display: none; position: fixed; right: 14px; top: 78px;
+    background: rgba(17, 24, 39, 0.82);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    box-shadow: var(--shadow-lg);
+    z-index: 200; padding: 12px;
+  }
+  #warnPanel { width: 330px; max-height: 64vh; overflow-y: auto; }
+  #warnPanel.open, #glossaryDrawer.open { display: block; }
+  #warnPanel h3, #glossaryDrawer h3 {
+    margin: 0 2px 10px; font-size: 12px; font-weight: 650;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  #warnPanel h3 { color: #fca5a5; }
+  #glossaryDrawer h3 { color: #a5b4fc; }
+  .warn-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 5px 7px; border-radius: 7px; font-size: 11.5px;
+    color: #cbd5e1; cursor: pointer;
+  }
+  .warn-item:hover { background: rgba(99,102,241,0.14); }
+  .warn-item .wtag { color: #fca5a5; font-size: 10px; text-align: right; }
+  .warn-page-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 8px 4px 3px; margin-top: 5px;
+    border-top: 1px solid var(--border);
+    font-size: 11px; color: var(--dim);
+  }
+  .warn-page-row:first-child { border-top: none; margin-top: 0; }
+  #glossaryDrawer { width: 390px; max-height: 72vh; overflow-y: auto; }
+  .gl-row { display: grid; grid-template-columns: 1fr 1fr 24px; gap: 5px; margin-bottom: 5px; }
+  .gl-row input { padding: 4px 7px; font-size: 11.5px; }
+
+  /* ================= inspector ================= */
+  #inspector {
+    display: none;
+    background: linear-gradient(180deg, #131c31, var(--surface));
+    border-top: 1px solid var(--border);
+    padding: 10px 14px; gap: 12px; align-items: stretch;
+    flex-shrink: 0;
+  }
+  #inspector.open { display: grid; grid-template-columns: 1fr 1.25fr auto; }
   .ins-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .ins-label { font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; gap: 8px; }
-  #insSrc { flex: 1; background: #0f172a; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; color: #cbd5e1; overflow-y: auto; max-height: 76px; white-space: pre-wrap; }
-  #insText { flex: 1; min-height: 64px; max-height: 82px; resize: vertical; font-family: inherit; line-height: 1.35; }
+  .ins-label {
+    font-size: 10.5px; color: var(--dim);
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    letter-spacing: .2px;
+  }
+  #insSrc {
+    flex: 1; background: #0d1526; border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 9px; font-size: 12px;
+    color: #b8c6da; overflow-y: auto; max-height: 78px;
+    white-space: pre-wrap; line-height: 1.45;
+  }
+  #insText { flex: 1; min-height: 64px; max-height: 84px; resize: vertical; line-height: 1.4; }
   .ins-tools { display: flex; flex-direction: column; gap: 6px; justify-content: center; }
   .tool-row { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
-  #status { font-size: 12px; color: #94a3b8; margin-left: auto; }
+  .ins-tools .tgroup {
+    display: flex; align-items: center; gap: 4px;
+    padding: 4px 6px; border-radius: 8px;
+    background: rgba(13, 21, 38, 0.7);
+    border: 1px solid var(--border);
+  }
+  .ins-tools .tgroup > span.tl { font-size: 10px; color: var(--dim); margin-right: 2px; letter-spacing: .3px; }
+  .ins-tools .tgroup button { padding: 3px 7px; font-size: 11px; font-weight: 600; }
+  .ins-tools .tgroup button.primary { padding: 3px 9px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>FidelPDF 活画布</h1>
-  <input type="file" id="pdfFile" accept=".pdf" />
-  <select id="dstLang"><option value="zh">译为中文 (zh)</option><option value="en">Translate to English (en)</option><option value="de">Deutsch (de)</option><option value="ja">日本語 (ja)</option><option value="ko">한국어 (ko)</option><option value="fr">Français (fr)</option><option value="es">Español (es)</option><option value="ru">Русский (ru)</option><option value="ar">العربية (ar)</option></select>
-  <select id="preset"><option value="general">通用文档</option><option value="brochure_manual">外贸画册/说明书</option><option value="academic">学术论文</option><option value="contract_finance">合同/财报</option></select>
-  <input type="text" id="pagesSpec" placeholder="页码如 1-3 (可选)" style="width:110px" />
-  <button id="btnStart">解析并翻译</button>
-  <button class="secondary" onclick="adjustZoom(-0.2)">−</button>
-  <select id="zoomSelect"><option value="fit">适应栏宽</option><option value="1.0">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2.0">200%</option></select>
-  <button class="secondary" onclick="adjustZoom(0.2)">+</button>
-  <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
-  <button id="btnWarn" class="warn-btn" style="display:none">预警: <span id="warnCount">0</span></button>
-  <button id="btnGlossary" class="secondary">术语表</button>
-  <select id="exportMode"><option value="mono">单语覆盖 (mono)</option><option value="dual_side">左右对照 (dual_side)</option><option value="dual_alt">逐页交替 (dual_alt)</option></select>
-  <button id="btnExport" class="secondary" disabled>1秒固化导出</button>
-  <span id="status">请上传 PDF 开始</span>
+  <!-- group 1: brand + file pill -->
+  <div class="tb-group">
+    <div class="brand">
+      <span class="mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M4 6h10M4 12h16M4 18h7"/></svg>
+      </span>
+      <h1>FidelPDF</h1>
+    </div>
+    <label class="file-pill" id="filePill" title="选择一个 PDF 文件">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+      <span class="fname" id="fileName">选择 PDF…</span>
+      <span class="fsize" id="fileSize"></span>
+      <input type="file" id="pdfFile" accept=".pdf" />
+    </label>
+  </div>
+
+  <span class="tb-sep"></span>
+
+  <!-- group 2: language / preset / pages + primary action -->
+  <div class="tb-group">
+    <select id="dstLang"><option value="zh">译为中文 (zh)</option><option value="en">Translate to English (en)</option><option value="de">Deutsch (de)</option><option value="ja">日本語 (ja)</option><option value="ko">한국어 (ko)</option><option value="fr">Français (fr)</option><option value="es">Español (es)</option><option value="ru">Русский (ru)</option><option value="ar">العربية (ar)</option></select>
+    <select id="preset"><option value="general">通用文档</option><option value="brochure_manual">外贸画册/说明书</option><option value="academic">学术论文</option><option value="contract_finance">合同/财报</option></select>
+    <input type="text" id="pagesSpec" placeholder="页码 1-3" style="width:96px" />
+    <button id="btnStart" class="primary">解析并翻译</button>
+  </div>
+
+  <span class="tb-sep"></span>
+
+  <!-- group 3: zoom segment + render toggles -->
+  <div class="tb-group">
+    <div class="seg">
+      <button onclick="adjustZoom(-0.2)" title="缩小">−</button>
+      <select id="zoomSelect"><option value="fit">适应</option><option value="1.0">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2.0">200%</option></select>
+      <button onclick="adjustZoom(0.2)" title="放大">+</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="chkVectorLeft" checked />原稿矢量渲染</label>
+    <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
+  </div>
+
+  <span class="tb-sep"></span>
+
+  <!-- group 4: warnings / glossary / export -->
+  <div class="tb-group">
+    <button id="btnWarn" class="warn-btn" style="display:none">预警: <span id="warnCount">0</span></button>
+    <button id="btnGlossary" class="secondary">术语表</button>
+    <select id="exportMode"><option value="mono">单语覆盖 (mono)</option><option value="dual_side">左右对照 (dual_side)</option><option value="dual_alt">逐页交替 (dual_alt)</option></select>
+    <button id="btnExport" class="secondary" disabled>固化导出</button>
+  </div>
+
+  <div class="tb-progress"><i id="progressFill"></i></div>
+  <div class="tb-status idle" id="statusCapsule"><span class="lamp" id="statusLamp"></span><span id="status">请拖入或选择 PDF 开始</span></div>
 </header>
 <main id="workspaceMain">
-  <div class="pane" id="leftPane"></div>
-  <div class="pane" id="rightPane"></div>
+  <div id="dropzone">
+    <div class="dz-card" id="dzCard">
+      <div class="dz-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#a5b4fc" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M12 3v13"/><path d="m7 8 5-5 5 5"/>
+        </svg>
+      </div>
+      <h2>拖入 PDF，开始手术级翻译</h2>
+      <p>整窗拖放或点击下方按钮选择文件。<br />解析后左侧显示原稿、右侧为可直接拖拽编辑的译文活画布。</p>
+      <label class="dz-pick">
+        选择 PDF 文件
+        <input type="file" id="dzFile" accept=".pdf" style="position:absolute;inset:0;opacity:0;cursor:pointer" />
+      </label>
+      <div class="dz-file" id="dzFileName"></div>
+      <div class="dz-hint">支持本地离线处理 · 零外发 · 单文件 PDF</div>
+    </div>
+  </div>
+  <div class="pane" id="leftPane">
+    <div class="pane-head"><span class="dot"></span>原稿视图</div>
+    <div class="pane-body" id="leftBody"></div>
+  </div>
+  <div class="pane" id="rightPane">
+    <div class="pane-head right"><span class="dot"></span>译文活画布</div>
+    <div class="pane-body" id="rightBody"></div>
+  </div>
 </main>
 <div id="warnPanel">
-  <h3>排版与翻译预警清单</h3>
+  <h3><span>排版与翻译预警清单</span><button class="secondary" onclick="document.getElementById('warnPanel').classList.remove('open')">关闭</button></h3>
   <div id="warnList"></div>
 </div>
 <div id="glossaryDrawer">
   <h3><span>术语表（保存后重译生效）</span><button class="secondary" onclick="closeGlossary()">关闭</button></h3>
   <div id="glossaryRows"></div>
-  <div class="tool-row" style="margin-top:8px">
+  <div class="tool-row" style="margin-top:9px">
     <button class="secondary" onclick="addGlossaryRow('', '')">新增条目</button>
-    <button onclick="saveGlossary()">保存术语表</button>
+    <button class="primary" onclick="saveGlossary()">保存术语表</button>
   </div>
-  <div id="glossaryStatus" style="font-size:11px;color:#94a3b8;margin-top:6px"></div>
+  <div id="glossaryStatus" style="font-size:11px;color:#94a3b8;margin-top:7px"></div>
 </div>
 <section id="inspector">
   <div class="ins-col">
-    <div class="ins-label"><span id="insId" style="color:#38bdf8;font-weight:600">未选中</span><span id="insMeta"></span></div>
+    <div class="ins-label"><span id="insId" style="color:#a5b4fc;font-weight:650">未选中</span><span id="insMeta"></span></div>
     <div id="insSrc"></div>
   </div>
   <div class="ins-col">
-    <div class="ins-label"><span>译文内容（可直接编辑，Cmd/Ctrl+Enter 应用）</span><button onclick="applyInspectorText()">应用文本</button></div>
+    <div class="ins-label"><span>译文内容（可直接编辑，Cmd/Ctrl+Enter 应用）</span><button class="secondary" onclick="applyInspectorText()">应用文本</button></div>
     <textarea id="insText"></textarea>
   </div>
   <div class="ins-tools">
-    <div class="tool-row">
-      <button class="secondary" onclick="adjustFont(-0.5)">字号-</button>
-      <button class="secondary" onclick="adjustFont(0.5)">字号+</button>
-      <button class="secondary" onclick="adjustLH(-0.08)">行距-</button>
-      <button class="secondary" onclick="adjustLH(0.08)">行距+</button>
+    <div class="tgroup">
+      <span class="tl">字体行距</span>
+      <button class="secondary" onclick="adjustFont(-0.5)">A−</button>
+      <button class="secondary" onclick="adjustFont(0.5)">A+</button>
+      <button class="secondary" onclick="adjustLH(-0.08)">行−</button>
+      <button class="secondary" onclick="adjustLH(0.08)">行+</button>
+    </div>
+    <div class="tgroup">
+      <span class="tl">对齐</span>
       <button class="secondary" onclick="setAlign('left')">左</button>
       <button class="secondary" onclick="setAlign('center')">中</button>
       <button class="secondary" onclick="setAlign('right')">右</button>
     </div>
-    <div class="tool-row">
+    <div class="tgroup">
+      <span class="tl">微调</span>
       <button class="secondary" onclick="nudgeBlock(-4,0,0,0)">←</button>
       <button class="secondary" onclick="nudgeBlock(0,-4,0,0)">↑</button>
       <button class="secondary" onclick="nudgeBlock(0,4,0,0)">↓</button>
       <button class="secondary" onclick="nudgeBlock(4,0,0,0)">→</button>
-      <button class="secondary" onclick="nudgeBlock(0,0,-8,0)">宽-</button>
-      <button class="secondary" onclick="nudgeBlock(0,0,8,0)">宽+</button>
-      <button class="secondary" onclick="nudgeBlock(0,0,0,-4)">高-</button>
-      <button class="secondary" onclick="nudgeBlock(0,0,0,4)">高+</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,-8,0)">W−</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,8,0)">W+</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,0,-4)">H−</button>
+      <button class="secondary" onclick="nudgeBlock(0,0,0,4)">H+</button>
     </div>
-    <div class="tool-row">
-      <button class="secondary" onclick="toggleLock()">锁定恢复原文</button>
-      <button onclick="retranslateSelected()">AI重译</button>
+    <div class="tgroup">
+      <span class="tl">操作</span>
+      <button class="secondary" onclick="toggleLock()">锁定原文</button>
+      <button class="primary" onclick="retranslateSelected()">AI 重译</button>
       <button class="secondary" onclick="resetAutoFit()">自动排版</button>
       <button class="secondary" onclick="closeInspector()">关闭</button>
     </div>
@@ -140,9 +519,13 @@
 const IMG_SCALE = 2.0;
 let viewScale = 1.0, zoomMode = "fit", pagesMetaCache = [];
 let jobId = null, dstLang = "zh", irDoc = null, selectedBlock = null, warnCursor = 0, activeES = null;
+let srcPdfDoc = null, pdfjsLib = null, pdfjsTried = false, totalPagesForProgress = 0, donePagesCount = 0;
 const leftPane = document.getElementById("leftPane");
 const rightPane = document.getElementById("rightPane");
+const leftBody = document.getElementById("leftBody");
+const rightBody = document.getElementById("rightBody");
 const mainEl = document.getElementById("workspaceMain");
+const dropzoneEl = document.getElementById("dropzone");
 let syncingScroll = false;
 leftPane.onscroll = () => { if (!syncingScroll) { syncingScroll = true; rightPane.scrollTop = leftPane.scrollTop; rightPane.scrollLeft = leftPane.scrollLeft; syncingScroll = false; } };
 rightPane.onscroll = () => { if (!syncingScroll) { syncingScroll = true; leftPane.scrollTop = rightPane.scrollTop; leftPane.scrollLeft = rightPane.scrollLeft; syncingScroll = false; } };
@@ -150,7 +533,242 @@ rightPane.onscroll = () => { if (!syncingScroll) { syncingScroll = true; leftPan
 document.getElementById("chkBoxes").onchange = (e) => {
   mainEl.classList.toggle("show-boxes", e.target.checked);
 };
+document.getElementById("chkVectorLeft").onchange = () => { syncVectorViews(); };
 
+/* ---------------- status capsule + progress ---------------- */
+function setStatus(msg, mode) {
+  const el = document.getElementById("status");
+  el.textContent = msg;
+  const cap = document.getElementById("statusCapsule");
+  if (mode) cap.className = "tb-status " + mode;
+  if (!mode) cap.className = "tb-status live";
+}
+function setProgress(done, total) {
+  totalPagesForProgress = total || totalPagesForProgress;
+  donePagesCount = done;
+  const pct = totalPagesForProgress > 0 ? Math.min(100, Math.round((done / totalPagesForProgress) * 100)) : 0;
+  document.getElementById("progressFill").style.width = pct + "%";
+}
+
+/* ---------------- file pill / dropzone ---------------- */
+function fmtSize(bytes) {
+  if (!bytes) return "";
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / 1024 / 1024).toFixed(2) + " MB";
+}
+function wireFileInput() {
+  const input = document.getElementById("pdfFile");
+  input.addEventListener("change", () => {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    const pill = document.getElementById("filePill");
+    document.getElementById("fileName").textContent = f.name;
+    document.getElementById("fileSize").textContent = fmtSize(f.size);
+    pill.classList.add("has-file");
+    const dz = document.getElementById("dzFileName");
+    dz.className = "dz-file on";
+    dz.innerHTML = "";
+    const nm = document.createElement("span"); nm.textContent = f.name;
+    const sz = document.createElement("span"); sz.className = "fsize"; sz.textContent = fmtSize(f.size);
+    dz.appendChild(nm); dz.appendChild(sz);
+    setStatus("已选择 " + f.name + "，点击「解析并翻译」", "idle");
+  });
+  const dz = document.getElementById("dzFile");
+  if (dz) {
+    dz.addEventListener("change", () => {
+      const f = dz.files && dz.files[0];
+      if (!f) return;
+      try {
+        const dt = new DataTransfer();
+        dt.items.add(f);
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change"));
+      } catch (err) {
+        document.getElementById("fileName").textContent = f.name;
+        document.getElementById("fileSize").textContent = fmtSize(f.size);
+      }
+    });
+  }
+  let dragDepth = 0;
+  const hasDraggedFiles = (e) => {
+    const types = e.dataTransfer && e.dataTransfer.types;
+    return !!(types && Array.from(types).includes("Files"));
+  };
+  window.addEventListener("dragenter", (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    dropzoneEl.classList.remove("hidden");
+    dropzoneEl.classList.add("dragover");
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dropzoneEl.classList.remove("hidden");
+    dropzoneEl.classList.add("dragover");
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (!hasDraggedFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      dropzoneEl.classList.remove("dragover");
+      if (pagesMetaCache.length > 0) dropzoneEl.classList.add("hidden");
+    }
+  });
+  window.addEventListener("drop", (e) => {
+    dragDepth = 0;
+    dropzoneEl.classList.remove("dragover");
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    const f = [...(e.dataTransfer.files || [])].find(x => /\.pdf$/i.test(x.name));
+    if (!f) {
+      if (pagesMetaCache.length > 0) dropzoneEl.classList.add("hidden");
+      return;
+    }
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(f);
+      input.files = dt.files;
+    } catch (err) { /* older engines: fall through to the change handler */ }
+    input.dispatchEvent(new Event("change"));
+    if (pagesMetaCache.length > 0) dropzoneEl.classList.add("hidden");
+  });
+}
+wireFileInput();
+
+/* ---------------- PDF.js progressive vector renderer ---------------- */
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms)),
+  ]);
+}
+async function loadPdfJs() {
+  if (pdfjsLib) return pdfjsLib;
+  if (pdfjsTried) return null;
+  pdfjsTried = true;
+  const candidates = [
+    "/static/pdfjs/pdf.mjs",
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.mjs",
+  ];
+  for (const url of candidates) {
+    try {
+      const mod = await withTimeout(import(/* webpackIgnore: true */ url), 3500);
+      if (mod && typeof mod.getDocument === "function") {
+        pdfjsLib = mod;
+        if (mod.GlobalWorkerOptions) {
+          try {
+            mod.GlobalWorkerOptions.workerSrc = url.replace(/pdf\.mjs.*$/, "pdf.worker.mjs");
+          } catch (err) { /* worker-less fallback is fine */ }
+        }
+        return mod;
+      }
+    } catch (err) { /* offline or blocked: try the next source */ }
+  }
+  return null;
+}
+
+async function ensureSourceDoc() {
+  if (!jobId) return null;
+  if (srcPdfDoc) return srcPdfDoc;
+  const lib = await loadPdfJs();
+  if (!lib) return null;
+  try {
+    srcPdfDoc = await lib.getDocument({
+      url: `/api/v1/jobs/${jobId}/source-pdf`,
+      disableAutoFetch: false,
+      withCredentials: false,
+    }).promise;
+    return srcPdfDoc;
+  } catch (err) {
+    srcPdfDoc = null;
+    return null;
+  }
+}
+
+function vectorEnabled() {
+  const el = document.getElementById("chkVectorLeft");
+  return !!(el && el.checked);
+}
+
+async function paintVectorPage(wrap) {
+  const idx = parseInt(wrap.dataset.pageIndex, 10);
+  const doc = await ensureSourceDoc();
+  if (!doc || idx >= doc.numPages) return false;
+  const pw = parseFloat(wrap.dataset.pageWidth || "0");
+  const ph = parseFloat(wrap.dataset.pageHeight || "0");
+  if (!(pw > 0 && ph > 0)) return false;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = pw * viewScale;
+  const cssH = ph * viewScale;
+  const scale = (cssW / pw) * dpr * (viewScale <= 0 ? 1 : 1);
+
+  const page = await doc.getPage(idx + 1);
+  try {
+    const viewport = page.getViewport({ scale: scale });
+    let canvas = wrap.querySelector("canvas.page-canvas");
+    const img = wrap.querySelector("img.page-img");
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      canvas.className = "page-canvas";
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+      const badge = wrap.querySelector(".page-badge");
+      if (badge) wrap.insertBefore(canvas, badge);
+      else wrap.insertBefore(canvas, wrap.firstChild);
+    }
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+    await page.render({ canvasContext: ctx, viewport: viewport }).promise;
+    if (img) img.style.display = "none";
+    canvas.style.display = "block";
+    return true;
+  } finally {
+    try { page.cleanup(); } catch (err) { /* ignore */ }
+  }
+}
+
+async function syncVectorViews() {
+  if (!pagesMetaCache.length) return;
+  const wraps = [...document.querySelectorAll("#leftBody .page-wrap")];
+  if (!vectorEnabled()) {
+    for (const w of wraps) {
+      const cv = w.querySelector("canvas.page-canvas");
+      if (cv) cv.remove();
+      const img = w.querySelector("img.page-img");
+      if (img) img.style.display = "block";
+    }
+    return;
+  }
+  const lib = await loadPdfJs();
+  if (!lib) {
+    for (const w of wraps) {
+      const cv = w.querySelector("canvas.page-canvas");
+      if (cv) cv.remove();
+      const img = w.querySelector("img.page-img");
+      if (img) img.style.display = "block";
+    }
+    return;
+  }
+  for (const w of wraps) {
+    try {
+      await paintVectorPage(w);
+    } catch (err) {
+      const cv = w.querySelector("canvas.page-canvas");
+      if (cv) cv.remove();
+      const img = w.querySelector("img.page-img");
+      if (img) img.style.display = "block";
+    }
+  }
+}
+
+/* ---------------- zoom ---------------- */
 function computeViewScale(pagesMeta) {
   if (zoomMode !== "fit") {
     viewScale = Math.min(3.0, Math.max(0.4, parseFloat(zoomMode) || 1.0));
@@ -158,7 +776,7 @@ function computeViewScale(pagesMeta) {
   }
   const maxW = (pagesMeta && pagesMeta.length) ? Math.max(...pagesMeta.map(p => p.width || 595)) : 612;
   const paneW = leftPane.clientWidth || (window.innerWidth * 0.48);
-  viewScale = Math.min(1.25, Math.max(0.5, (paneW - 36) / maxW));
+  viewScale = Math.min(1.25, Math.max(0.5, (paneW - 44) / maxW));
 }
 
 function applyZoom() {
@@ -173,6 +791,7 @@ function applyZoom() {
     }
   }
   drawAllOverlays();
+  syncVectorViews();
 }
 
 document.getElementById("zoomSelect").onchange = (e) => { zoomMode = e.target.value; applyZoom(); };
@@ -181,15 +800,13 @@ function adjustZoom(delta) {
   zoomMode = String(next);
   const sel = document.getElementById("zoomSelect");
   if (![...sel.options].some(o => o.value === zoomMode)) {
-    const opt = new Option(Math.round(next * 100) + "%", zoomMode);
-    sel.add(opt);
+    sel.appendChild(new Option(Math.round(next * 100) + "%", zoomMode));
   }
   sel.value = zoomMode;
   applyZoom();
 }
 
-function setStatus(msg) { document.getElementById("status").textContent = msg; }
-
+/* ---------------- text helpers ---------------- */
 function expandTokenText(b, raw) {
   let txt = raw ?? "";
   if (b.protected_tokens) {
@@ -199,7 +816,6 @@ function expandTokenText(b, raw) {
   }
   return txt;
 }
-
 function expandTypesetLines(b) {
   if (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) {
     return b.typeset_result.lines.map(ln => expandTokenText(b, ln)).join("\n");
@@ -207,6 +823,78 @@ function expandTypesetLines(b) {
   return expandTokenText(b, b.dst_text ?? b.src_text ?? "");
 }
 
+/* G5: build styled inline <span> runs from BlockIR.spans dst_start/dst_end. */
+function spanRuns(b) {
+  if (!b.spans || !b.spans.length) return [];
+  const text = b.dst_text ?? "";
+  const out = [];
+  for (const sp of b.spans) {
+    const s = sp.dst_start, e = sp.dst_end;
+    if (s === null || s === undefined || e === null || e === undefined) continue;
+    const si = Math.max(0, Math.min(parseInt(s, 10), text.length));
+    const ei = Math.max(0, Math.min(parseInt(e, 10), text.length));
+    if (!(ei > si)) continue;
+    out.push({ s: si, e: ei, bold: !!sp.is_bold, italic: !!sp.is_italic,
+               color: Array.isArray(sp.color_rgb) ? sp.color_rgb : null });
+  }
+  out.sort((a, b2) => a.s - b2.s);
+  let prev = 0;
+  for (const r of out) { if (r.s < prev) return []; prev = r.e; }
+  return out;
+}
+function buildStyledPreview(b) {
+  const holder = document.createDocumentFragment();
+  const runs = spanRuns(b);
+  const plain = expandTypesetLines(b);
+  if (!runs.length) {
+    holder.appendChild(document.createTextNode(plain));
+    return holder;
+  }
+  // Walk the typeset lines, locating each inside dst_text so span offsets land on the right glyphs.
+  const dst = b.dst_text ?? "";
+  let cursor = 0;
+  const lines = (b.typeset_result && b.typeset_result.lines && b.typeset_result.lines.length)
+    ? b.typeset_result.lines : [dst];
+  const pushStyled = (chunk, off) => {
+    if (!chunk) return;
+    let i = 0;
+    while (i < chunk.length) {
+      const abs = off + i;
+      const hit = runs.find(r => abs >= r.s && abs < r.e);
+      let j = i + 1;
+      while (j < chunk.length) {
+        const a2 = off + j;
+        const h2 = runs.find(r => a2 >= r.s && a2 < r.e);
+        if ((h2 ? h2.s : -1) !== (hit ? hit.s : -1)) break;
+        j++;
+      }
+      const seg = chunk.slice(i, j);
+      if (hit && (hit.bold || hit.italic || hit.color)) {
+        const sp = document.createElement("span");
+        if (hit.bold) sp.className += " sp-b";
+        if (hit.italic) sp.className += " sp-i";
+        if (hit.color && hit.color.length >= 3) sp.style.color = `rgb(${hit.color[0]},${hit.color[1]},${hit.color[2]})`;
+        sp.textContent = seg;
+        holder.appendChild(sp);
+      } else {
+        holder.appendChild(document.createTextNode(seg));
+      }
+      i = j;
+    }
+  };
+  lines.forEach((raw, li) => {
+    const ln = expandTokenText(b, raw);
+    const probe = ln.trim();
+    const found = probe ? dst.indexOf(probe, cursor) : -1;
+    const off = found >= 0 ? found : cursor;
+    if (li > 0) holder.appendChild(document.createTextNode("\n"));
+    pushStyled(ln, off);
+    cursor = off + ln.length;
+  });
+  return holder;
+}
+
+/* ---------------- page containers ---------------- */
 function buildPageContainers(pagesMeta, container, role, variant) {
   container.innerHTML = "";
   for (const pm of pagesMeta) {
@@ -218,22 +906,29 @@ function buildPageContainers(pagesMeta, container, role, variant) {
     wrap.dataset.pageHeight = String(pm.height);
     wrap.style.width = (pm.width * viewScale) + "px";
     wrap.style.height = (pm.height * viewScale) + "px";
+    // PNG base image is always created first: it is the offline / no-PDF.js fallback.
     const img = document.createElement("img");
     img.className = "page-img";
     img.id = `${role}-img-${idx}`;
     img.loading = idx < 4 ? "eager" : "lazy";
     img.src = `/api/v1/jobs/${jobId}/pages/${idx}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${IMG_SCALE}`;
+    const badge = document.createElement("div");
+    badge.className = "page-badge";
+    badge.textContent = "P" + (idx + 1);
     const overlay = document.createElement("div");
     overlay.className = "overlay-layer";
     overlay.id = `${role}-ov-${idx}`;
     wrap.appendChild(img);
+    wrap.appendChild(badge);
     wrap.appendChild(overlay);
     container.appendChild(wrap);
   }
+  if (role === "left") syncVectorViews();
 }
 
 let resizeTimer = null;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(applyZoom, 120); });
+
 function drawPageOverlay(p) {
   const lov = document.getElementById(`left-ov-${p.page_index}`);
   const rov = document.getElementById(`right-ov-${p.page_index}`);
@@ -282,7 +977,11 @@ function drawPageOverlay(p) {
     }
     txt.style.color = b.locked ? "transparent" : `rgb(${b.style.color_rgb.join(",")})`;
     txt.style.textAlign = b.style.align;
-    txt.textContent = b.locked ? "" : expandTypesetLines(b);
+    if (b.locked) {
+      txt.textContent = "";
+    } else {
+      txt.appendChild(buildStyledPreview(b));
+    }
     db.appendChild(txt);
     for (const hc of ["h-nw", "h-ne", "h-sw", "h-se", "h-n", "h-s", "h-w", "h-e"]) {
       const h = document.createElement("div"); h.className = "handle " + hc;
@@ -315,7 +1014,7 @@ function updateWarnBadge() {
     }
   }
   document.getElementById("warnCount").textContent = String(warns);
-  document.getElementById("btnWarn").style.display = warns > 0 ? "inline-block" : "none";
+  document.getElementById("btnWarn").style.display = warns > 0 ? "inline-flex" : "none";
   const panel = document.getElementById("warnPanel");
   if (panel.classList.contains("open")) renderWarnList();
 }
@@ -376,7 +1075,7 @@ async function sendPatch(blocks) {
       body: JSON.stringify({ ir_revision: irDoc.ir_revision, blocks }),
     });
     const data = await res.json();
-    if (!res.ok) return setStatus("保存失败: " + (data.message || res.status));
+    if (!res.ok) return setStatus("保存失败: " + (data.message || res.status), "err");
     irDoc.ir_revision = data.ir_revision;
     for (const up of data.updated_pages) {
       const idx = irDoc.pages.findIndex(p => p.page_index === up.page_index);
@@ -392,7 +1091,7 @@ async function sendPatch(blocks) {
       drawPageOverlay(up);
     }
     updateWarnBadge();
-  } catch (err) { setStatus("微调请求异常: " + err.message); }
+  } catch (err) { setStatus("微调请求异常: " + err.message, "err"); }
 }
 
 document.getElementById("insText").addEventListener("keydown", (e) => {
@@ -417,20 +1116,20 @@ async function nudgeBlock(dx, dy, dw, dh) {
 async function retranslateSelected() {
   if (!selectedBlock) return;
   try {
-    setStatus(`AI 重译 ${selectedBlock.id}...`);
+    setStatus(`AI 重译 ${selectedBlock.id}...`, "live");
     const res = await fetch(`/api/v1/jobs/${jobId}/blocks/${selectedBlock.id}/retranslate`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ lang: dstLang, instruction: "concise to fit original box cleanly" }),
     });
     const data = await res.json();
-    if (!res.ok) return setStatus("重译失败: " + (data.message || res.status));
+    if (!res.ok) return setStatus("重译失败: " + (data.message || res.status), "err");
     irDoc.ir_revision = data.ir_revision;
     for (const p of irDoc.pages) {
       const i = p.blocks.findIndex(x => x.id === data.block.id);
       if (i >= 0) { p.blocks[i] = data.block; selectBlock(data.block); break; }
     }
-    setStatus("重译完成");
-  } catch (err) { setStatus("重译异常: " + err.message); }
+    setStatus("重译完成", "done");
+  } catch (err) { setStatus("重译异常: " + err.message, "err"); }
 }
 
 function collectWarns() {
@@ -493,28 +1192,28 @@ function renderWarnList() {
 
 async function retranslatePage(pageIndex) {
   if (!jobId) return;
-  setStatus(`正在重译第 ${pageIndex + 1} 页...`);
+  setStatus(`正在重译第 ${pageIndex + 1} 页...`, "live");
   try {
     const res = await fetch(`/api/v1/jobs/${jobId}/pages/${pageIndex}/retranslate`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ lang: dstLang, instruction: "", provider: "openai" }),
     });
     const data = await res.json();
-    if (!res.ok) return setStatus("单页重译失败: " + (data.message || res.status));
+    if (!res.ok) return setStatus("单页重译失败: " + (data.message || res.status), "err");
     irDoc.ir_revision = data.ir_revision;
     const idx = irDoc.pages.findIndex(p => p.page_index === data.page.page_index);
     if (idx >= 0) irDoc.pages[idx] = data.page;
     drawPageOverlay(data.page);
     updateWarnBadge();
     renderWarnList();
-    setStatus(`第 ${pageIndex + 1} 页重译完成`);
-  } catch (err) { setStatus("单页重译异常: " + err.message); }
+    setStatus(`第 ${pageIndex + 1} 页重译完成`, "done");
+  } catch (err) { setStatus("单页重译异常: " + err.message, "err"); }
 }
 
 let glossaryCache = {};
 
 async function openGlossary() {
-  if (!jobId) { setStatus("请先上传并解析 PDF 后编辑术语表"); return; }
+  if (!jobId) { setStatus("请先上传并解析 PDF 后编辑术语表", "idle"); return; }
   const drawer = document.getElementById("glossaryDrawer");
   document.getElementById("warnPanel").classList.remove("open");
   drawer.classList.add("open");
@@ -588,9 +1287,10 @@ document.getElementById("btnWarn").onclick = () => {
 
 document.getElementById("btnStart").onclick = async () => {
   const file = document.getElementById("pdfFile").files[0];
-  if (!file) return alert("请先选择 PDF 文件");
+  if (!file) { setStatus("请先选择 PDF 文件", "err"); return; }
   if (activeES) { activeES.close(); activeES = null; }
   closeInspector();
+  srcPdfDoc = null;
   dstLang = document.getElementById("dstLang").value;
   const fd = new FormData();
   fd.append("file", file); fd.append("dst_lang", dstLang);
@@ -598,19 +1298,26 @@ document.getElementById("btnStart").onclick = async () => {
   fd.append("pages", document.getElementById("pagesSpec").value);
   document.getElementById("btnExport").disabled = true;
   document.getElementById("btnStart").disabled = true;
-  setStatus("正在剥离底板并解析...");
+  setProgress(0, 1);
+  setStatus("正在剥离底板并解析...", "live");
   try {
     const res = await fetch("/api/v1/jobs", { method: "POST", body: fd });
     const job = await res.json();
-    if (!res.ok) { document.getElementById("btnStart").disabled = false; return setStatus("解析失败: " + (job.message || res.status)); }
+    if (!res.ok) {
+      document.getElementById("btnStart").disabled = false;
+      setStatus("解析失败: " + (job.message || res.status), "err");
+      return;
+    }
     jobId = job.job_id;
     pagesMetaCache = job.pages_meta || [];
+    dropzoneEl.classList.add("hidden");
     computeViewScale(pagesMetaCache);
-    buildPageContainers(pagesMetaCache, leftPane, "left", "source");
-    buildPageContainers(pagesMetaCache, rightPane, "right", "base");
+    buildPageContainers(pagesMetaCache, leftBody, "left", "source");
+    buildPageContainers(pagesMetaCache, rightBody, "right", "base");
     irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
     drawAllOverlays();
-    setStatus(`底板就绪 (${job.page_count} 页)，正在启动翻译...`);
+    setProgress(0, job.page_count);
+    setStatus(`底板就绪 (${job.page_count} 页)，正在启动翻译...`, "live");
 
     const donePages = new Set();
     const es = new EventSource(`/api/v1/jobs/${jobId}/events?lang=${encodeURIComponent(dstLang)}`);
@@ -618,7 +1325,7 @@ document.getElementById("btnStart").onclick = async () => {
     es.addEventListener("stage_changed", (ev) => {
       const st = JSON.parse(ev.data).stage;
       const map = { prescan_glossary: "正在抽取文档术语表...", translating_pages: "正在并发翻译各页...", pass6_translate: "正在初始化翻译队列..." };
-      if (map[st]) setStatus(map[st]);
+      if (map[st]) setStatus(map[st], "live");
     });
     es.addEventListener("page_ready", (ev) => {
       const d = JSON.parse(ev.data); donePages.add(d.page_index);
@@ -627,35 +1334,44 @@ document.getElementById("btnStart").onclick = async () => {
         if (idx >= 0) irDoc.pages[idx] = d.page;
         drawPageOverlay(d.page); updateWarnBadge();
       }
-      setStatus(`已完成翻译 ${donePages.size} / ${job.page_count} 页`);
+      setProgress(donePages.size, job.page_count);
+      setStatus(`已完成翻译 ${donePages.size} / ${job.page_count} 页`, "live");
     });
     es.addEventListener("job_completed", async () => {
       es.close(); activeES = null;
       irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
       drawAllOverlays();
+      setProgress(1, 1);
       document.getElementById("btnExport").disabled = false;
       document.getElementById("btnStart").disabled = false;
-      setStatus("翻译完成，点击左/右侧任意文本即可编辑");
+      setStatus("翻译完成，点击左右任意文本即可编辑", "done");
     });
     es.addEventListener("error", (ev) => {
-      if (ev.data) { es.close(); activeES = null; document.getElementById("btnStart").disabled = false; setStatus("翻译出错: " + ev.data); }
+      if (ev.data) {
+        es.close(); activeES = null;
+        document.getElementById("btnStart").disabled = false;
+        setStatus("翻译出错: " + ev.data, "err");
+      }
     });
-  } catch (err) { document.getElementById("btnStart").disabled = false; setStatus("请求异常: " + err.message); }
+  } catch (err) {
+    document.getElementById("btnStart").disabled = false;
+    setStatus("请求异常: " + err.message, "err");
+  }
 };
 
 document.getElementById("btnExport").onclick = async () => {
   if (!jobId) return;
   try {
-    setStatus("正在重压导出矢量 PDF...");
+    setStatus("正在重压导出矢量 PDF...", "live");
     const res = await fetch(`/api/v1/jobs/${jobId}/export`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ lang: dstLang, mode: document.getElementById("exportMode").value }),
     });
     const data = await res.json();
-    if (!res.ok) return setStatus("导出失败: " + (data.message || res.status));
-    setStatus("导出完成");
+    if (!res.ok) return setStatus("导出失败: " + (data.message || res.status), "err");
+    setStatus("导出完成", "done");
     window.open(data.download_url, "_blank");
-  } catch (err) { setStatus("导出异常: " + err.message); }
+  } catch (err) { setStatus("导出异常: " + err.message, "err"); }
 };
 </script>
 </body>

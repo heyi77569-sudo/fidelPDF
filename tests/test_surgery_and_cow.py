@@ -513,3 +513,213 @@ def test_rotated_multiline_block_writeback(tmp_path: Path) -> None:
 
     # Concretely: rotated 45deg, so the line offset must have both dx and dy non-trivial
     assert abs(dx) > 5.0 and abs(dy) > 5.0, f"axial overlap: dx={dx}, dy={dy}"
+
+
+# ---------------------------------------------------------------------------------------
+# Wave 4 W4-4 (G7): vertical CJK columns
+# ---------------------------------------------------------------------------------------
+
+
+def _write_single_block_pdf(tmp_path: Path, blocks, name: str) -> Path:
+    """Render one synthetic IR through Pass 9 over an empty clean_base page."""
+    from fidelpdf.ir.schema import DocMeta, IRDocument, PageIR, PagePreflight
+    from fidelpdf.passes.pass9_writer import run_pass9_write
+
+    pdf = pikepdf.new()
+    p = pdf.add_blank_page(page_size=(595, 842))
+    p.Contents = pdf.make_stream(b"")
+    clean = tmp_path / f"clean_{name}.pdf"
+    src = tmp_path / f"src_{name}.pdf"
+    pdf.save(clean)
+    pdf.save(src)
+
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=blocks,
+    )
+    ir = IRDocument(job_id=f"vert_{name}", doc_meta=DocMeta(source_lang="zh", target_lang="zh"), pages=[page])
+    out = tmp_path / f"out_{name}.pdf"
+    run_pass9_write(clean, src, ir, out, mode="mono")
+    return out
+
+
+def test_vertical_cjk_column_typeset_and_writeback(tmp_path: Path) -> None:
+    """Vertical CJK columns unlock, typeset right-to-left 直排, and write back searchable upright glyphs.
+
+    Also proves the Section 0 red line: a non-CJK rotated margin watermark stays locked at rotation 90.
+    """
+    import pypdfium2 as pdfium
+
+    from fidelpdf.ir.schema import BlockIR, BlockStyle
+    from fidelpdf.passes.pass3_layout import _build_vertical_blocks
+    from fidelpdf.passes.pass7_typesetter import typeset_page
+    from fidelpdf.ir.schema import CharMap, PageIR, PagePreflight
+
+    # ---------- 1. Pass 3 column splitting / locking policy ----------
+    def _vchars(text: str, x: float, y0: float, fs: float = 14.0) -> list[CharMap]:
+        out: list[CharMap] = []
+        for i, ch in enumerate(text):
+            out.append(
+                CharMap(
+                    char=ch,
+                    src_bbox=[x, y0 + i * fs * 1.1, x + fs * 0.95, y0 + i * fs * 1.1 + fs],
+                    stream_id="main",
+                    op_index=0,
+                    elem_index=i,
+                    code=ord(ch),
+                    advance_pt=fs * 0.95,
+                    width_raw=950.0,
+                    font_size=fs,
+                    is_vertical=True,
+                    writing_mode="vertical",
+                    baseline_y=y0 + i * fs * 1.1,
+                )
+            )
+        return out
+
+    vert = _vchars("测试竖排", 500.0, 80.0) + _vchars("中文列序", 470.0, 80.0) + _vchars("WATERMARK", 550.0, 200.0, fs=7.0)
+    cols = _build_vertical_blocks(0, 1, vert)
+    assert len(cols) == 3, [(c.id, c.src_text) for c in cols]
+
+    cjk_cols = [c for c in cols if c.locked is False]
+    en_cols = [c for c in cols if c.locked is True]
+    assert len(cjk_cols) == 2, cjk_cols
+    assert len(en_cols) == 1, en_cols
+
+    for c in cjk_cols:
+        assert c.base_locked is False
+        assert c.writing_mode == "vertical"
+        assert c.rotation == 0.0
+    # Right-to-left traditional reading order: the rightmost column is assigned first.
+    assert cjk_cols[0].src_bbox[0] > cjk_cols[1].src_bbox[0], [c.src_bbox[0] for c in cjk_cols]
+    assert cjk_cols[0].reading_order < cjk_cols[1].reading_order
+
+    # Section 0 red line: non-CJK rotated watermark keeps rotation 90 and full lock.
+    watermark = en_cols[0]
+    assert watermark.rotation == 90.0
+    assert watermark.base_locked is True and watermark.locked is True
+
+    # ---------- 2. Pass 7 typesetting: CJK stays upright, Latin rotates ----------
+    long_cjk = "测试竖排中文列序需要分成多列从右向左排列以验证分栏逻辑正确"
+    vblk = BlockIR(
+        id="p0_b1",
+        src_bbox=[440.0, 80.0, 505.0, 300.0],
+        layout_bbox=[440.0, 80.0, 505.0, 300.0],
+        src_text=long_cjk,
+        dst_text=long_cjk,
+        rotation=0.0,
+        writing_mode="vertical",
+        style=BlockStyle(font_family="sans", font_size=14.0, line_height=1.1),
+    )
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[vblk],
+    )
+    typeset_page(page)
+    ctr = vblk.typeset_result
+    assert ctr is not None
+    assert vblk.rotation == 0.0, "CJK target must remain upright 直排"
+    assert len(ctr.lines) >= 2, ctr.lines
+    # Columns are ordered right-to-left by construction: concatenating them rebuilds the text.
+    assert "".join(ctr.lines) == long_cjk, ctr.lines
+    assert ctr.fitted_font_size >= 6.0
+
+    # Latin target in the same narrow column rotates to 90 degrees and never exceeds box_w.
+    en_text = "Measurement results remain within tolerance for every sample"
+    eblk = BlockIR(
+        id="p0_b2",
+        src_bbox=[440.0, 80.0, 505.0, 300.0],
+        layout_bbox=[440.0, 80.0, 505.0, 300.0],
+        src_text=long_cjk,
+        dst_text=en_text,
+        rotation=0.0,
+        writing_mode="vertical",
+        style=BlockStyle(font_family="sans", font_size=14.0, line_height=1.1),
+    )
+    epage = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[eblk],
+    )
+    typeset_page(epage)
+    etr = eblk.typeset_result
+    assert etr is not None
+    assert eblk.rotation == 90.0, "Latin target must rotate the narrow column"
+    need_h = len(etr.lines) * etr.fitted_font_size * etr.fitted_line_height
+    box_w = eblk.layout_bbox[2] - eblk.layout_bbox[0]
+    assert need_h <= box_w * 1.02 + 1.0, f"rotated Latin overflows narrow column ({need_h} > {box_w})"
+
+    # ---------- 3. Pass 9 upright writeback: stacked Tm, right-to-left columns ----------
+    out = _write_single_block_pdf(tmp_path, [vblk], "cjk_vert")
+    with pikepdf.open(out) as res:
+        insts = list(pikepdf.parse_content_stream(res.pages[0]))
+    tms = [[float(v) for v in inst.operands] for inst in insts if str(inst.operator) == "Tm"]
+    assert len(tms) == len(long_cjk), f"expected one Tm per glyph, got {len(tms)}"
+
+    # Upright glyphs: the Tm basis must be axis-aligned (b == c == 0).
+    assert all(abs(t[1]) < 1e-3 and abs(t[2]) < 1e-3 for t in tms), tms[:3]
+    # Glyphs stack downward within a column: y strictly decreases before the next column starts.
+    ys = [t[5] for t in tms]
+    xs = [t[4] for t in tms]
+    assert ys[1] < ys[0], f"glyphs must stack downward (y {ys[0]} -> {ys[1]})"
+    # Column advance moves LEFT (x decreasing) between columns.
+    assert max(xs) == xs[0], "first glyph must start in the rightmost column"
+    assert len(set(xs)) >= 2, "expected at least two columns"
+    assert xs.index(min(xs)) > 0, "left columns must be written after right columns"
+
+    doc = pdfium.PdfDocument(str(out))
+    try:
+        tp = doc[0].get_textpage()
+        try:
+            extracted = tp.get_text_range()
+        finally:
+            tp.close()
+    finally:
+        doc.close()
+    assert extracted.strip(), "vertical writeback must stay searchable"
+    for ch in long_cjk:
+        assert ch in extracted, f"glyph {ch!r} missing from searchable text: {extracted!r}"
+
+
+def test_vertical_cjk_disabled_env_keeps_columns_locked(monkeypatch) -> None:
+    """FIDELPDF_TRANSLATE_VERTICAL=0 restores the historical fully-locked behaviour."""
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass3_layout import _build_vertical_blocks
+
+    monkeypatch.setenv("FIDELPDF_TRANSLATE_VERTICAL", "0")
+    chars: list[CharMap] = []
+    for i, ch in enumerate("测试竖排"):
+        chars.append(
+            CharMap(
+                char=ch,
+                src_bbox=[500.0, 80.0 + i * 15.0, 514.0, 94.0 + i * 15.0],
+                stream_id="main",
+                op_index=0,
+                elem_index=i,
+                code=ord(ch),
+                advance_pt=14.0,
+                width_raw=950.0,
+                font_size=14.0,
+                is_vertical=True,
+                writing_mode="vertical",
+                baseline_y=80.0 + i * 15.0,
+            )
+        )
+    cols = _build_vertical_blocks(0, 1, chars)
+    assert len(cols) == 1
+    assert cols[0].locked is True and cols[0].base_locked is True
+    assert cols[0].rotation == 90.0

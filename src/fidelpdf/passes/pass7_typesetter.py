@@ -169,6 +169,12 @@ def _wrap_and_measure(
     allow_word_break: bool = False,
 ) -> tuple[list[str], list[list[str]], float]:
     """Wrap block text into lines and return (str_lines, tok_lines, max_line_width_pt)."""
+    # G5: a block with valid translated span ranges is measured per style run (bold/italic runs are
+    # wider than the default face, so measuring with a single spec would under-count).
+    if getattr(blk, "spans", None):
+        span_lines, span_tokens, span_w = _wrap_spans(blk, text, font_size, letter_spacing_em, max_width)
+        if span_lines:
+            return span_lines, span_tokens, span_w
     raw_atoms = _tokenize_for_wrap(expand_display_tokens(blk, text))
     if not raw_atoms:
         return [""], [[""]], 0.0
@@ -243,6 +249,280 @@ def wrap_block_lines(
     """Wrap block text into lines and per-line token lists (preserving inline formula keys)."""
     str_lines, tok_lines, _ = _wrap_and_measure(blk, spec, text, font_size, letter_spacing_em, max_width)
     return str_lines, tok_lines
+
+
+# ---------------------------------------------------------------------------
+# W4-1 (G5): span-aware measurement / wrapping
+# ---------------------------------------------------------------------------
+
+_SPAN_STYLE_CACHE: dict[tuple[str, bool, bool], FontSpec] = {}
+
+
+def span_style_runs(blk: BlockIR, text_len: int) -> list[tuple[int, int, bool, bool, list[int]]]:
+    """Return usable (dst_start, dst_end, bold, italic, color_rgb) runs clipped to `text_len`.
+
+    Only spans carrying a *valid* translated range participate. Spans left without a range are the
+    block's default style, so they simply fall through to the main font/colour. Anything reversed or
+    overlapping is discarded so the caller keeps the block's default main style.
+    Blocks with `{{KEEP_n}}` protected tokens are excluded: expansion shifts character offsets, and a
+    mis-mapped run would repaint the wrong words.
+    """
+    spans = getattr(blk, "spans", None) or []
+    if not spans or blk.protected_tokens:
+        return []
+    runs: list[tuple[int, int, bool, bool, list[int]]] = []
+    for sp in spans:
+        s = sp.get("dst_start")
+        e = sp.get("dst_end")
+        if s is None or e is None:
+            continue
+        try:
+            si, ei = int(s), int(e)
+        except (TypeError, ValueError):
+            return []
+        si, ei = max(0, min(si, text_len)), max(0, min(ei, text_len))
+        if ei <= si:
+            continue
+        runs.append((si, ei, bool(sp.get("is_bold")), bool(sp.get("is_italic")), list(sp.get("color_rgb") or [])))
+    if not runs:
+        return []
+    runs.sort(key=lambda r: r[0])
+    prev_end = 0
+    for r in runs:
+        if r[0] < prev_end:
+            return []
+        prev_end = r[1]
+    return runs
+
+
+def _span_spec(blk: BlockIR, bold: bool, italic: bool, sample: str) -> FontSpec:
+    fam = blk.style.font_family
+    key = (fam, bold, italic)
+    cached = _SPAN_STYLE_CACHE.get(key)
+    if cached is None:
+        cached = resolve_font(fam, bold, italic, sample)
+        _SPAN_STYLE_CACHE[key] = cached
+    return cached
+
+
+def _style_at(
+    runs: list[tuple[int, int, bool, bool, list[int]]],
+    pos: int,
+) -> tuple[bool, bool]:
+    """Return the (bold, italic) of the span covering `pos`, else the block default (False, False)."""
+    for s, e, bold, italic, _rgb in runs:
+        if s <= pos < e:
+            return bold, italic
+    return False, False
+
+
+def _measure_atom_styled(
+    blk: BlockIR,
+    runs: list[tuple[int, int, bool, bool, list[int]]],
+    atom: str,
+    start: int,
+    font_size: float,
+    letter_spacing_em: float,
+) -> float:
+    """Measure one wrap atom with the font of the style run its first character belongs to."""
+    bold, italic = _style_at(runs, start)
+    spec = _span_spec(blk, bold, italic, atom)
+    run = shape_text(spec, atom, letter_spacing_em=letter_spacing_em)
+    return (run.total_advance_em / 1000.0) * font_size
+
+
+def _iter_atoms_with_offsets(text: str) -> list[tuple[str, int, int]]:
+    """Split plain text into wrappable atoms, keeping each atom's [start, end) character offsets."""
+    atoms: list[tuple[str, int, int]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af":
+            atoms.append((ch, i, i + 1))
+            i += 1
+        elif ch.isspace():
+            j = i
+            while j < n and text[j].isspace():
+                j += 1
+            atoms.append((" ", i, j))
+            i = j
+        else:
+            j = i
+            while j < n and not text[j].isspace() and not ("\u4e00" <= text[j] <= "\u9fff"):
+                j += 1
+            atoms.append((text[i:j], i, j))
+            i = j
+    return atoms
+
+
+def _wrap_spans(
+    blk: BlockIR,
+    text: str,
+    font_size: float,
+    letter_spacing_em: float,
+    max_width: float,
+) -> tuple[list[str], list[list[str]], float]:
+    """Wrap a multi-style block, measuring each atom with the style of the characters it covers."""
+    runs = span_style_runs(blk, len(text))
+    if not runs or not text:
+        return [], [], 0.0
+    atoms = _iter_atoms_with_offsets(text)
+    max_w = max(max_width, font_size * 1.2)
+    space_w = _measure_atom_styled(blk, runs, " ", 0, font_size, letter_spacing_em)
+
+    lines_tokens: list[list[str]] = [[]]
+    cur_w = 0.0
+    max_line_w = 0.0
+    for atom, s, _e in atoms:
+        if atom == " ":
+            if lines_tokens[-1]:
+                lines_tokens[-1].append(" ")
+                cur_w += space_w
+            continue
+        aw = _measure_atom_styled(blk, runs, atom, s, font_size, letter_spacing_em)
+        if lines_tokens[-1] and (cur_w + aw) > max_w * 1.01:
+            if lines_tokens[-1][-1] == " ":
+                lines_tokens[-1].pop()
+                cur_w -= space_w
+            max_line_w = max(max_line_w, cur_w)
+            lines_tokens.append([atom])
+            cur_w = aw
+        else:
+            lines_tokens[-1].append(atom)
+            cur_w += aw
+    max_line_w = max(max_line_w, cur_w)
+
+    str_lines: list[str] = []
+    tok_lines: list[list[str]] = []
+    for line in lines_tokens:
+        merged = "".join(line).rstrip()
+        tok_lines.append([merged] if merged else [""])
+        str_lines.append(merged)
+    return str_lines, tok_lines, max_line_w
+
+
+def _vertical_cjk(text: str) -> bool:
+    """True when a vertical target script is still predominantly CJK (so it stays 直排)."""
+    compact = [c for c in text if not c.isspace()]
+    if not compact:
+        return False
+    cjk = sum(
+        1
+        for c in compact
+        if "\u4e00" <= c <= "\u9fff"
+        or "\u3400" <= c <= "\u4dbf"
+        or "\u3040" <= c <= "\u30ff"
+        or "\uac00" <= c <= "\ud7af"
+        or "\u3000" <= c <= "\u303f"
+    )
+    return cjk / len(compact) >= 0.50
+
+
+def _fit_vertical_block(page: PageIR, blk: BlockIR) -> None:
+    """G7: typeset one unlocked vertical column.
+
+    * CJK target -> genuine 直排: every glyph stacks down its column, columns march right-to-left
+      (`typeset_result.lines` holds one string per column, columns ordered right-to-left).
+    * Latin/other target -> the column is too narrow for stacked latin letters, so the block is
+      rotated 90 degrees clockwise: `box_h` becomes the line width and `box_w` caps the stack.
+    """
+    text = blk.dst_text if blk.dst_text is not None else blk.src_text
+    plain = "".join(v for k, v in expand_display_tokens(blk, text) if k == "text")
+    orig_fs = max(blk.style.font_size, 4.0)
+    bx0, by0, bx1, by1 = blk.layout_bbox
+    box_w = max(bx1 - bx0, 6.0)
+    box_h = max(by1 - by0, 6.0)
+    min_fs = max(orig_fs * 0.65, 6.0)
+
+    if not plain.strip():
+        blk.typeset_result = TypesetResult(
+            fitted_font_size=round(orig_fs, 2), fitted_line_height=round(blk.style.line_height, 3), lines=[""]
+        )
+        return
+
+    if not _vertical_cjk(plain):
+        # Latin in a vertical column: keep the 90-degree rotated flow, but bound it by the column.
+        blk.rotation = 90.0
+        line_h = max(blk.style.line_height, 1.05)
+        fs = orig_fs
+        while fs >= min_fs - 1e-4:
+            chars_per_line = max(1, int(box_h / max(fs, 1e-6)))
+            n_cols = 0
+            n_lines = 0
+            for word in plain.split():
+                wl = max(1, len(word) + 1)
+                n_lines += max(1, -(-wl // chars_per_line))
+            n_cols = max(1, -(-n_lines // max(1, int(box_w / (fs * line_h)))))
+            if n_cols <= 1:
+                break
+            fs -= max(orig_fs * 0.05, 0.3)
+        fs = max(fs, min_fs)
+        # Re-wrap for the rotated flow so Pass 9 can emit real multi-line rotated text.
+        spec = resolve_font(blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain)
+        lines, tok_lines, max_lw = _wrap_and_measure(
+            blk, spec, text, fs, 0.0, box_h, allow_word_break=True
+        )
+        warn = None
+        if len(lines) * fs * line_h > box_w * 1.02:
+            warn = WARN_OVERFLOW
+            if WARN_OVERFLOW not in blk.warnings:
+                blk.warnings.append(WARN_OVERFLOW)
+        blk.typeset_result = TypesetResult(
+            fitted_font_size=round(fs, 2),
+            fitted_line_height=round(line_h, 3),
+            letter_spacing=0.0,
+            lines=lines,
+            line_tokens=tok_lines,
+            warning=warn,
+        )
+        return
+
+    # Genuine vertical CJK: stack glyphs down each column, columns right-to-left.
+    chars = [c for c in plain if not c.isspace()]
+    fs = orig_fs
+    col_step = 1.0
+    max_cols = 1
+    per_col = 1
+    while fs >= min_fs - 1e-4:
+        col_step = max(fs * 1.05, 1.0)
+        max_cols = max(1, int(box_w / col_step))
+        per_col = max(1, int(box_h / col_step))
+        if -(-len(chars) // per_col) <= max_cols:
+            break
+        fs -= max(orig_fs * 0.04, 0.3)
+    fs = max(fs, min_fs)
+    col_step = max(fs * 1.05, 1.0)
+    max_cols = max(1, int(box_w / col_step))
+    per_col = max(1, int(box_h / col_step))
+
+    columns: list[str] = []
+    cur: list[str] = []
+    for ch in chars:
+        cur.append(ch)
+        if len(cur) >= per_col:
+            columns.append("".join(cur))
+            cur = []
+    if cur:
+        columns.append("".join(cur))
+    if len(columns) > max_cols:
+        # Still too many columns: fold the remainder into the last allowed column.
+        columns = columns[: max_cols - 1] + ["".join(columns[max_cols - 1 :])]
+
+    warn = None
+    if len(columns) > max_cols or len(columns[0]) * col_step > box_h * 1.02:
+        warn = WARN_OVERFLOW
+        if WARN_OVERFLOW not in blk.warnings:
+            blk.warnings.append(WARN_OVERFLOW)
+    blk.rotation = 0.0
+    blk.typeset_result = TypesetResult(
+        fitted_font_size=round(fs, 2),
+        fitted_line_height=round(max(col_step / max(fs, 1e-6), 1.0), 3),
+        letter_spacing=0.0,
+        lines=columns,
+        line_tokens=[[col] if col else [""] for col in columns],
+        warning=warn,
+    )
 
 
 def _fits_height(n_lines: int, fs: float, lh: float, max_h: float) -> bool:
@@ -836,6 +1116,10 @@ def typeset_page(
         key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]),
     )
     for blk in ordered_blocks:
+        # G7: unlocked vertical columns get the dedicated column/rotation branch.
+        if blk.writing_mode == "vertical":
+            _fit_vertical_block(page, blk)
+            continue
         _fit_single_block(page, blk, shorten_cb=shorten_cb)
 
     # Table row uniform font synchronization

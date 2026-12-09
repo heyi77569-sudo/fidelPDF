@@ -30,6 +30,116 @@ def _format_num(val: float) -> str:
     return f"{val:.4f}".rstrip("0").rstrip(".") or "0"
 
 
+def _fmt(v: float) -> str:
+    return f"{v:.4f}".rstrip("0").rstrip(".") or "0"
+
+
+def _color_cmd(color_rgb: Optional[list[int]], color_cmyk: Optional[list[float]] = None) -> str:
+    if color_cmyk and len(color_cmyk) == 4:
+        c, m_v, y_v, k_v = color_cmyk
+        return f"{_format_num(c)} {_format_num(m_v)} {_format_num(y_v)} {_format_num(k_v)} k\n"
+    rgb = color_rgb or [0, 0, 0]
+    r, g, b = [max(0.0, min(1.0, v / 255.0)) for v in rgb[:3]]
+    return f"{_format_num(r)} {_format_num(g)} {_format_num(b)} rg\n"
+
+
+def _span_runs_for_block(blk: BlockIR) -> list[tuple[int, int, bool, bool, list[int]]]:
+    """Valid translated style runs of a block, expressed as [dst_start, dst_end) offsets."""
+    spans = getattr(blk, "spans", None) or []
+    if not spans or blk.protected_tokens:
+        return []
+    text = blk.dst_text if blk.dst_text is not None else blk.src_text
+    out: list[tuple[int, int, bool, bool, list[int]]] = []
+    for sp in spans:
+        s, e = sp.get("dst_start"), sp.get("dst_end")
+        if s is None or e is None:
+            continue
+        try:
+            si, ei = int(s), int(e)
+        except (TypeError, ValueError):
+            return []
+        si, ei = max(0, min(si, len(text))), max(0, min(ei, len(text)))
+        if ei <= si:
+            continue
+        out.append((si, ei, bool(sp.get("is_bold")), bool(sp.get("is_italic")), list(sp.get("color_rgb") or [])))
+    out.sort(key=lambda r: r[0])
+    prev = 0
+    for r in out:
+        if r[0] < prev:
+            return []
+        prev = r[1]
+    return out
+
+
+def _style_at(
+    pos: int,
+    runs: list[tuple[int, int, bool, bool, list[int]]],
+    default: tuple[bool, bool, Optional[list[int]]] = (False, False, None),
+) -> tuple[bool, bool, Optional[list[int]]]:
+    for s, e, bold, italic, rgb in runs:
+        if s <= pos < e:
+            return bold, italic, rgb
+    return default
+
+
+def _split_by_style(
+    text: str,
+    start_off: int,
+    runs: list[tuple[int, int, bool, bool, list[int]]],
+    default: tuple[bool, bool, Optional[list[int]]] = (False, False, None),
+) -> list[tuple[str, bool, bool, Optional[list[int]]]]:
+    """Slice one rendered line into (text, bold, italic, rgb) chunks at span boundaries.
+
+    Characters outside every span use the block's own default style, so a partially-annotated
+    paragraph still renders its untouched regions with the original face and colour.
+    """
+    if not runs or not text:
+        return [(text, default[0], default[1], default[2])] if text else []
+    segments: list[tuple[str, bool, bool, Optional[list[int]]]] = []
+    cur_start = 0
+    cur_style = _style_at(start_off, runs, default)
+    for i in range(1, len(text) + 1):
+        nxt = _style_at(start_off + i, runs, default) if i < len(text) else None
+        if nxt is None or nxt != cur_style:
+            seg = text[cur_start:i]
+            if seg:
+                segments.append((seg, cur_style[0], cur_style[1], cur_style[2]))
+            cur_start = i
+            if nxt is not None:
+                cur_style = nxt
+    return segments
+
+
+def _draw_tj(
+    text: str,
+    handle: EmbeddedFontHandle,
+    fs: float,
+    ls: float,
+    cur_vx: float,
+    cur_vy: float,
+    cbox_t: tuple[float, float, float, float],
+    page_rot: int,
+    block_rot: float,
+) -> tuple[str, float]:
+    """Emit one TJ run at (cur_vx, cur_vy); return (pdf chunk, advance_pt)."""
+    run = handle.shape_line(text, letter_spacing_em=ls)
+    if not run.gids:
+        return "", 0.0
+    a, b, c, d, e, f = visual_to_pdf_text_matrix(cur_vx, cur_vy, cbox_t, page_rot, block_rot)
+    tm_str = (
+        f"{_format_num(a * fs)} {_format_num(b * fs)} {_format_num(c * fs)} {_format_num(d * fs)} "
+        f"{_format_num(e)} {_format_num(f)} Tm"
+    )
+    parts: list[str] = []
+    for gid, x_adv_em in zip(run.gids, run.x_advances):
+        parts.append(f"<{gid:04X}>")
+        adj = handle.default_widths_1000.get(gid, 1000) - x_adv_em
+        if abs(adj) >= 0.5:
+            parts.append(f"{adj:.2f}")
+    chunk = f"BT /{handle.resource_name.lstrip('/')} 1 Tf {tm_str} [{' '.join(parts)}] TJ ET\n"
+    return chunk, (run.total_advance_em / 1000.0) * fs
+
+
 def _build_page_overlay_bytes(
     page_ir: PageIR,
     font_handles: dict[tuple[str, int], EmbeddedFontHandle],
@@ -71,13 +181,18 @@ def _build_page_overlay_bytes(
         if handle is None:
             continue
 
-        # Color operators (CMYK priority if original had CMYK)
-        if blk.style.color_cmyk and len(blk.style.color_cmyk) == 4:
-            c, m_v, y_v, k_v = blk.style.color_cmyk
-            color_cmd = f"{_format_num(c)} {_format_num(m_v)} {_format_num(y_v)} {_format_num(k_v)} k\n"
-        else:
-            r, g, b = [max(0.0, min(1.0, v / 255.0)) for v in blk.style.color_rgb[:3]]
-            color_cmd = f"{_format_num(r)} {_format_num(g)} {_format_num(b)} rg\n"
+        # G5: per-span bold/italic/colour runs (empty unless translated span offsets are valid).
+        runs = _span_runs_for_block(blk)
+        span_handles: dict[tuple[bool, bool], Optional[EmbeddedFontHandle]] = {}
+        if runs:
+            for s, e, bold, italic, _rgb in runs:
+                if (bold, italic) in span_handles:
+                    continue
+                sample = (blk.dst_text or "")[s:e] or plain_for_font
+                spec_s = resolve_font(blk.style.font_family, bold, italic, sample)
+                span_handles[(bold, italic)] = font_handles.get((spec_s.path, spec_s.font_number))
+
+        default_color_cmd = _color_cmd(blk.style.color_rgb, blk.style.color_cmyk)
 
         # Rotated blocks advance lines along the rotated "visual down" basis instead of +Y.
         rot_deg = float(blk.rotation or 0.0)
@@ -88,16 +203,62 @@ def _build_page_overlay_bytes(
         else:
             cos_r, sin_r = 1.0, 0.0
 
-        chunks.append(color_cmd)
+        # G7: genuine upright 直排 columns: glyphs stack downward, columns march right-to-left.
+        vertical = blk.writing_mode == "vertical" and not rotated
+        if vertical:
+            col_step = fs * lh
+            col_idx = 0
+            for line_toks in tok_lines:
+                col_vx = lx1 - col_idx * col_step - fs * 0.9
+                row_idx = 0
+                for tok in line_toks:
+                    if not tok:
+                        continue
+                    for ch in tok:
+                        if ch.isspace():
+                            continue
+                        cur_vy = ly0 + row_idx * fs * 1.05 + fs * 0.85
+                        chunk, _adv = _draw_tj(
+                            ch, handle, fs, 0.0, col_vx, cur_vy, cbox_t, rot, 0.0
+                        )
+                        if chunk:
+                            chunks.append(default_color_cmd)
+                            chunks.append(chunk)
+                        row_idx += 1
+                col_idx += 1
+            continue
+
+        chunks.append(default_color_cmd)
+        dst_cursor = 0
+        default_style = (bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3]))
         for li, line_toks in enumerate(tok_lines):
-            # Measure line width for align
+            line_text_len = sum(len(t) for t in line_toks)
+            line_start_off = dst_cursor
+            if runs:
+                # Locate this line inside dst_text so span offsets can be applied per line.
+                joined = "".join(line_toks)
+                probe = joined.strip()
+                found = (blk.dst_text or "").find(probe, dst_cursor) if probe else -1
+                if found >= 0:
+                    line_start_off = found
+
+            # Measure line width for align (using per-span handles when runs exist)
             line_w = 0.0
+            measure_off = line_start_off
             for tok in line_toks:
                 ptok = blk.protected_tokens.get(tok)
                 if ptok and ptok.kind == "inline_formula":
                     line_w += ptok.bbox_size[0] if ptok.bbox_size else fs * 1.5
-                else:
-                    line_w += (handle.shape_line(tok, ls).total_advance_em / 1000.0) * fs
+                elif tok:
+                    if runs:
+                        for seg_text, seg_bold, seg_italic, _seg_rgb in _split_by_style(
+                            tok, measure_off, runs, default=default_style
+                        ):
+                            use_h = span_handles.get((seg_bold, seg_italic)) or handle
+                            line_w += (use_h.shape_line(seg_text, ls).total_advance_em / 1000.0) * fs
+                    else:
+                        line_w += (handle.shape_line(tok, ls).total_advance_em / 1000.0) * fs
+                measure_off += len(tok)
 
             if rotated:
                 # Visual down basis after clockwise rotation: (-sin_r, cos_r)
@@ -120,6 +281,8 @@ def _build_page_overlay_bytes(
                 else:
                     cur_vx = lx0
 
+            # Walk tokens with an explicit absolute offset so style runs line up with dst_text.
+            tok_off = line_start_off
             for tok in line_toks:
                 ptok = blk.protected_tokens.get(tok)
                 if ptok and ptok.kind == "inline_formula" and ptok.xobj_id:
@@ -132,29 +295,35 @@ def _build_page_overlay_bytes(
                         cur_vy += step * sin_r
                     else:
                         cur_vx += step
+                    tok_off += len(tok)
                     continue
                 if not tok:
                     continue
-                run = handle.shape_line(tok, letter_spacing_em=ls)
-                if not run.gids:
-                    continue
-                a, b, c, d, e, f = visual_to_pdf_text_matrix(cur_vx, cur_vy, cbox_t, rot, blk.rotation)
-                tm_str = f"{_format_num(a * fs)} {_format_num(b * fs)} {_format_num(c * fs)} {_format_num(d * fs)} {_format_num(e)} {_format_num(f)} Tm"
-                # Build TJ array with explicit GID advance corrections
-                tj_parts: list[str] = []
-                for gid, x_adv_em in zip(run.gids, run.x_advances):
-                    tj_parts.append(f"<{gid:04X}>")
-                    w_1000 = handle.default_widths_1000.get(gid, 1000)
-                    adj = w_1000 - x_adv_em
-                    if abs(adj) >= 0.5:
-                        tj_parts.append(f"{adj:.2f}")
-                chunks.append(f"BT /{handle.resource_name.lstrip('/')} 1 Tf {tm_str} [{' '.join(tj_parts)}] TJ ET\n")
-                adv = (run.total_advance_em / 1000.0) * fs
-                if rotated:
-                    cur_vx += adv * cos_r
-                    cur_vy += adv * sin_r
-                else:
-                    cur_vx += adv
+
+                segments = _split_by_style(
+                    tok,
+                    tok_off,
+                    runs,
+                    default=(bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3])),
+                ) if runs else [(tok, bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3]))]
+                for seg_text, seg_bold, seg_italic, seg_rgb in segments:
+                    use_handle = (span_handles.get((seg_bold, seg_italic)) or handle) if runs else handle
+                    if seg_rgb is not None:
+                        chunks.append(_color_cmd(seg_rgb))
+                    chunk, adv = _draw_tj(
+                        seg_text, use_handle, fs, ls, cur_vx, cur_vy, cbox_t, rot, blk.rotation
+                    )
+                    if chunk:
+                        chunks.append(chunk)
+                        if rotated:
+                            cur_vx += adv * cos_r
+                            cur_vy += adv * sin_r
+                        else:
+                            cur_vx += adv
+                if runs and any(rgb is not None for _t, _b, _i, rgb in segments):
+                    chunks.append(default_color_cmd)
+                tok_off += len(tok)
+            dst_cursor = line_start_off + line_text_len
 
     chunks.append("Q\n")
     return "".join(chunks).encode("ascii")
@@ -430,6 +599,31 @@ def run_pass9_write(
                 texts or [" "],
                 resource_name=f"/FidelF{idx}",
             )
+
+        # G5: span runs may need bold/italic variants the block's main spec never referenced.
+        # Register those faces up-front so the writer can emit real bold/italic glyph runs.
+        for page_ir in ir.pages:
+            if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+                continue
+            for blk in page_ir.blocks:
+                if blk.locked or blk.typeset_result is None:
+                    continue
+                runs = _span_runs_for_block(blk)
+                for s, e, bold, italic, _rgb in runs:
+                    sample = (blk.dst_text or "")[s:e]
+                    if not sample:
+                        continue
+                    if (bold, italic) == (bool(blk.style.is_bold), bool(blk.style.is_italic)):
+                        continue
+                    vspec = resolve_font(blk.style.font_family, bold, italic, sample)
+                    vkey = (vspec.path, vspec.font_number)
+                    if vkey not in font_handles:
+                        font_handles[vkey] = subset_and_embed_font(
+                            mono_pdf,
+                            vspec,
+                            [sample],
+                            resource_name=f"/FidelF{len(font_handles)}",
+                        )
 
         # Render overlay per native_vector page
         for page_ir in ir.pages:

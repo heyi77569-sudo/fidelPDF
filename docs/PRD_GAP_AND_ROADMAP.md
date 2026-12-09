@@ -28,16 +28,16 @@
 | :---: | :--- | :--- | :--- | :--- |
 | **G1** | PRD §6.5 / §9.2 | **`dual_side` / `dual_alt` 页内链接与目标页码重映射** | **已完成**：`pass9_writer.py` `_remap_annots` 支持右栏 `/Rect` 平移 `+vw` 并重写内部 `/Dest`、`/GoTo` 目标页索引。 | 已闭环（`pass9_writer.py`） |
 | **G2** | PRD §8 / SPEC §1.2 | **超大文件（`> 500 页`）分片流式执行与内存回收** | **已完成**：`pipeline.py` 按 `batch_size=20` 分批解析并立即释放 `pil_img`/`vis_regions`，`pass5_clean_base.py` 每 20 个 OCR 页强制 `gc.collect()`。 | 已闭环（`pipeline.py` / `pass5_clean_base.py`） |
-| **G3** | PRD §7.3 | **前端微调台补全高阶交互** | **主体已完成**：已补全 8 控制点缩放、多语种下拉（9 语种）、恢复自动缩放、顶部可展开预警列表与点击跳转、单页 `WARN_PAGE_TRANSLATE_FAILED` 绕缓存重译接口与按钮；**仅余**：左侧 `PDF.js` 原生矢量渲染。 | `index.html`（余 `PDF.js` 1~2 天） |
+| **G3** | PRD §7.3 | **前端微调台补全高阶交互** | **已完成**：已补全左侧 `PDF.js` 渐进矢量渲染与离线 PNG 回退、工作台 UI/UX 视觉重构（拖拽上传区/3px 进度条/呼吸灯/吸顶栏头/磨砂抽屉）、8 控制点缩放、9 语种、恢复自动缩放、预警跳转与单页重译按钮。 | 已闭环（`index.html`） |
 | **G4** | PRD §9.2 | **高难度 Golden 样本基准门禁与耗时/体积比 CI 断言** | **已完成**：`qa_gate.py` / `cli.py` 落地 `size_ratio`、`parse_seconds` 与 `parse_sec_per_page` 遥测及 `--max-size-ratio`/`--max-parse-sec-per-page` 严格门禁，新增 `tests/test_golden_benchmark.py` 6 场景合成 Golden 回归基准。 | 已闭环（`qa_gate.py` / `cli.py` / `test_golden_benchmark.py`） |
 
 ### P1 — 体验精修与小语种边界补齐
 
 | 编号 | PRD 来源 | 待做功能点 | 代码现状与缺口 | 改造落点 |
 | :---: | :--- | :--- | :--- | :--- |
-| **G5** | SPEC §2.3 | **行内混排富文本 `BlockIR.spans` 渲染与多色切换** | Schema 已定义 `spans` 列表，目前仅作字段留存，Pass 7/9 按统一区块样式排印；若单句内包含“加粗关键词+蓝色超链接+红色警告词”，译后将统一为段首主色。 | `pass6`（XML/HTML 标签保留语义段）+ `pass7/9` 分片塑形（3~4 天） |
+| **G5** | SPEC §2.3 | **行内混排富文本 `BlockIR.spans` 渲染与多色切换** | **已完成**：`pass3` 采集多样式子段（单一样式保持 `[]`），`pass6` `<sN>` 透传与独立 `|sp` 缓存、`pass7/9` 逐段切换粗斜字体子集与多色 `rg`/`k` 及前端 `.dst-text-preview` 多样式渲染全链路贯通。 | 已闭环（`pass3` / `pass6` / `pass7` / `pass9` / `index.html`） |
 | **G6** | PRD §6.4 / §7.3 | **全书术语表 UI 编辑与局部重排连动** | **已完成**：新增 `GET / PUT /api/v1/jobs/{job_id}/glossary?lang=`，前端配备侧边「术语表」抽屉可增删保存并配合单页/全书重译生效。 | 已闭环（`server/app.py` / `index.html`） |
-| **G7** | PRD §6.5 / SPEC §2.3 | **竖排日/韩/繁中版面处理 (`writing_mode="vertical"`)** | Schema 与 Pass 3 已识别竖排旋转信息；Pass 7 尚未支持竖排直出转横排安全重构或保留竖排流。 | `pass3` + `pass7_typesetter.py` + `pass9_writer.py`（3 天） |
+| **G7** | PRD §6.5 / SPEC §2.3 | **竖排日/韩/繁中版面处理 (`writing_mode="vertical"`)** | **已完成**：`pass3` 解锁竖排 CJK 正文列并按从右向左排阅读序（保持非 CJK 旋转边栏锁定），`pass7/9` 支持 CJK 直排从右向左列写与译拉丁文自动 `90°` 顺时针无溢出横排。 | 已闭环（`pass3` / `pass7` / `pass9`） |
 | **G8** | PRD §6.5 | **单页级矢量旋转区块 (`BlockIR.rotation != 0`) 回写验证** | **已完成**：`pass9_writer.py` 修复斜排多行文本按旋转基线法向推进并补充 `rotation=45` 多行回写单测。 | 已闭环（`pass9_writer.py`） |
 
 ---

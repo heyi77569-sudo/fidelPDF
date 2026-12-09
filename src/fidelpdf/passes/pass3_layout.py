@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import statistics
 from collections import Counter
@@ -562,6 +563,150 @@ def _infer_align(lines: list[_TextLine], col_x0: float, col_x1: float) -> str:
     return "left"
 
 
+# ---------------------------------------------------------------------------
+# W4-1 (G5): inline rich-text span extraction
+# ---------------------------------------------------------------------------
+
+_SPAN_COLOR_TOL = 35.0
+_SPAN_MAX_DEVIATIONS = 8
+_SPAN_MIN_DISTINCT = 2
+
+
+def _cjk_like(ch: str) -> bool:
+    """True for CJK ideographs, kana, hangul and CJK punctuation (i.e. vertical-capable scripts)."""
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x3040 <= code <= 0x30FF
+        or 0x31F0 <= code <= 0x31FF
+        or 0xAC00 <= code <= 0xD7AF
+        or 0x1100 <= code <= 0x11FF
+        or 0x3000 <= code <= 0x303F
+        or 0xFF00 <= code <= 0xFF60
+        or 0xFFE0 <= code <= 0xFFE6
+    )
+
+
+def _char_offsets_in_text(lines: list[_TextLine], raw_text: str) -> dict[int, int]:
+    """Map id(CharMap) -> character index in `raw_text` for a block's characters."""
+    out: dict[int, int] = {}
+    cursor = 0
+    for ln in lines:
+        for ch in ln.chars:
+            c = ch.char
+            if not c or c == "\xad":
+                continue
+            probe = "-" if c == "\x02" else c
+            if probe.isspace():
+                continue
+            pos = raw_text.find(probe, cursor)
+            if pos < 0:
+                pos = cursor
+            out[id(ch)] = pos
+            cursor = pos + 1
+    return out
+
+
+def _style_key(ch: CharMap) -> tuple[bool, bool, tuple[int, int, int]]:
+    rgb = tuple(int(v) for v in (ch.fill_rgb or (0, 0, 0)))[:3]
+    return (bool(ch.is_bold), bool(ch.is_italic), (rgb[0], rgb[1], rgb[2]))  # type: ignore[return-value]
+
+
+def _extract_inline_spans(
+    lines: list[_TextLine],
+    all_chars: list[CharMap],
+    raw_text: str,
+    default_bold: bool,
+    default_italic: bool,
+    default_rgb: tuple[int, int, int],
+) -> list[dict[str, Any]]:
+    """Enumerate contiguous style runs; return [] unless the block genuinely mixes >= 2 styles.
+
+    A run is a maximal stretch of characters sharing (bold, italic, colour) where colour equality
+    is Euclidean distance < 35 from the run seed, so anti-aliased colour jitter never fragments a
+    run. Intervening whitespace is absorbed into the current run, so a bold keyword is never split
+    into two spans by its trailing space.
+
+    Red line (Section 0): a paragraph whose characters all share the block's main style MUST keep
+    `spans == []` -- no `<sN>` markers are ever injected for single-style text.
+    """
+    if not all_chars or not raw_text:
+        return []
+    offsets = _char_offsets_in_text(lines, raw_text)
+    if not offsets:
+        return []
+
+    ordered: list[tuple[int, CharMap]] = []
+    for ln in lines:
+        for ch in ln.chars:
+            pos = offsets.get(id(ch))
+            if pos is not None:
+                ordered.append((pos, ch))
+    if not ordered:
+        return []
+    ordered.sort(key=lambda t: t[0])
+
+    runs: list[tuple[int, int, tuple[bool, bool, tuple[int, int, int]]]] = []
+    run_start = ordered[0][0]
+    prev_pos = ordered[0][0]
+    run_style = _style_key(ordered[0][1])
+    seed_rgb = run_style[2]
+
+    for pos, ch in ordered[1:]:
+        key = _style_key(ch)
+        same = (
+            key[0] == run_style[0]
+            and key[1] == run_style[1]
+            and _rgb_dist(key[2], seed_rgb) < _SPAN_COLOR_TOL
+        )
+        if same:
+            prev_pos = pos
+            continue
+        runs.append((run_start, prev_pos + 1, run_style))
+        run_start = pos
+        prev_pos = pos
+        run_style = key
+        seed_rgb = key[2]
+    runs.append((run_start, prev_pos + 1, run_style))
+
+    def _is_default(style: tuple[bool, bool, tuple[int, int, int]]) -> bool:
+        return (
+            style[0] == default_bold
+            and style[1] == default_italic
+            and _rgb_dist(style[2], default_rgb) < _SPAN_COLOR_TOL
+        )
+
+    distinct = {(st[0], st[1], st[2]) for s, e, st in runs if e > s}
+    deviations = [r for r in runs if r[1] > r[0] and not _is_default(r[2])]
+    if len(distinct) < _SPAN_MIN_DISTINCT or not (1 <= len(deviations) <= _SPAN_MAX_DEVIATIONS):
+        return []
+
+    cmyk_by_pos: dict[int, list[float]] = {}
+    for pos, ch in ordered:
+        if ch.fill_cmyk:
+            cmyk_by_pos[pos] = [round(float(v), 4) for v in ch.fill_cmyk]
+
+    spans: list[dict[str, Any]] = []
+    for idx, (s, e, st) in enumerate(runs):
+        if e <= s:
+            continue
+        spans.append(
+            {
+                "id": idx,
+                "src_start": s,
+                "src_end": e,
+                "is_bold": bool(st[0]),
+                "is_italic": bool(st[1]),
+                "color_rgb": [int(st[2][0]), int(st[2][1]), int(st[2][2])],
+                "color_cmyk": cmyk_by_pos.get(s),
+                "is_default": _is_default(st),
+            }
+        )
+    return spans
+
+
 def _make_block(
     page_index: int,
     block_idx: int,
@@ -643,6 +788,16 @@ def _make_block(
         valign="middle" if (cell is not None and not cell_multi) else "top",
         line_height=lh,
     )
+    # G5: inline rich-text spans. `raw_src_text` stays pure text (Pass 4 guards parse it directly),
+    # and single-style paragraphs keep `spans == []` so no existing behaviour changes.
+    spans = _extract_inline_spans(
+        lines,
+        all_chars,
+        raw_text,
+        default_bold=bool(rep.is_bold),
+        default_italic=bool(rep.is_italic),
+        default_rgb=(int(rep.fill_rgb[0]), int(rep.fill_rgb[1]), int(rep.fill_rgb[2])),
+    )
     return BlockIR(
         id=f"p{page_index}_b{block_idx}",
         source_layer="vector_text",
@@ -655,6 +810,7 @@ def _make_block(
         raw_src_text=raw_text,
         src_text=raw_text,
         style=style,
+        spans=spans,
         warnings=block_warnings,
         base_locked=unmapped_lock,
         locked=unmapped_lock,
@@ -804,8 +960,32 @@ def _enclosing_frame_x(
     return (best[1], best[2]) if best else None
 
 
-def _build_locked_vertical_blocks(page_index: int, start_idx: int, vert_chars: list[CharMap]) -> list[BlockIR]:
-    """Group 90/270-deg rotated vertical text into locked BlockIR entries to prevent horizontal fragmentation."""
+def _cjk_strict_count(text: str) -> int:
+    """Count vertically-typesettable CJK letters (ideographs, kana, hangul), excluding punctuation."""
+    n = 0
+    for ch in text:
+        if not _cjk_like(ch):
+            continue
+        code = ord(ch)
+        if 0x3000 <= code <= 0x303F or 0xFF00 <= code <= 0xFF60 or 0xFFE0 <= code <= 0xFFE6:
+            continue
+        n += 1
+    return n
+
+
+def _vertical_translation_enabled() -> bool:
+    return os.getenv("FIDELPDF_TRANSLATE_VERTICAL", "1") != "0"
+
+
+def _build_vertical_blocks(page_index: int, start_idx: int, vert_chars: list[CharMap]) -> list[BlockIR]:
+    """Split rotated text into per-column blocks (G7).
+
+    A column whose text is genuinely CJK (>= 3 CJK letters and >= 50% CJK) becomes a translatable
+    vertical body column: unlocked, re-anchored to `rotation=0.0` so the typesetter can emit upright
+    直排 glyphs, with right-to-left column ordering following traditional vertical reading. Every
+    non-CJK rotated run (English watermarks, numeric serials in the margin) keeps the historical
+    treatment required by Section 0: `rotation=90.0` and fully locked.
+    """
     if not vert_chars:
         return []
     ordered = sorted(vert_chars, key=lambda c: (c.src_bbox[0] + c.src_bbox[2]) * 0.5)
@@ -824,6 +1004,10 @@ def _build_locked_vertical_blocks(page_index: int, start_idx: int, vert_chars: l
         if not placed:
             xbands.append((cx, [ch]))
 
+    allow_vertical = _vertical_translation_enabled()
+    # Right-to-left column bands = traditional vertical reading direction.
+    xbands.sort(key=lambda b: b[0], reverse=True)
+
     out: list[BlockIR] = []
     for _, grp in xbands:
         grp.sort(key=lambda c: c.src_bbox[1])
@@ -840,6 +1024,11 @@ def _build_locked_vertical_blocks(page_index: int, start_idx: int, vert_chars: l
         rep = non_ws[0]
         fs = round(statistics.median(c.font_size for c in non_ws), 2)
         idx = start_idx + len(out)
+        compact = "".join(c.char for c in non_ws if not c.char.isspace())
+        cjk_n = _cjk_strict_count(compact)
+        cjk_ratio = cjk_n / max(len(compact), 1)
+        translatable = allow_vertical and cjk_n >= 3 and cjk_ratio >= 0.50
+
         out.append(
             BlockIR(
                 id=f"p{page_index}_b{idx}",
@@ -848,7 +1037,7 @@ def _build_locked_vertical_blocks(page_index: int, start_idx: int, vert_chars: l
                 reading_order=idx,
                 src_bbox=bx,
                 layout_bbox=list(bx),
-                rotation=90.0,
+                rotation=0.0 if translatable else 90.0,
                 writing_mode="vertical",
                 stream_op_refs=_chars_to_op_refs(grp),
                 raw_src_text=txt,
@@ -861,8 +1050,8 @@ def _build_locked_vertical_blocks(page_index: int, start_idx: int, vert_chars: l
                     font_size=fs,
                     color_rgb=list(rep.fill_rgb),
                 ),
-                base_locked=True,
-                locked=True,
+                base_locked=not translatable,
+                locked=not translatable,
             )
         )
     return out
@@ -1161,7 +1350,7 @@ def rebuild_page_blocks(
 
     lines = _build_lines_from_chars(horiz_chars, v_dividers=grid_v_divs)
     if not lines:
-        return grids, _build_locked_vertical_blocks(page_index, 1, vert_chars)
+        return grids, _build_vertical_blocks(page_index, 1, vert_chars)
     cell_map: dict[str, TableCell] = {}
     cell_lines: dict[str, list[_TextLine]] = {}
     free_lines: list[_TextLine] = []
@@ -1288,7 +1477,7 @@ def rebuild_page_blocks(
     _detect_and_expand_right_aligned_columns(blocks)
     _resolve_block_overlaps(blocks)
     if vert_chars:
-        blocks.extend(_build_locked_vertical_blocks(page_index, len(blocks) + 1, vert_chars))
+        blocks.extend(_build_vertical_blocks(page_index, len(blocks) + 1, vert_chars))
     return grids, blocks
 
 

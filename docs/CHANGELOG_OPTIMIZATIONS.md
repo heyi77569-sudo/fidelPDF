@@ -119,3 +119,14 @@
    - 新增 `preprocess_photo_image`（受 `FIDELPDF_PHOTO_PREPROCESS` 控制）：干净白底正立扫描件走零改动直通快路径；对存在 `0.7°..12°` 倾角与阴影梯度的拍照件执行仿射纠偏及 LAB 亮度 `L` 通道光照均衡（保持印章/彩色通道饱和度），并由 Pass 3 与 Pass 5 共用保证 100% 像素对齐。
 3. **Golden QA 体积比 / 耗时遥测与 6 场景合成门禁（`qa_gate.py` / `cli.py` / `tests/test_golden_benchmark.py`）**
    - `DocQAReport` 新增向后兼容字段 `source_size_bytes`、`output_size_bytes`、`size_ratio`、`parse_seconds`、`parse_sec_per_page`；`fidelpdf qa` 新增 `SizeRatio`、`Parse/p` 列及 `--max-size-ratio`、`--max-parse-sec-per-page` 严格门禁参数，并落地 6 场景 Golden 合成基准测试套件。
+
+---
+
+## 十、Wave 4（Phase 1 全量闭环：行内富文本 `spans`、竖排 CJK 与工作台重构）
+
+1. **行内混排富文本 `BlockIR.spans`（`pass3_layout.py` / `pass6_translator.py` / `pass7_typesetter.py` / `pass9_writer.py` / `index.html`）**
+   - Pass 3 `_extract_inline_spans` 对原生多样式块采集 `(is_bold, is_italic, color_rgb)` 子段，单一样式段落严格保持 `spans == []`；Pass 6 使用 `<sN>...</sN>` 与 `|sp` 隔离缓存透传并剥离标签写回干净 `dst_text` 与 `dst_start`/`dst_end`（模型漏标则优雅回退默认样式）；Pass 7 逐段测宽、Pass 9 切换粗斜字体子集与 `rg`/`k` 颜色并同步更新 Web `.dst-text-preview`。
+2. **竖排日/韩/繁中版面处理（`pass3_layout.py` / `pass7_typesetter.py` / `pass9_writer.py`）**
+   - 受 `FIDELPDF_TRANSLATE_VERTICAL`（默认 `"1"`）控制，Pass 3 解锁 CJK 正文竖排柱并按传统从右向左列序排阅读序（非 CJK 旋转边栏保持锁定）；Pass 7/9 支持目标为 CJK 时正立直排从右向左列写、译为拉丁文时自动 `rotation=90.0` 横排无溢出回写。
+3. **左侧 `PDF.js` 渐进矢量渲染与工作台 UI/UX 视觉重构（`server/static/index.html`）**
+   - 新增「原稿矢量渲染」开关（`#chkVectorLeft`），渐进加载 Apache-2.0 `PDF.js` 直接渲染 `/source-pdf`（缩放重绘并对齐 `#left-ov-*` 选框），离线/取消时无缝回退 PNG；全面升级为深空点阵工作台设计系统（分组顶栏、美化文件胶囊、居中拖拽上传卡片、3px 进度条与呼吸状态灯、吸顶栏头、页面 `P1/P2` 角标、磨砂抽屉与分段检查器）。

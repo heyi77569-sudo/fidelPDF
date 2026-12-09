@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import pikepdf
 import pypdfium2 as pdfium
 
 from fidelpdf.ir.workspace import JobWorkspace
@@ -776,3 +777,166 @@ def test_translate_lang_runs_pass7_once_per_page(tmp_path: Path, make_sample_pdf
     engine.translate_lang(ws_dir, "zh", MockTranslatorProvider(target_lang="zh"))
 
     assert calls.count(0) == 1, f"page 0 typeset {calls.count(0)} times, expected 1 (calls={calls})"
+
+
+# ---------------------------------------------------------------------------------------
+# Wave 4 W4-4 (G5): inline rich-text spans end-to-end
+# ---------------------------------------------------------------------------------------
+
+
+def _base14(pdf: pikepdf.Pdf, name: str) -> pikepdf.Dictionary:
+    return pdf.make_indirect(
+        pikepdf.Dictionary(
+            {"/Type": pikepdf.Name("/Font"), "/Subtype": pikepdf.Name("/Type1"), "/BaseFont": pikepdf.Name(name)}
+        )
+    )
+
+
+def _build_rich_text_pdf(path: Path) -> Path:
+    """One paragraph: plain black body + red bold keyword + blue italic link + plain black tail."""
+    import pikepdf
+
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(595, 842))
+    page["/Resources"] = pikepdf.Dictionary(
+        {
+            "/Font": pikepdf.Dictionary(
+                {
+                    "/F1": _base14(pdf, "/Helvetica"),
+                    "/F2": _base14(pdf, "/Helvetica-Bold"),
+                    "/F3": _base14(pdf, "/Helvetica-Oblique"),
+                }
+            )
+        }
+    )
+    page.Contents = pdf.make_stream(
+        (
+            "BT /F1 12 Tf 60 760 Td 0 0 0 rg (Plain body text before ) Tj "
+            "/F2 12 Tf 1 0 0 rg (BOLDRED) Tj "
+            "/F3 12 Tf 0 0 1 rg (italiclink) Tj "
+            "/F1 12 Tf 0 0 0 rg ( and plain tail after it.) Tj ET\n"
+            "BT /F1 12 Tf 60 730 Td (A second paragraph carries only one uniform style.) Tj ET\n"
+        ).encode("ascii")
+    )
+    pdf.save(path)
+    return path
+
+
+def test_inline_spans_extracted_preserved_and_rendered_multicolor(tmp_path: Path) -> None:
+    """Pass 3 extracts spans, Pass 6 round-trips <sN> markers, Pass 9 emits multi-colour/bold-italic runs."""
+    import pikepdf
+
+    from fidelpdf.passes.pass6_translator import MockTranslatorProvider, wrap_inline_span_tags
+    from fidelpdf.passes.pass7_typesetter import span_style_runs, typeset_page
+    from fidelpdf.pipeline import FidelPDFEngine
+
+    src = _build_rich_text_pdf(tmp_path / "rich.pdf")
+    ws_dir = tmp_path / "ws_rich"
+    engine = FidelPDFEngine()
+    base_ir = engine.parse(src, ws_dir, src_lang="en")
+    rich = next(b for b in base_ir.pages[0].blocks if "BOLDRED" in b.src_text)
+    plain = next(b for b in base_ir.pages[0].blocks if "uniform style" in b.src_text)
+
+    # ---- Pass 3 extraction ----
+    assert len(rich.spans) >= 2, rich.spans
+    deviating = [s for s in rich.spans if not s["is_default"]]
+    assert len(deviating) == 2, deviating
+    bold_span = next(s for s in deviating if s["is_bold"])
+    italic_span = next(s for s in deviating if s["is_italic"])
+    assert bold_span["color_rgb"] == [255, 0, 0]
+    assert italic_span["color_rgb"] == [0, 0, 255]
+    assert rich.src_text[bold_span["src_start"] : bold_span["src_end"]] == "BOLDRED"
+    assert rich.src_text[italic_span["src_start"] : italic_span["src_end"]] == "italiclink"
+    # No `<sN>` leaked into the source text (Pass 4 guards parse it directly).
+    assert "<s" not in rich.src_text and "<s" not in rich.raw_src_text
+
+    # ---- Section 0 red line: single-style paragraph keeps spans == [] ----
+    assert plain.spans == [], plain.spans
+    assert "<s" not in wrap_inline_span_tags(plain)
+
+    # ---- Pass 6 request tagging ----
+    tagged = wrap_inline_span_tags(rich)
+    assert f"<s{bold_span['id']}>BOLDRED</s{bold_span['id']}>" in tagged
+    assert f"<s{italic_span['id']}>italiclink</s{italic_span['id']}>" in tagged
+
+    # ---- Pass 6 response write-back ----
+    ir = engine.translate_lang(ws_dir, "zh", MockTranslatorProvider("zh"))
+    out_rich = next(b for b in ir.pages[0].blocks if "BOLDRED" in b.src_text)
+    assert "<s" not in (out_rich.dst_text or ""), out_rich.dst_text
+    assert "</s" not in (out_rich.dst_text or "")
+    assert "BOLDRED" in (out_rich.dst_text or "")
+    dst_runs = span_style_runs(out_rich, len(out_rich.dst_text or ""))
+    assert len(dst_runs) == 2, dst_runs
+    rb = next(r for r in dst_runs if r[2])
+    ri = next(r for r in dst_runs if r[3])
+    assert (out_rich.dst_text or "")[rb[0] : rb[1]] == "BOLDRED"
+    assert (out_rich.dst_text or "")[ri[0] : ri[1]] == "italiclink"
+    assert rb[4] == [255, 0, 0] and ri[4] == [0, 0, 255]
+
+    # ---- Pass 9: multi-colour ops + real bold/italic font handles ----
+    typeset_page(ir.pages[0])
+    out_pdf = tmp_path / "rich_zh.pdf"
+    engine.render(ws_dir, "zh", out_pdf, mode="mono")
+    with pikepdf.open(out_pdf) as pdf:
+        page = pdf.pages[0]
+        contents = page["/Contents"]
+        blob = (
+            b"".join(s.read_bytes() for s in contents)
+            if isinstance(contents, pikepdf.Array)
+            else contents.read_bytes()
+        )
+        assert b"1 0 0 rg" in blob, "red span colour missing"
+        assert b"0 0 1 rg" in blob, "blue span colour missing"
+        assert blob.count(b" rg") >= 3, blob.count(b" rg")
+        # Bold and italic faces were subset separately from the block's regular face.
+        font_names = {str(k) for k in page["/Resources"]["/Font"].keys()}
+        assert len([n for n in font_names if n.startswith("/FidelF")]) >= 2, font_names
+
+    # The styled regions must also be reachable from the UI contract.
+    assert all(
+        ("dst_start" in s and "dst_end" in s) for s in out_rich.spans if not s.get("is_default")
+    )
+
+
+def test_inline_spans_fall_back_cleanly_on_tag_dropping_model() -> None:
+    """A model that mangles/loses <sN> markers still yields clean dst_text and a single-style block."""
+    from fidelpdf.ir.schema import BlockIR, BlockStyle
+    from fidelpdf.passes.pass6_translator import apply_span_dst_ranges, strip_inline_span_tags
+
+    blk = BlockIR(
+        id="p0_b1",
+        src_bbox=[0.0, 0.0, 300.0, 20.0],
+        layout_bbox=[0.0, 0.0, 300.0, 20.0],
+        src_text="Alpha BETA gamma",
+        spans=[
+            {"id": 0, "src_start": 0, "src_end": 6, "is_bold": False, "is_italic": False, "color_rgb": [0, 0, 0], "is_default": True},
+            {"id": 1, "src_start": 6, "src_end": 10, "is_bold": True, "is_italic": False, "color_rgb": [255, 0, 0], "is_default": False},
+        ],
+        style=BlockStyle(font_size=12.0),
+    )
+
+    # Well-formed markers -> ranges recorded, text cleaned.
+    clean, ranges = strip_inline_span_tags("Alfa <s1>BETA</s1> gamma")
+    assert clean == "Alfa BETA gamma"
+    assert ranges == [(1, 5, 9)]
+
+    # Missing close tag -> text still cleaned, no surviving range.
+    clean2, ranges2 = strip_inline_span_tags("Alfa <s1>BETA gamma")
+    assert clean2 == "Alfa BETA gamma"
+    assert ranges2 == []
+
+    # Interleaved markers -> cleaned, nothing applied.
+    clean3, ranges3 = strip_inline_span_tags("Alfa <s1>BE<s2>TA</s1> gamma")
+    assert "<s" not in clean3 and "</s" not in clean3
+    assert ranges3 == []
+
+    out = apply_span_dst_ranges(blk, "Alfa <s1>BETA</s1> gamma")
+    assert out == "Alfa BETA gamma"
+    assert blk.spans[1]["dst_start"] == 5 and blk.spans[1]["dst_end"] == 9
+
+    # Broken response -> block degrades to its default main style without stray markers.
+    blk2 = blk.model_copy(deep=True)
+    out2 = apply_span_dst_ranges(blk2, "Alfa <s1>BETA gamma")
+    assert out2 == "Alfa BETA gamma"
+    assert all(s.get("dst_start") is None and s.get("dst_end") is None for s in blk2.spans)
+

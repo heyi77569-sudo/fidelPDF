@@ -101,7 +101,8 @@ class MockTranslatorProvider:
         out: dict[str, str] = {}
         tag = "[译]" if self.target_lang.startswith("zh") else f"[{self.target_lang}]"
         for k, v in src_map.items():
-            # Preserve all {{KEEP_n}} placeholders verbatim
+            # Preserve all {{KEEP_n}} placeholders verbatim, and keep every <sN>...</sN> inline
+            # style marker pair intact so the offline tests exercise the span write-back path.
             out[k] = f"{tag} {v}"
         return json.dumps(out, ensure_ascii=False)
 
@@ -286,6 +287,158 @@ def validate_translation(src_text: str, dst_text: str) -> tuple[bool, str]:
     """Validate {{KEEP_n}} preservation and numeric/CJK-magnitude equivalence."""
     ok, norm, _ = validate_translation_detail(src_text, dst_text)
     return ok, norm
+
+
+# ---------------------------------------------------------------------------
+# W4-1 (G5): <sN> inline span markers
+# ---------------------------------------------------------------------------
+
+_SPAN_TAG_RE = re.compile(r"</?s(\d+)>")
+_SPAN_PROMPT_HINT = (
+    "Inline style markers <sN>...</sN> delimit bold/italic/coloured runs of the source. "
+    "Keep each marker pair and apply it to the corresponding translated words; "
+    "never drop, duplicate, reorder or nest them, and never translate the tag text itself."
+)
+
+
+def _span_ranges(blk: Any) -> list[tuple[int, int, int, bool]]:
+    """Return usable (span_id, src_start, src_end, is_default) tuples ordered by position."""
+    spans = getattr(blk, "spans", None) or []
+    src = getattr(blk, "src_text", "") or ""
+    out: list[tuple[int, int, int, bool]] = []
+    for sp in spans:
+        try:
+            sid = int(sp.get("id"))
+            s = max(0, min(int(sp.get("src_start")), len(src)))
+            e = max(0, min(int(sp.get("src_end")), len(src)))
+        except (TypeError, ValueError):
+            continue
+        if e <= s:
+            continue
+        out.append((sid, s, e, bool(sp.get("is_default", False))))
+    out.sort(key=lambda t: (t[1], t[2]))
+    return out
+
+
+def wrap_inline_span_tags(blk: Any) -> str:
+    """Wrap non-default styled source runs in `<sN>...</sN>` for the translation request.
+
+    Returns the plain `src_text` untouched when the block has no deviations, when the spans overlap,
+    or when a `{{KEEP_n}}` placeholder would be torn across a span boundary -- in those cases the
+    safest behaviour is to translate the plain text and render it in the block's main style.
+    """
+    src = getattr(blk, "src_text", "") or ""
+    ranges = _span_ranges(blk)
+    if not src or not ranges:
+        return src
+    deviating = [r for r in ranges if not r[3]]
+    if not deviating:
+        return src
+    for a, b in zip(ranges, ranges[1:]):
+        if b[1] < a[2]:
+            return src
+    for m in re.finditer(r"\{\{KEEP_\d+\}\}", src):
+        ks, ke = m.start(), m.end()
+        for _sid, s, e, is_def in ranges:
+            if is_def:
+                continue
+            if ks < s < ke or ks < e < ke:
+                return src
+    pieces: list[str] = []
+    cursor = 0
+    for sid, s, e, is_def in ranges:
+        if s < cursor:
+            return src
+        pieces.append(src[cursor:s])
+        seg = src[s:e]
+        pieces.append(seg if is_def else f"<s{sid}>{seg}</s{sid}>")
+        cursor = e
+    pieces.append(src[cursor:])
+    return "".join(pieces)
+
+
+def strip_inline_span_tags(dst: str) -> tuple[str, list[tuple[int, int, int]]]:
+    """Remove `<sN>` markers and report each span's accepted [start, end) range in the clean text.
+
+    Markers are validated against a strict stack discipline. A malformed response -- unclosed tag,
+    close without open, nested reopen, or interleaved `<s1>..<s2>..</s1>..</s2>` -- is rejected
+    wholesale: the text is still cleaned of every literal `<sN>` token, but no ranges are reported,
+    so the block degrades smoothly to its default main style.
+    """
+    clean_parts: list[str] = []
+    stack: list[int] = []
+    found: dict[int, tuple[int, int]] = {}
+    opened_at: dict[int, int] = {}
+    closed: set[int] = set()
+    malformed = False
+    cursor = 0
+    emitted = 0
+    for m in _SPAN_TAG_RE.finditer(dst):
+        chunk = dst[cursor:m.start()]
+        clean_parts.append(chunk)
+        emitted += len(chunk)
+        cursor = m.end()
+        tag = m.group(0)
+        sid = int(m.group(1))
+        if tag.startswith("</"):
+            if not stack or stack[-1] != sid:
+                malformed = True
+            else:
+                stack.pop()
+                closed.add(sid)
+                found[sid] = (opened_at.get(sid, emitted), emitted)
+            continue
+        # Opening marker
+        if sid in closed or sid in stack:
+            malformed = True
+        opened_at[sid] = emitted
+        stack.append(sid)
+    clean_parts.append(dst[cursor:])
+    clean = "".join(clean_parts)
+    # Belt-and-braces: never let a literal marker survive into dst_text.
+    clean = _SPAN_TAG_RE.sub("", clean)
+    if stack or malformed:
+        return clean, []
+    ranges = [(sid, s, e) for sid, (s, e) in found.items() if e > s]
+    ranges.sort(key=lambda t: t[1])
+    return clean, ranges
+
+
+def apply_span_dst_ranges(blk: Any, dst: str) -> str:
+    """Write parsed `dst_start`/`dst_end` back onto `blk.spans`; fall back to plain text on failure."""
+    clean, ranges = strip_inline_span_tags(dst)
+    spans = getattr(blk, "spans", None) or []
+    if spans:
+        spans = [dict(sp) for sp in spans]
+    ok = bool(ranges) and bool(spans)
+    if ok:
+        prev_end = -1
+        for _sid, s, e in ranges:
+            if s < prev_end:
+                ok = False
+                break
+            prev_end = e
+    if ok:
+        by_id = {sid: (s, e) for sid, s, e in ranges}
+        missing = [int(sp["id"]) for sp in spans if not sp.get("is_default") and int(sp["id"]) not in by_id]
+        if missing:
+            ok = False
+    if ok:
+        for sp in spans:
+            sid = int(sp["id"])
+            if sid in by_id:
+                sp["dst_start"], sp["dst_end"] = by_id[sid]
+            else:
+                sp["dst_start"] = None
+                sp["dst_end"] = None
+        blk.spans = spans
+    elif spans:
+        # Model dropped / mangled markers: keep the block as a clean single-style paragraph.
+        for sp in spans:
+            sp["dst_start"] = None
+            sp["dst_end"] = None
+        blk.spans = spans
+    return clean
 
 
 def _extract_json_object(raw: str) -> dict[str, str]:
@@ -578,23 +731,29 @@ async def retranslate_page_blocks(
     sem = asyncio.Semaphore(max(1, max_concurrency))
     glossary_json = json.dumps(ir.doc_meta.glossary, ensure_ascii=False)
 
-    def _sys_prompt() -> str:
+    def _sys_prompt(with_tags: bool = False) -> str:
         base = (
             f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
             f"(preset={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
             f"Glossary: {glossary_json}. "
-            "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim. "
-            "Return ONLY a valid JSON object mapping the EXACT same block IDs."
+            "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
         )
+        if with_tags:
+            base += f" {_SPAN_PROMPT_HINT}"
+        base += " Return ONLY a valid JSON object mapping the EXACT same block IDs."
         if instruction:
             base += f" Style instruction: {instruction}."
         return base
 
     async def _one(blk: Any) -> None:
+        tagged = wrap_inline_span_tags(blk)
         async with sem:
             try:
                 raw = await _call_with_backoff(
-                    lambda: provider.complete(_sys_prompt(), json.dumps({blk.id: blk.src_text}, ensure_ascii=False)),
+                    lambda: provider.complete(
+                        _sys_prompt(with_tags=tagged != blk.src_text),
+                        json.dumps({blk.id: tagged}, ensure_ascii=False),
+                    ),
                     retries=2,
                 )
                 res = _extract_json_object(raw)
@@ -607,15 +766,18 @@ async def retranslate_page_blocks(
                 return
         cand = res.get(blk.id)
         ok, norm, _reason = (
-            validate_translation_detail(blk.src_text, cand, blk.protected_tokens)
+            validate_translation_detail(blk.src_text, strip_inline_span_tags(cand)[0], blk.protected_tokens)
             if cand is not None
             else (False, "", "missing block ID in JSON output")
         )
         if ok and norm:
-            blk.dst_text = norm
+            blk.dst_text = apply_span_dst_ranges(blk, cand or norm)
             blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
         else:
             blk.dst_text = blk.src_text
+            for sp in blk.spans:
+                sp["dst_start"] = None
+                sp["dst_end"] = None
             if WARN_TRANSLATE_FALLBACK not in blk.warnings:
                 blk.warnings.append(WARN_TRANSLATE_FALLBACK)
 
@@ -720,22 +882,29 @@ async def run_pass6_translate(
             return
 
         pending: list[Any] = []
+        # G5: tagged source text per block (plain `src_text` when the block has no style deviation).
+        span_src: dict[str, str] = {}
         for blk in page.blocks:
             if blk.locked or not blk.src_text.strip():
                 continue
+            span_src[blk.id] = wrap_inline_span_tags(blk)
             if blk.flow_link is not None:
                 parts = flow_results.get(blk.flow_link.group_id, [])
                 if blk.flow_link.part_index < len(parts):
-                    blk.dst_text = parts[blk.flow_link.part_index]
+                    blk.dst_text = apply_span_dst_ranges(blk, parts[blk.flow_link.part_index])
                 else:
                     blk.dst_text = blk.src_text
                 continue
             bud = _estimate_char_budget(blk, ir.doc_meta.target_lang)
             preset_key = f"{ir.doc_meta.preset}|b{bud}" if bud is not None else ir.doc_meta.preset
+            # Span-tagged blocks must not reuse a plain-text cache entry: its translation carries no
+            # markers, so colour/bold runs would be silently lost on a cache hit.
+            if span_src[blk.id] != blk.src_text:
+                preset_key = f"{preset_key}|sp"
             ckey = _DiskCache.make_key(provider.model_name, ir.doc_meta.source_lang, ir.doc_meta.target_lang or "en", preset_key, g_hash, blk.src_text)
             cached = cache.get(ckey)
             if cached is not None:
-                blk.dst_text = cached
+                blk.dst_text = apply_span_dst_ranges(blk, cached)
             else:
                 pending.append(blk)
 
@@ -743,7 +912,8 @@ async def run_pass6_translate(
         batches = _build_char_budget_batches(pending, max_chars=2200, max_blocks=10)
 
         async def run_batch(batch: list[Any], prev_tail: str = "") -> None:
-            req_map = {b.id: b.src_text for b in batch}
+            req_map = {b.id: span_src.get(b.id, b.src_text) for b in batch}
+            has_tags = any(span_src.get(b.id, b.src_text) != b.src_text for b in batch)
             budgets: dict[str, int] = {}
             for b in batch:
                 bud = _estimate_char_budget(b, ir.doc_meta.target_lang)
@@ -764,6 +934,7 @@ async def run_pass6_translate(
                 f"(preset={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
                 f"Glossary: {glossary_json}. "
                 "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
+                f"{_SPAN_PROMPT_HINT if has_tags else ''}"
                 f"{budget_hint}{ctx_hint} "
                 "Return ONLY a valid JSON object mapping the EXACT same block IDs."
             )
@@ -792,7 +963,7 @@ async def run_pass6_translate(
             for b in batch:
                 cand = res_map.get(b.id)
                 ok, norm, reason = (
-                    validate_translation_detail(b.src_text, cand, b.protected_tokens)
+                    validate_translation_detail(b.src_text, strip_inline_span_tags(cand)[0], b.protected_tokens)
                     if cand is not None
                     else (False, "", "missing block ID in JSON output")
                 )
@@ -805,13 +976,16 @@ async def run_pass6_translate(
                             )
                             async with sem:
                                 r_raw = await _call_with_backoff(
-                                    lambda rs=retry_sys: provider.complete(rs, json.dumps({b.id: b.src_text}, ensure_ascii=False)),
+                                    lambda rs=retry_sys: provider.complete(rs, json.dumps({b.id: span_src.get(b.id, b.src_text)}, ensure_ascii=False)),
                                     retries=2,
                                 )
                             r_map = _extract_json_object(r_raw)
                             r_cand = r_map.get(b.id, "")
-                            ok, norm, reason = validate_translation_detail(b.src_text, r_cand, b.protected_tokens)
+                            ok, norm, reason = validate_translation_detail(
+                                b.src_text, strip_inline_span_tags(r_cand)[0], b.protected_tokens
+                            )
                             if ok and norm:
+                                cand = r_cand
                                 break
                         except Exception:
                             pass
@@ -824,13 +998,19 @@ async def run_pass6_translate(
                     and reason.startswith("missing numeric value")
                 )
                 if (ok or soft_numeric_ok) and norm:
-                    b.dst_text = norm
+                    # Strip <sN> markers into dst_text and record dst_start/dst_end on each span.
+                    b.dst_text = apply_span_dst_ranges(b, cand or norm)
                     b_bud = budgets.get(b.id)
                     p_key = f"{ir.doc_meta.preset}|b{b_bud}" if b_bud is not None else ir.doc_meta.preset
+                    if span_src.get(b.id, b.src_text) != b.src_text:
+                        p_key = f"{p_key}|sp"
                     ckey = _DiskCache.make_key(provider.model_name, ir.doc_meta.source_lang, ir.doc_meta.target_lang or "en", p_key, g_hash, b.src_text)
-                    cache.put(ckey, norm)
+                    cache.put(ckey, cand or norm)
                 else:
                     b.dst_text = b.src_text
+                    for sp in b.spans:
+                        sp["dst_start"] = None
+                        sp["dst_end"] = None
                     if WARN_TRANSLATE_FALLBACK not in b.warnings:
                         b.warnings.append(WARN_TRANSLATE_FALLBACK)
 

@@ -652,3 +652,67 @@ def test_qa_gate_records_size_ratio_and_parse_timing(tmp_path: Path, make_sample
     )
     assert res_tight.exit_code == 1, res_tight.output
 
+
+def test_workbench_html_includes_pdfjs_vector_renderer_and_fallback() -> None:
+    """Workbench HTML wires the PDF.js vector renderer, keeps the PNG fallback, spans preview,
+    dropzone, progress bar, and every legacy DOM id the API/UI contract depends on."""
+    from fidelpdf.server.app import _STATIC_INDEX
+
+    html = _STATIC_INDEX.read_text(encoding="utf-8")
+
+    # ---- Section 0 / contract red line: every core DOM id survives the visual rewrite ----
+    required_ids = [
+        "pdfFile", "dstLang", "preset", "pagesSpec", "btnStart", "zoomSelect", "chkBoxes",
+        "chkVectorLeft", "btnWarn", "warnCount", "btnGlossary", "exportMode", "btnExport",
+        "status", "workspaceMain", "leftPane", "rightPane", "warnPanel", "warnList",
+        "glossaryDrawer", "glossaryRows", "glossaryStatus", "inspector", "insId", "insMeta",
+        "insSrc", "insText",
+    ]
+    missing = [i for i in required_ids if f'id="{i}"' not in html]
+    assert not missing, f"missing DOM ids: {missing}"
+
+    # ---- Task W4-3A: PDF.js progressive vector rendering + offline PNG fallback ----
+    assert 'id="chkVectorLeft"' in html and "原稿矢量渲染" in html
+    assert "/source-pdf" in html, "vector renderer must load the source PDF for the left pane"
+    assert "pdf.mjs" in html, "must attempt the local PDF.js module first"
+    assert "cdn.jsdelivr.net/npm/pdfjs-dist" in html, "CDN is the documented second candidate"
+    assert "page-canvas" in html, "vector pages must render into <canvas class=page-canvas>"
+    assert "devicePixelRatio" in html, "canvas must be sized by devicePixelRatio * viewScale"
+    assert "async function applyZoom" in html or "function applyZoom" in html
+    # Zoom changes must repaint the vector layer, and every failure path restores the PNG <img>.
+    assert "syncVectorViews" in html
+    assert "img.style.display = \"block\"" in html, "must fall back to the PNG base image"
+    # Overlay coordinate system + selection boxes are untouched by the vector swap.
+    assert "left-ov-${p.page_index}" in html
+    assert ".overlay-layer" in html and ".src-box" in html
+
+    # ---- Task W4-1 UI: spans-aware .dst-text-preview rendering ----
+    assert "dst-text-preview" in html
+    assert "function spanRuns" in html and "buildStyledPreview" in html
+    assert "dst_start" in html and "dst_end" in html
+    assert "sp-b" in html and "sp-i" in html, "bold/italic span classes must exist"
+
+    # ---- Task W4-3B: professional visual system ----
+    assert "--bg: #0b1120" in html
+    assert "--surface: #111827" in html
+    assert "--elevated: #1e293b" in html
+    assert "rgba(148,163,184,0.16)" in html or "rgba(148, 163, 184, 0.16)" in html
+    assert "linear-gradient(135deg, #6366f1 0%, #38bdf8 100%)" in html
+    assert "radial-gradient(rgba(148,163,184,0.13) 1px, transparent 1px)" in html, "dot-grid canvas texture"
+    assert "::-webkit-scrollbar-thumb" in html, "thin dark custom scrollbars"
+    assert ".tb-sep" in html, "top bar grouping separators"
+    assert 'id="filePill"' in html and "has-file" in html, "styled file capsule hiding the native input"
+    assert 'id="dropzone"' in html and "dragover" in html, "empty-state dropzone"
+    assert 'id="progressFill"' in html and 'id="statusCapsule"' in html, "3px progress bar + status lamp"
+    assert "animation: breathe" in html and "@keyframes breathe" in html, "breathing status lamp animation"
+    assert "backdrop-filter: blur(" in html, "frosted warning/glossary drawers"
+    assert ".pane-head" in html and "原稿视图" in html and "译文活画布" in html, "sticky pane headers"
+    assert ".page-badge" in html, "P1/P2 page badges"
+    assert "border-radius: 50%" in html, "round white-bordered handles"
+    assert ".ins-tools .tgroup" in html, "grouped inspector tool rows"
+
+    # ---- No new runtime dependency beyond the browser-side PDF.js ----
+    assert "unpkg.com" not in html
+    assert html.count("cdn.jsdelivr.net") == 1
+
+
