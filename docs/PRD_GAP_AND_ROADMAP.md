@@ -29,7 +29,7 @@
 | **G1** | PRD §6.5 / §9.2 | **`dual_side` / `dual_alt` 页内链接与目标页码重映射** | **已完成**：`pass9_writer.py` `_remap_annots` 支持右栏 `/Rect` 平移 `+vw` 并重写内部 `/Dest`、`/GoTo` 目标页索引。 | 已闭环（`pass9_writer.py`） |
 | **G2** | PRD §8 / SPEC §1.2 | **超大文件（`> 500 页`）分片流式执行与内存回收** | **已完成**：`pipeline.py` 按 `batch_size=20` 分批解析并立即释放 `pil_img`/`vis_regions`，`pass5_clean_base.py` 每 20 个 OCR 页强制 `gc.collect()`。 | 已闭环（`pipeline.py` / `pass5_clean_base.py`） |
 | **G3** | PRD §7.3 | **前端微调台补全高阶交互** | **主体已完成**：已补全 8 控制点缩放、多语种下拉（9 语种）、恢复自动缩放、顶部可展开预警列表与点击跳转、单页 `WARN_PAGE_TRANSLATE_FAILED` 绕缓存重译接口与按钮；**仅余**：左侧 `PDF.js` 原生矢量渲染。 | `index.html`（余 `PDF.js` 1~2 天） |
-| **G4** | PRD §9.2 | **20~30 份高难度 Golden 样本基准门禁与耗时 CI 断言** | 已交付 `fidelpdf qa` 命令；尚未建立固定脱敏测试语料库（含纯CPU解析速度 `<= 0.35s/页`、体积比 `<= 1.5x` 自动化压测断言）。 | `tests/` + 语料脚本（1~2 天） |
+| **G4** | PRD §9.2 | **高难度 Golden 样本基准门禁与耗时/体积比 CI 断言** | **已完成**：`qa_gate.py` / `cli.py` 落地 `size_ratio`、`parse_seconds` 与 `parse_sec_per_page` 遥测及 `--max-size-ratio`/`--max-parse-sec-per-page` 严格门禁，新增 `tests/test_golden_benchmark.py` 6 场景合成 Golden 回归基准。 | 已闭环（`qa_gate.py` / `cli.py` / `test_golden_benchmark.py`） |
 
 ### P1 — 体验精修与小语种边界补齐
 
@@ -50,9 +50,9 @@
    - 现状：多色/摄影背景目前回退 OpenCV `cv2.INPAINT_TELEA`，面对复杂纹理、渐变海报或商品摄影图存在模糊涂抹感。
    - 目标：将 `LaMa` ONNX（或 Serverless GPU 推理服务）作为 `inpaint_page_image` 的高级插件分支，仅在 `bg_frac < 0.30` 复杂底纹上触发（避免全页跑模型耗时）。
 2. **红章 / 手写批注顶层前景蒙版（`PageIR.foreground_overlays`）**
-   - 现状：`PageIR.foreground_overlays` 已预留且能自动锁住孤立手写签名；但若扫描公章红印压在文字上，尚未实现 OpenCV HSV 红色印章自动抠图并与译文叠印后再“红章顶层回盖”（印章压住译文，防擦字缺印角）。
+   - 现状：**纯 CPU 核心已落地**（`extract_red_seal_overlay` + `erase_red_seal_from_raster` + Pass 9 RGB/`/SMask` 顶层 `/FidelFg{k}` 回盖“红章压译文”已实现，并与手写签名自动锁定协同）。
 3. **手机拍照透视矫正与阴影均衡**
-   - 现状：应对扫描仪/平拍证件效果稳定，尚未接入手机歪斜拍照梯形矫正与光照不均去阴影预处理。
+   - 现状：**纯 CPU 核心已落地**（`preprocess_photo_image` 已实现干净扫描件直通快路径、`[-12°, +12°]` 轻度倾角仿射纠偏及 LAB `L` 通道阴影均衡，并与 Pass 5 修图底板共享同一入口保持像素对齐；仅余极端大角度四点透视梯形畸变矫正按需扩展）。
 4. **漫画 / 设定集气泡识别与拟声词嵌字**
    - 需求来源：[REQUIREMENTS_AND_STRATEGY.md](./REQUIREMENTS_AND_STRATEGY.md) §2 场景 2，需定制气泡分割与手写体/美术字渲染策略。
 

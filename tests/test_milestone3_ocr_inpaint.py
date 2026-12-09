@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,10 @@ from fidelpdf.vision.ocr_inpaint import (
     _estimate_fg_bg_rgb,
     _is_valid_ocr_line,
     _quad_line_height,
+    estimate_skew_angle,
+    extract_red_seal_overlay,
     inpaint_page_image,
+    preprocess_photo_image,
     vision_ocr_available,
 )
 
@@ -427,3 +431,219 @@ def test_ocr_fill_blank_bridging_and_leading_underline_erasure() -> None:
     assert int(cleaned[106:111, 102:198].min()) >= 245
     assert int(cleaned[106:111, 286:328].min()) >= 245
     assert int(cleaned[238:241, 100:260].min()) < 80
+
+
+# ---------------------------------------------------------------------------------------
+# Wave 3 W3-4: red seal foreground overlay + phone-photo preprocessing
+# ---------------------------------------------------------------------------------------
+
+_SEAL_IMG_W, _SEAL_IMG_H = 1190, 1684
+_SEAL_PAGE_W, _SEAL_PAGE_H = 595.0, 842.0
+_SEAL_CX, _SEAL_CY, _SEAL_R = 620, 470, 130
+_SEAL_RGB = (198, 24, 34)
+
+
+def _draw_red_chop(draw: ImageDraw.ImageDraw, cx: int, cy: int, r: int) -> None:
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=_SEAL_RGB, width=15)
+    draw.ellipse([cx - r + 32, cy - r + 32, cx + r - 32, cy + r - 32], outline=_SEAL_RGB, width=5)
+    for ang in range(0, 360, 45):
+        rad = math.radians(ang)
+        draw.line(
+            [
+                (cx + 18 * math.cos(rad), cy + 18 * math.sin(rad)),
+                (cx + 68 * math.cos(rad), cy + 68 * math.sin(rad)),
+            ],
+            fill=_SEAL_RGB,
+            width=8,
+        )
+
+
+def _build_sealed_scan_pdf(path: Path) -> Path:
+    img = Image.new("RGB", (_SEAL_IMG_W, _SEAL_IMG_H), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype(resolve_font("sans", False, False, "Agreement Body").path, 34)
+    # The body line sits on the seal's horizontal diameter, so the chop provably Overlaps glyphs.
+    draw.text((120, _SEAL_CY - 16), "Executed and sealed by the contracting parties.", fill=(0, 0, 0), font=font)
+    draw.text((120, 240), "This agreement remains binding upon both parties.", fill=(0, 0, 0), font=font)
+    _draw_red_chop(draw, _SEAL_CX, _SEAL_CY, _SEAL_R)
+
+    pdf = pikepdf.new()
+    page = pdf.add_blank_page(page_size=(_SEAL_PAGE_W, _SEAL_PAGE_H))
+    xobj = pdf.make_stream(img.tobytes())
+    xobj["/Type"] = pikepdf.Name("/XObject")
+    xobj["/Subtype"] = pikepdf.Name("/Image")
+    xobj["/Width"] = _SEAL_IMG_W
+    xobj["/Height"] = _SEAL_IMG_H
+    xobj["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+    xobj["/BitsPerComponent"] = 8
+    page["/Resources"] = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/Im0": xobj})})
+    page.Contents = pdf.make_stream(
+        f"q {_SEAL_PAGE_W} 0 0 {_SEAL_PAGE_H} 0 0 cm /Im0 Do Q\n".encode("ascii")
+    )
+    pdf.save(path)
+    return path
+
+
+def _render_rgb(pdf_path: Path, scale: float = 2.0) -> np.ndarray:
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        bmp = doc[0].render(scale=scale)
+        try:
+            return np.asarray(bmp.to_pil().convert("RGB"))
+        finally:
+            bmp.close()
+    finally:
+        doc.close()
+
+
+def test_red_seal_overlay_extracted_and_composited_on_top(tmp_path: Path) -> None:
+    """A chop pressed over text is lifted out, erased from the base, then re-stamped above the译文."""
+    src = _build_sealed_scan_pdf(tmp_path / "sealed.pdf")
+    ws_dir = tmp_path / "ws_seal"
+    engine = FidelPDFEngine()
+
+    base_ir = engine.parse(src, ws_dir, src_lang="en")
+    p0 = base_ir.pages[0]
+    assert p0.preflight.route_channel == "ocr_inpainted"
+    assert p0.foreground_overlays == ["overlays/p0_seal.png"]
+    overlay_png = ws_dir / "overlays" / "p0_seal.png"
+    assert overlay_png.is_file()
+    with Image.open(overlay_png) as ov:
+        assert ov.mode == "RGBA" and ov.size == (_SEAL_IMG_W, _SEAL_IMG_H)
+        alpha = np.asarray(ov.getchannel("A"))
+    assert int((alpha > 0).sum()) > 5000, "seal strokes missing from the overlay alpha"
+    assert float(np.mean(alpha == 0)) > 0.95, "paper background must stay fully transparent"
+
+    # ---- Non-seal red art must NOT be mistaken for a chop ----
+    red_art = Image.new("RGB", (_SEAL_IMG_W, _SEAL_IMG_H), (255, 255, 255))
+    art_draw = ImageDraw.Draw(red_art)
+    title_font = ImageFont.truetype(resolve_font("sans", True, False, "NOTICE").path, 64)
+    art_draw.text((100, 140), "NOTICE OF HEARING", fill=(210, 20, 25), font=title_font)
+    art_draw.line([(100, 320), (1100, 320)], fill=(210, 20, 25), width=6)
+    assert extract_red_seal_overlay(red_art, _SEAL_PAGE_W, _SEAL_PAGE_H, tmp_path / "red_art.png") is None
+    assert not (tmp_path / "red_art.png").exists(), "no PNG may be written when no seal is found"
+
+    ir = engine.translate_lang(ws_dir, "zh", MockTranslatorProvider("zh"))
+    out_pdf = tmp_path / "sealed_zh.pdf"
+    engine.render(ws_dir, "zh", out_pdf, mode="mono")
+
+    # Exported PDF keeps its searchable translated text layer.
+    doc = pdfium.PdfDocument(str(out_pdf))
+    try:
+        tp = doc[0].get_textpage()
+        try:
+            extracted = tp.get_text_range()
+        finally:
+            tp.close()
+    finally:
+        doc.close()
+    assert "[译]" in extracted
+
+    # ---- Draw order: raster base -> translated glyphs -> seal XObject ----
+    with pikepdf.open(out_pdf) as pdf:
+        page = pdf.pages[0]
+        contents = page["/Contents"]
+        blob = (
+            b"".join(s.read_bytes() for s in contents)
+            if isinstance(contents, pikepdf.Array)
+            else contents.read_bytes()
+        )
+        xobjs = page["/Resources"]["/XObject"]
+        assert "/FidelFg1" in xobjs
+        assert "/SMask" in xobjs["/FidelFg1"], "RGBA overlay must be split into RGB + /SMask grayscale"
+        i_bg = blob.find(b"/FidelBg0 Do")
+        i_last_glyph = blob.rfind(b" TJ")
+        i_seal = blob.find(b"/FidelFg1 Do")
+        assert i_bg != -1 and i_seal != -1
+        assert i_bg < i_last_glyph < i_seal, (i_bg, i_last_glyph, i_seal)
+
+    # ---- Pixel truth: the seal wins over the translated black glyphs it covers ----
+    rendered = _render_rgb(out_pdf)
+    clean = _render_rgb(ws_dir / "clean_base.pdf")
+    scale = rendered.shape[1] / _SEAL_IMG_W
+
+    ring_pts = [
+        (_SEAL_CX - _SEAL_R + 7, _SEAL_CY),
+        (_SEAL_CX, _SEAL_CY - _SEAL_R + 7),
+        (_SEAL_CX + _SEAL_R - 7, _SEAL_CY),
+    ]
+    for px, py in ring_pts:
+        oy, ox = int(round(py * scale)), int(round(px * scale))
+        r, g, b = (int(v) for v in rendered[oy, ox])
+        assert r > 120 and r - g > 50 and r - b > 50, f"seal stroke missing at {(px, py)}: {(r, g, b)}"
+
+    # The chop's own bands must be red in the export while the clean base shows no red at all.
+    body_band = rendered[
+        int((_SEAL_CY - _SEAL_R) * scale) : int((_SEAL_CY + _SEAL_R) * scale),
+        int((_SEAL_CX - _SEAL_R) * scale) : int((_SEAL_CX + _SEAL_R) * scale),
+    ]
+    red_px = int(((body_band[:, :, 0] > 120) & (body_band[:, :, 0].astype(int) - body_band[:, :, 1] > 50)).sum())
+    assert red_px > 3000, f"seal not re-stamped on top: only {red_px} red pixels"
+    base_band = clean[
+        int((_SEAL_CY - _SEAL_R) * scale) : int((_SEAL_CY + _SEAL_R) * scale),
+        int((_SEAL_CX - _SEAL_R) * scale) : int((_SEAL_CX + _SEAL_R) * scale),
+    ]
+    base_red = int(
+        ((base_band[:, :, 0] > 120) & (base_band[:, :, 0].astype(int) - base_band[:, :, 1] > 50)).sum()
+    )
+    assert base_red < 300, f"clean base still carries the chop raster ({base_red} red pixels)"
+
+    rep = evaluate_rendered_pdf(src, ws_dir / "clean_base.pdf", out_pdf, ir)
+    assert rep.total_width_oob == 0
+    assert rep.total_fallback_blocks == 0
+
+
+def test_photo_preprocess_deskews_and_deshadows_without_mutating_clean_scan() -> None:
+    """3-degree tilt + top-left shadow is corrected; a clean white scan passes through untouched."""
+    body = Image.new("RGB", (1190, 1684), (255, 255, 255))
+    draw = ImageDraw.Draw(body)
+    font = ImageFont.truetype(resolve_font("sans", False, False, "Handheld capture line").path, 30)
+    for i in range(12):
+        draw.text(
+            (90, 150 + i * 92),
+            f"Capture line {i + 1}: measured values remain within tolerance.",
+            fill=(15, 15, 15),
+            font=font,
+        )
+
+    tilted = body.rotate(-3.0, resample=Image.BICUBIC, fillcolor=(255, 255, 255), expand=False)
+    arr = np.asarray(tilted).astype(np.float32)
+    h, w = arr.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    shadow = 1.0 - 0.42 * np.clip(1.0 - (xx / w + yy / h) * 0.5, 0.0, 1.0) ** 1.6
+    photo = Image.fromarray(np.clip(arr * shadow[:, :, None], 0.0, 255.0).astype(np.uint8))
+
+    def _block_std(img: Image.Image) -> float:
+        from fidelpdf.vision.ocr_inpaint import _block_luma_stats
+
+        return _block_luma_stats(np.asarray(img.convert("L")))[2]
+
+    before_std = _block_std(photo)
+    before_angle = estimate_skew_angle(np.asarray(photo.convert("L")))
+    assert before_angle is not None and 2.0 <= abs(before_angle) <= 4.0, before_angle
+
+    fixed, applied = preprocess_photo_image(photo)
+    assert abs(applied) >= 0.7, f"tilt was not corrected (applied={applied})"
+    after_std = _block_std(fixed)
+    assert after_std <= before_std * 0.35, f"shadow not flattened: {before_std:.2f} -> {after_std:.2f}"
+    assert estimate_skew_angle(np.asarray(fixed.convert("L"))) is None, "tilt survived preprocessing"
+
+    # Red chops and coloured pre-stamps must keep their saturation (A/B channels untouched).
+    colourful = photo.copy()
+    cd = ImageDraw.Draw(colourful)
+    _draw_red_chop(cd, 900, 1200, 120)
+    fixed_col, _ = preprocess_photo_image(colourful)
+    c_arr = np.asarray(fixed_col)
+    patch = c_arr[1080:1320, 780:1020]
+    strong_red = int(((patch[:, :, 0] > 150) & (patch[:, :, 0].astype(int) - patch[:, :, 1] > 60)).sum())
+    assert strong_red > 800, f"seal colour was washed out by deshadowing ({strong_red} red px)"
+
+    # ---- Clean scan fast path: untouched identity, zero reported angle ----
+    clean = Image.new("RGB", (1190, 1684), (250, 251, 250))
+    cd2 = ImageDraw.Draw(clean)
+    for i in range(10):
+        cd2.text((90, 150 + i * 60), f"Clean scan line {i}", fill=(10, 10, 10), font=font)
+    clean_out, clean_angle = preprocess_photo_image(clean)
+    assert clean_angle == 0.0
+    assert clean_out is clean or np.array_equal(np.asarray(clean_out), np.asarray(clean))
+

@@ -49,6 +49,8 @@ from fidelpdf.vision.layout_detector import detect_layout_pil, vision_layout_ava
 from fidelpdf.vision.ocr_inpaint import (
     extract_embedded_image_prose_blocks,
     extract_ocr_blocks_from_pil,
+    extract_red_seal_overlay,
+    preprocess_photo_image,
     vision_ocr_available,
 )
 
@@ -236,6 +238,10 @@ class FidelPDFEngine:
                                         pil_img = bmp.to_pil().convert("RGB")
                                     finally:
                                         bmp.close()
+                                    # Deterministic photo deskew/deshadow: the *same* function runs in
+                                    # Pass 5 before inpainting, so OCR boxes and the erased raster stay
+                                    # 100% pixel aligned.
+                                    pil_img, _skew_deg = preprocess_photo_image(pil_img)
                                     vis_regions = detect_layout_pil(pil_img, vw, vh) if vision_on else None
                                     src_layer = "ocr_outlined" if preflight.page_type == "outlined_curves" else "ocr_image"
                                     ocr_blocks = extract_ocr_blocks_from_pil(
@@ -279,6 +285,16 @@ class FidelPDFEngine:
                                             blocks=ocr_blocks,
                                         )
                                         apply_pass4_guard(p_ir, [], custom_patterns=custom_guard_patterns)
+                                        # Cut the red chop out of the inpainted raster so it can be
+                                        # re-stamped above the translated glyphs at export time.
+                                        seal_rel = f"overlays/p{idx}_seal.png"
+                                        if extract_red_seal_overlay(
+                                            pil_img,
+                                            vw,
+                                            vh,
+                                            ws.root / "overlays" / f"p{idx}_seal.png",
+                                        ):
+                                            p_ir.foreground_overlays.append(seal_rel)
                                     else:
                                         p_ir = PageIR(
                                             page_index=idx,

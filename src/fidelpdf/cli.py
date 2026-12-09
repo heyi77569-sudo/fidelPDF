@@ -146,6 +146,12 @@ def qa(
     model: Optional[str] = typer.Option(None, "--model"),
     json_out: Optional[Path] = typer.Option(None, "--json-out", help="Write JSON report"),
     strict: bool = typer.Option(False, "--strict", help="Fail exit code on any collision/OOB"),
+    max_size_ratio: float = typer.Option(
+        0.0, "--max-size-ratio", help="Fail when output/source byte ratio exceeds this (0=off)"
+    ),
+    max_parse_sec_per_page: float = typer.Option(
+        0.0, "--max-parse-sec-per-page", help="Fail when parse seconds/page exceeds this (0=off)"
+    ),
 ) -> None:
     """Run automated QA regression gate across a PDF or golden corpus directory."""
     pdfs = sorted(target.rglob("*.pdf")) if target.is_dir() else [target]
@@ -161,7 +167,9 @@ def qa(
         with tempfile.TemporaryDirectory() as tmp:
             ws_dir = Path(tmp)
             ws = JobWorkspace(ws_dir)
+            t0 = time.perf_counter()
             engine.parse(pdf_path, ws_dir, src_lang="auto", pages_spec=pages_spec)
+            parse_seconds = time.perf_counter() - t0
             for lang in lang_list:
                 prov = build_provider(provider_name=provider, target_lang=lang, model=model)
                 ir = engine.translate_lang(ws_dir, lang, prov)
@@ -169,6 +177,10 @@ def qa(
                 engine.render(ws_dir, lang, out_pdf, mode="mono")
                 rep = evaluate_rendered_pdf(pdf_path, ws.active_clean_base_path(ir), out_pdf, ir)
                 rep.pdf_name = pdf_path.name
+                rep.parse_seconds = round(parse_seconds, 3)
+                # Derive the per-page figure from the *rounded* total so a consumer that recomputes
+                # one column from the other always lands on exactly the reported value.
+                rep.parse_sec_per_page = round(rep.parse_seconds / max(rep.pages_evaluated, 1), 4)
                 reports.append(rep)
 
     tbl = Table(title=f"FidelPDF QA Report ({len(pdfs)} PDFs, langs={','.join(lang_list)})")
@@ -183,12 +195,18 @@ def qa(
         ("Overflow", "right"),
         ("Fallback", "right"),
         ("MinScale", "right"),
+        ("SizeRatio", "right"),
+        ("Parse/p", "right"),
     ):
         tbl.add_column(col, justify=just)  # type: ignore[arg-type]
 
     failed = False
     for r in reports:
         if r.total_ghost_chars > 0 or r.total_fallback_blocks > 0 or (strict and not r.passed):
+            failed = True
+        if strict and max_size_ratio > 0.0 and r.size_ratio > max_size_ratio:
+            failed = True
+        if strict and max_parse_sec_per_page > 0.0 and r.parse_sec_per_page > max_parse_sec_per_page:
             failed = True
         tbl.add_row(
             r.pdf_name[:32],
@@ -201,6 +219,8 @@ def qa(
             str(r.total_overflow_blocks),
             str(r.total_fallback_blocks),
             f"{r.min_font_scale:.2f}",
+            f"{r.size_ratio:.3f}",
+            f"{r.parse_sec_per_page:.3f}",
         )
     console.print(tbl)
 

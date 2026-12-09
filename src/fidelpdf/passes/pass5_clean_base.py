@@ -15,7 +15,12 @@ from fidelpdf.geometry import Matrix, bbox_ioa, pdf_to_visual_bbox, visual_to_pd
 from fidelpdf.ir.schema import BlockIR, PageIR, StreamOpRef, TJSliceItem
 from fidelpdf.passes.pass2_parser import is_pdf_number
 from fidelpdf.pdfium_guard import render_page_png
-from fidelpdf.vision.ocr_inpaint import inpaint_page_image, replace_page_with_raster_image
+from fidelpdf.vision.ocr_inpaint import (
+    erase_red_seal_from_raster,
+    inpaint_page_image,
+    preprocess_photo_image,
+    replace_page_with_raster_image,
+)
 
 
 def _split_string_element(
@@ -651,13 +656,19 @@ def strip_page_in_pdf(
             return
         png_bytes = render_page_png(source_ref_path, page_idx, scale=2.0)
         with Image.open(io.BytesIO(png_bytes)) as src_img:
+            # Identical deterministic preprocess as Pass 3 OCR so boxes and raster stay pixel aligned.
+            photo_img, _skew = preprocess_photo_image(src_img)
             clean_img = inpaint_page_image(
-                src_img,
+                photo_img,
                 page_ir.width,
                 page_ir.height,
                 page_ir.blocks,
                 use_base_locked=use_base_locked,
             )
+            # Remove the chop raster from the base: Pass 9 re-stamps it above the translated text.
+            overlay_dir = Path(source_ref_path).parent
+            for rel in page_ir.foreground_overlays:
+                clean_img = erase_red_seal_from_raster(clean_img, overlay_dir / rel)
         replace_page_with_raster_image(pdf, page_idx, clean_img, page_ir)
         return
     if page_ir.preflight.route_channel != "native_vector":

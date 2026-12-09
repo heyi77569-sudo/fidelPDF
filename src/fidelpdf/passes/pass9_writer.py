@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import pikepdf
+from PIL import Image
 
 from fidelpdf.fonts.embedder import EmbeddedFontHandle, subset_and_embed_font
 from fidelpdf.fonts.resolver import FontSpec, resolve_font
@@ -181,6 +182,70 @@ def _write_outlines(pdf: pikepdf.Pdf, outlines: list[OutlineNode], page_multipli
 
 
 _REMAPPED_TAG = "/FidelPDFRemapped"
+
+
+def _image_xobject(pdf: pikepdf.Pdf, raw: bytes, width: int, height: int, colorspace: str) -> pikepdf.Stream:
+    """Build an 8-bit image XObject; qpdf applies /FlateDecode when the document is saved."""
+    stream = pdf.make_stream(raw)
+    stream["/Type"] = pikepdf.Name("/XObject")
+    stream["/Subtype"] = pikepdf.Name("/Image")
+    stream["/Width"] = int(width)
+    stream["/Height"] = int(height)
+    stream["/ColorSpace"] = pikepdf.Name(colorspace)
+    stream["/BitsPerComponent"] = 8
+    return stream
+
+
+def _mount_foreground_overlays(
+    pdf: pikepdf.Pdf,
+    page: Any,
+    page_ir: PageIR,
+    base_dir: Path,
+    vw: float,
+    vh: float,
+) -> bytes:
+    """Mount PageIR.foreground_overlays as /FidelFg{k} image XObjects and return their `Do` operators."""
+    if not page_ir.foreground_overlays or vw <= 0 or vh <= 0:
+        return b""
+
+    chunks: list[str] = []
+    mounted = 0
+    for rel in page_ir.foreground_overlays:
+        overlay_path = base_dir / rel
+        if not overlay_path.is_file():
+            continue
+        try:
+            with Image.open(overlay_path) as raw_img:
+                rgba = raw_img.convert("RGBA")
+                img_w, img_h = rgba.size
+                if img_w <= 0 or img_h <= 0:
+                    continue
+                r_ch, g_ch, b_ch, a_ch = rgba.split()
+                rgb_bytes = Image.merge("RGB", (r_ch, g_ch, b_ch)).tobytes()
+                alpha_bytes = a_ch.tobytes()
+        except Exception:
+            continue
+
+        rgb_stream = _image_xobject(pdf, rgb_bytes, img_w, img_h, "/DeviceRGB")
+        # Grayscale soft mask keeps the seal's anti-aliased edges while the paper turns transparent.
+        rgb_stream["/SMask"] = _image_xobject(pdf, alpha_bytes, img_w, img_h, "/DeviceGray")
+
+        res = page.get("/Resources")
+        if not isinstance(res, pikepdf.Dictionary):
+            res = pikepdf.Dictionary()
+            page["/Resources"] = res
+        xobjs = res.get("/XObject")
+        if not isinstance(xobjs, pikepdf.Dictionary):
+            xobjs = pikepdf.Dictionary()
+            res["/XObject"] = xobjs
+        mounted += 1
+        name = f"/FidelFg{mounted}"
+        xobjs[pikepdf.Name(name)] = rgb_stream
+        chunks.append(f"q {vw:.3f} 0 0 {vh:.3f} 0 0 cm {name} Do Q\n")
+
+    if not chunks:
+        return b""
+    return "".join(chunks).encode("ascii")
 
 
 def _dest_target_index(dest: Any, page_objgen_to_dst_page: dict[tuple[int, int], int]) -> Optional[int]:
@@ -371,7 +436,8 @@ def run_pass9_write(
             if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
                 continue
             has_unlocked = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks)
-            if not has_unlocked:
+            has_fg = bool(page_ir.foreground_overlays)
+            if not has_unlocked and not has_fg:
                 continue
             page = mono_pdf.pages[page_ir.page_index]
             res = page.get("/Resources")
@@ -383,14 +449,26 @@ def run_pass9_write(
             for handle in font_handles.values():
                 res["/Font"][pikepdf.Name(handle.resource_name)] = handle.font_dict
 
-            ov_bytes = _build_page_overlay_bytes(page_ir, font_handles)
+            ov_bytes = _build_page_overlay_bytes(page_ir, font_handles) if has_unlocked else b""
+            cbox_t = (
+                float(page_ir.crop_box[0]),
+                float(page_ir.crop_box[1]),
+                float(page_ir.crop_box[2]),
+                float(page_ir.crop_box[3]),
+            )
+            vw, vh = visual_dimensions(cbox_t, page_ir.page_rotation)
+            # Red seals are stamped AFTER the translated glyphs so the chop lands on top of the text,
+            # mirroring the source document where the seal was pressed over already-printed words.
+            fg_bytes = _mount_foreground_overlays(
+                mono_pdf, page, page_ir, base_dir=Path(clean_base_path).parent, vw=vw, vh=vh
+            )
             if "/Contents" in page:
                 raw_c = page["/Contents"]
                 orig_streams = list(raw_c) if isinstance(raw_c, pikepdf.Array) else [raw_c]
             else:
                 orig_streams = []
             page["/Contents"] = pikepdf.Array(
-                [mono_pdf.make_stream(b"q\n"), *orig_streams, mono_pdf.make_stream(b"\nQ\n" + ov_bytes)]
+                [mono_pdf.make_stream(b"q\n"), *orig_streams, mono_pdf.make_stream(b"\nQ\n" + ov_bytes + fg_bytes)]
             )
 
         # Active page indices when slice_only=True

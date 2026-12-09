@@ -83,8 +83,10 @@ flowchart TD
   - 对未锁定区块执行精确 `-Width` `TJ` 切分，跨页共享 `Form XObject` 采用写时拷贝（CoW）隔离；
   - 通过 `_find_faux_bold_paint_ops` 自动置空 (`n`)：WPS/Word 矢量假粗体描边（含 `ca=0` / 多次重绘）、空心 Type3 轮廓字、以及 **`is_inline_underline_rect` 匹配的内联文本/超链接下划线**（严格保留表格框线、段落外通栏分割线、公式横线）；
   - 通过 `_strip_link_underline_annots` 清零与未锁定文本重叠的 `/Link` 注释下划线边宽。
-- **Pass 5 光栅底板无痕修复与填空横线处理（`ocr_inpainted`）**：
+- **Pass 5 光栅底板无痕修复与拍照/红章前景处理（`ocr_inpainted`）**：
+  - **手机拍照轻度纠偏与光照均衡（`preprocess_photo_image`）**：Pass 3 与 Pass 5 共用同一确定性纯 CPU OpenCV 预处理入口（确保 OCR 识别框与修图底图 100% 像素对齐）；干净扫描件走零改动快路径直通，对存在 `0.7°..12°` 倾角或阴影梯度的拍照件执行仿射纠偏与 LAB 亮度 `L` 通道光照均衡（保留 A/B 色彩通道不洗白红章）。
   - `RapidOCR` 启用 `Global.use_cls=False`（规避正立宽行误翻转 180°）、`Det.box_thresh=0.30, Det.thresh=0.20`（召回含虚线/留白填空行），并做 OCR 字高墨迹校准、正文主体字号归一化与 `_is_handwritten_signature_line` 手写签名自动锁定保留；
+  - **红章/公章前景抠图（`extract_red_seal_overlay` / `erase_red_seal_from_raster`）**：HSV 红色通道 + 环形/内部笔画连通域过滤，排除红字与细长红条后将透明底 RGBA 印章落盘至 `workspace/overlays/p{idx}_seal.png` 并记录于 `PageIR.foreground_overlays`，同时在 Pass 5 光栅底板上擦除旧红章，交由 Pass 9 顶层回盖；
   - `_merge_fill_blank_ocr_lines` 扫描基线空白区真实横线像素，将横线两侧或左缩进前的文本片段桥接为完整语义句（插入 `______` 占位）并扩展 `ocr_line_bboxes`；
   - `inpaint_page_image` 按逐行 `ocr_line_bboxes` 做 16-bin 量化主色聚类填充（`bg_frac >= 0.30`，抑制 JPEG 振铃灰斑与反色），多色背景回退笔画级 TELEA 修复；外圈 `3px` 边界优先保留表格框线（`block_type=="table_cell"`）与向盒外延伸的签名底线/分割线，同时净除段落内联填空横线。
 
@@ -112,14 +114,14 @@ flowchart TD
 - **自适应阶梯与微调优先级**：`舒适行距` → `字距微缩 (-0.03em)` → `等比缩字 (下限 max(orig_fs * 0.65, 6.0pt))` → `Tier 4 LLM 长度约束精炼`；手动改字号时 `custom_font_size=True` 严格锁定字号只重排断行，最终兜底标记 `WARN_OVERFLOW` 不丢字。
 
 ### 4.3 Pass 8 & Pass 9（`pass8_subsetter.py` & `pass9_writer.py`）与 QA 门禁
-- **Pass 8 & 9**：`fontTools` 按全书实际用到字符集做最小化 `CIDFontType2` 子集并强制生成 `/ToUnicode CMap`（确保成品 100% 可复制/检索）；`pass9_writer.py` 输出按需 `DeviceCMYK`/`DeviceRGB` 矢量流、行内公式 `/Fm_xxx Do` 贴回，支持倾斜块（`abs(blk.rotation) > 1e-3`）多行按旋转基线法向推进；支持 `mono` / `dual_side` / `dual_alt` 三模态导出、目录 `outlines` 写回，以及通过 `_remap_annots` 重映射 `dual_side`（右栏 `/Rect` 右移 `+vw`）与 `dual_alt` 页内 `/Link` 注释及内部 `/Dest`、`/GoTo` 目标页。
-- **自动化质量门禁（`qa_gate.py`）**：`evaluate_rendered_pdf` 量化检查 6 项红线：
+- **Pass 8 & 9**：`fontTools` 按全书实际用到字符集做最小化 `CIDFontType2` 子集并强制生成 `/ToUnicode CMap`（确保成品 100% 可复制/检索）；`pass9_writer.py` 输出按需 `DeviceCMYK`/`DeviceRGB` 矢量流、行内公式 `/Fm_xxx Do` 贴回，支持倾斜块（`abs(blk.rotation) > 1e-3`）多行按旋转基线法向推进；通过 `_mount_foreground_overlays` 在译文矢量流之后以 RGB + 灰度 `/SMask` Image XObject `/FidelFg{k}` 回盖红章；支持 `mono` / `dual_side` / `dual_alt` 三模态导出、目录 `outlines` 写回，以及通过 `_remap_annots` 重映射 `dual_side`（右栏 `/Rect` 右移 `+vw`）与 `dual_alt` 页内 `/Link` 注释及内部 `/Dest`、`/GoTo` 目标页。
+- **自动化质量门禁（`qa_gate.py` & `fidelpdf qa`）**：`evaluate_rendered_pdf` 与 CLI `qa` 量化检查 6 项红线及体积/耗时预算：
   1. `total_ghost_chars == 0`（无双语幽灵残字）
   2. `total_layout_overlaps == 0`（无排版容器框碰撞）
   3. `total_rendered_collisions == 0`（无实渲染字符碰撞）
   4. `total_width_oob == 0`（无超右界溢出）
   5. `total_overflow_blocks` & `total_fallback_blocks` 汇总
-  6. `min_font_scale`（最小字号缩放比监控）
+  6. `min_font_scale`（最小字号缩放比监控）及 `source_size_bytes` / `output_size_bytes` / `size_ratio` / `parse_seconds` / `parse_sec_per_page`（CLI 支持 `--max-size-ratio` 与 `--max-parse-sec-per-page` 门禁）
 
 ---
 
@@ -172,3 +174,5 @@ workspace/{job_id}/
 | `FIDELPDF_VISION_OCR` | `"1"` | `"0"` 时禁用 RapidOCR（扫描件走 `bypass_visual`） |
 | `FIDELPDF_VISION_LAYOUT` | `"1"` | `"0"` 时禁用 PP-DocLayoutV3 视觉版面融合 |
 | `FIDELPDF_EMBEDDED_IMAGE_OCR` | `"1"` | `"0"` 时禁用 `native_mixed` 页面内嵌图 OCR 提取 |
+| `FIDELPDF_RED_SEAL_OVERLAY` | `"1"` | `"0"` 时禁用 `ocr_inpainted` 页面红章抠图与顶层回盖 |
+| `FIDELPDF_PHOTO_PREPROCESS` | `"1"` | `"0"` 时禁用 `ocr_inpainted` 页面拍照纠偏与光照阴影均衡 |

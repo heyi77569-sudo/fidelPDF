@@ -18,12 +18,12 @@
 
 ---
 
-## 二、自动化单元测试与集成测试套件（70 个测试函数 / 73 个执行用例）
+## 二、自动化单元测试与集成测试套件（76 个测试函数 / 84 个执行用例）
 
 ### 2.1 一键全量与分层运行命令
 
 ```bash
-# 1. 运行全量单元测试与端到端集成测试（73 passed，含旋转角参数化）
+# 1. 运行全量单元测试与端到端集成测试（84 passed，含旋转角与 Golden 场景参数化）
 pytest -q
 
 # 2. 按模块单独运行（示例）
@@ -39,7 +39,7 @@ pytest tests/test_e2e_render_and_api.py -v
 pytest -k "underline or fill_blank or multilang" -v
 ```
 
-### 2.2 测试文件覆盖矩阵（共 7 个文件、70 个测试函数 / 73 个收集用例）
+### 2.2 测试文件覆盖矩阵（共 8 个文件、76 个测试函数 / 84 个收集用例）
 
 | 测试文件 | 函数 / 用例数 | 核心验证范围 |
 | :--- | :---: | :--- |
@@ -48,8 +48,9 @@ pytest -k "underline or fill_blank or multilang" -v
 | [test_layout_guard_translate.py](../tests/test_layout_guard_translate.py) | 15 / 15 | 三栏 XY-Cut 与行同步表格；混合字号窄沟槽不粘连；公式/型号护栏与自愈；CTM 缩放字号；STIX 英语词不误判公式；右对齐真实度与水平宽约束；多脚本行距与纵向收紧；**视觉宽度权重 `flow_link` 切分与字体族字宽预算**；**Pass 7 按页去重执行**；中文数字/OCR代词等价与软回退保护 |
 | [test_milestone1_pillars.py](../tests/test_milestone1_pillars.py) | 12 | 阴影矩形转表线；德语复合词软断点；长度预算与 Tier 4 LLM 缩句；`qa_gate` CLI；横向借宽与弹性下推；填充底纹锚点与专色保真；CJK 行距放松；内嵌图 OCR 贴片擦除；透明 `ca=0` 假粗体清理 |
 | [test_milestone2_vision_fusion.py](../tests/test_milestone2_vision_fusion.py) | 4 | `PP-DocLayoutV3` 真实推理、公式/图表锁块隔离、无边框表格列聚类、内嵌碎片吸收 |
-| [test_milestone3_ocr_inpaint.py](../tests/test_milestone3_ocr_inpaint.py) | 13 / 13 | OCR 前景/背景色；扫描件 E2E；无梳齿交错与表单对齐；旋转行高与噪声过滤；`ocr_line_bboxes` 无涂抹表格填色；左栏不侵占头像；右框向左借宽与标题底距；字体统一；手写签名锁定；代词纠正与填空横线桥接擦除 |
-| [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 8 / 8 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出、**非零 MediaBox 与页内 `/Link` 重映射**；FastAPI 上传/SSE/IR增量更新/锁定重剥离/**单页重译与术语表 CRUD**；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端；**25 页分批解析与 GC 回收** |
+| [test_milestone3_ocr_inpaint.py](../tests/test_milestone3_ocr_inpaint.py) | 15 / 15 | OCR 前景/背景色；扫描件 E2E；无梳齿交错与表单对齐；旋转行高与噪声过滤；`ocr_line_bboxes` 无涂抹表格填色；左栏不侵占头像；右框向左借宽与标题底距；字体统一；手写签名锁定；代词纠正与填空横线桥接擦除；**红章顶层回盖与误判防护**；**拍照纠偏去阴影与干净扫描快路径** |
+| [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 9 / 9 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出、**非零 MediaBox 与页内 `/Link` 重映射**；FastAPI 上传/SSE/IR增量更新/锁定重剥离/**单页重译与术语表 CRUD**；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端；**25 页分批解析与 GC 回收**；**`qa_gate` 与 `fidelpdf qa` 体积比/耗时遥测** |
+| [test_golden_benchmark.py](../tests/test_golden_benchmark.py) | 3 / 8 | **6 场景 Golden 合成基准**（双栏公式/表框下划线/90°非零MediaBox/跨页续段/红章扫描/倾斜阴影拍照）及 CLI `--strict` 预算门禁 |
 
 ---
 
@@ -71,7 +72,8 @@ fidelpdf qa sample.pdf --langs zh --max-pages 0 --provider openai --strict
 - `total_layout_overlaps == 0`：排版容器框互不重叠；
 - `total_rendered_collisions == 0`：实渲染译文字形彼此不碰撞（仅 `--strict` 强制失败）；
 - `total_width_oob == 0`：无右侧文本溢出边界；
-- `total_fallback_blocks == 0`：无因校验或超时导致的整段英文未译回退。
+- `total_fallback_blocks == 0`：无因校验或超时导致的整段英文未译回退；
+- `size_ratio` & `parse_sec_per_page`：可通过 `--max-size-ratio` / `--max-parse-sec-per-page` 在 `--strict` 下强制体积与解析速度门禁。
 
 ---
 

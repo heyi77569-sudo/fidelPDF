@@ -43,8 +43,22 @@ class DocQAReport(BaseModel):
     total_overflow_blocks: int = 0
     total_fallback_blocks: int = 0
     min_font_scale: float = 1.0
+    # Wave 3 G4: size/time budget telemetry (backward compatible defaults).
+    source_size_bytes: int = 0
+    output_size_bytes: int = 0
+    size_ratio: float = 0.0
+    parse_seconds: float = 0.0
+    parse_sec_per_page: float = 0.0
     passed: bool = True
     pages: list[PageQAMetrics] = Field(default_factory=list)
+
+
+def _file_size_bytes(path: Path | str) -> int:
+    """Return file size in bytes, or 0 when the path is missing/unreadable."""
+    try:
+        return int(Path(path).stat().st_size)
+    except OSError:
+        return 0
 
 
 def _extract_charboxes(
@@ -179,7 +193,6 @@ def evaluate_rendered_pdf(
     page_indices: Optional[list[int]] = None,
 ) -> DocQAReport:
     """Evaluate rendered PDFium charboxes, clean-base ghost residuals, and IR invariants."""
-    _ = source_pdf
     idx_set = set(page_indices) if page_indices is not None else None
     eval_pages = [
         p for p in ir.pages if (idx_set is None or p.page_index in idx_set) and p.preflight.route_channel in ("native_vector", "ocr_inpainted")
@@ -229,6 +242,8 @@ def evaluate_rendered_pdf(
     tot_fb = sum(m.fallback_blocks for m in metrics)
     tot_oob = sum(m.width_oob_blocks for m in metrics)
     tot_ren = sum(m.rendered_glyph_collisions for m in metrics)
+    src_bytes = _file_size_bytes(source_pdf)
+    out_bytes = _file_size_bytes(output_pdf)
     return DocQAReport(
         pdf_name=Path(output_pdf).name,
         lang=ir.doc_meta.target_lang or "unknown",
@@ -241,6 +256,9 @@ def evaluate_rendered_pdf(
         total_overflow_blocks=sum(m.overflow_blocks for m in metrics),
         total_fallback_blocks=tot_fb,
         min_font_scale=round(min_scale_all, 3),
+        source_size_bytes=src_bytes,
+        output_size_bytes=out_bytes,
+        size_ratio=round(out_bytes / max(src_bytes, 1), 3),
         passed=(tot_ghosts == 0 and tot_fb == 0 and tot_oob == 0 and tot_ren == 0),
         pages=metrics,
     )

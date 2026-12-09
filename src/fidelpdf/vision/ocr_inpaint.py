@@ -8,6 +8,7 @@ import os
 import re
 import statistics
 import threading
+from pathlib import Path
 from typing import Any, Optional
 
 import cv2
@@ -57,6 +58,311 @@ def _get_ocr_engine() -> Any:
 def vision_ocr_available() -> bool:
     """Return True when RapidOCR ONNX runtime is available and enabled."""
     return _get_ocr_engine() is not None
+
+
+# ---------------------------------------------------------------------------
+# Wave 3 W3-1: red seal / company chop top-level foreground overlay
+# ---------------------------------------------------------------------------
+
+_SEAL_MIN_BLOB_PX = 120
+_SEAL_MIN_SIDE_PX = 20
+_SEAL_MAX_SIDE_RATIO = 0.45
+_SEAL_MAX_ASPECT = 6.0
+_SEAL_MAX_BBOX_AREA_RATIO = 0.35
+_SEAL_MIN_FILL = 0.04
+_SEAL_MAX_FILL = 0.75
+_SEAL_MIN_RING_CIRCULARITY = 0.60
+_SEAL_RING_SQUARENESS = 1.60
+_SEAL_MIN_INNER_BLOBS = 2
+
+
+def _red_seal_mask(rgb_arr: np.ndarray) -> np.ndarray:
+    """Return a 0/255 mask holding only chop-like annular red blobs plus the strokes they enclose.
+
+    A company chop is a *ring* (outer circle, often a second inner circle) wrapping a star, arc text
+    and character strokes. Detecting the ring alone is not enough -- circled numerals, the letter "O"
+    and red bullet glyphs also score high on circularity. So a ring is only promoted to a seal when
+    it also encloses several independent red marks spread across its interior, which is what a
+    stamped chop always has and a typographic ring never does.
+    """
+    img_h, img_w = rgb_arr.shape[:2]
+    empty = np.zeros((img_h, img_w), dtype=np.uint8)
+    if img_h < 40 or img_w < 40:
+        return empty
+
+    hsv = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2HSV)
+    h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    raw = (((h_ch <= 12) | (h_ch >= 168)) & (s_ch >= 90) & (v_ch >= 80)).astype(np.uint8) * 255
+    if not raw.any():
+        return empty
+
+    # Bridge neighbouring seal strokes (ring + inner star/chop characters) into one blob.
+    k = int(round(min(img_w, img_h) * 0.010))
+    k = max(3, min(k, 15))
+    if k % 2 == 0:
+        k += 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    merged = cv2.morphologyEx(raw, cv2.MORPH_CLOSE, kernel, iterations=1)
+
+    n_lbl, labels, stats, centroids = cv2.connectedComponentsWithStats(merged, connectivity=8)
+    img_area = float(img_w * img_h)
+    max_side = _SEAL_MAX_SIDE_RATIO * float(min(img_w, img_h))
+
+    boxes: list[tuple[int, int, int, int, int]] = []
+    rings: list[int] = []
+    for lbl in range(1, n_lbl):
+        x, y, w, h, area = (int(v) for v in stats[lbl])
+        boxes.append((x, y, w, h, area))
+        if area < _SEAL_MIN_BLOB_PX:
+            continue
+        if w < _SEAL_MIN_SIDE_PX or h < _SEAL_MIN_SIDE_PX:
+            continue
+        if max(w, h) > max_side:
+            continue
+        if max(w, h) / float(max(min(w, h), 1)) > _SEAL_RING_SQUARENESS:
+            continue
+        if float(w * h) > _SEAL_MAX_BBOX_AREA_RATIO * img_area:
+            continue
+        fill = float(area) / float(max(w * h, 1))
+        if not (_SEAL_MIN_FILL <= fill <= _SEAL_MAX_FILL):
+            continue
+
+        comp = (labels[y : y + h, x : x + w] == lbl).astype(np.uint8) * 255
+        cnts, hier = cv2.findContours(comp, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+        if not cnts or hier is None:
+            continue
+        outer = [c for i, c in enumerate(cnts) if hier[0][i][3] == -1]
+        if not outer:
+            continue
+        boundary = max(outer, key=cv2.contourArea)
+        b_area = float(cv2.contourArea(boundary))
+        b_per = float(cv2.arcLength(boundary, True))
+        if b_area <= 0.0 or b_per <= 0.0:
+            continue
+        if 4.0 * math.pi * b_area / (b_per * b_per) < _SEAL_MIN_RING_CIRCULARITY:
+            continue
+        rings.append(lbl)
+
+    if not rings:
+        return empty
+
+    keep = np.zeros_like(merged)
+    for ring_lbl in rings:
+        rx, ry, rw, rh, _ra = boxes[ring_lbl - 1]
+        cx, cy = float(centroids[ring_lbl][0]), float(centroids[ring_lbl][1])
+        pad_x, pad_y = rw * 0.18, rh * 0.18
+        enclosed: list[int] = []
+        for lbl in range(1, n_lbl):
+            if lbl == ring_lbl:
+                continue
+            bx, by, bw, bh, barea = boxes[lbl - 1]
+            if barea < _SEAL_MIN_BLOB_PX:
+                continue
+            bcx, bcy = float(centroids[lbl][0]), float(centroids[lbl][1])
+            if not (rx - pad_x <= bcx <= rx + rw + pad_x and ry - pad_y <= bcy <= ry + rh + pad_y):
+                continue
+            # Reject anything wider than the ring itself (a rule or neighbouring text bleeding in).
+            if bw > rw * 0.95 or bh > rh * 0.95:
+                continue
+            enclosed.append(lbl)
+
+        if len(enclosed) < _SEAL_MIN_INNER_BLOBS:
+            continue
+        if not (rx <= cx <= rx + rw and ry <= cy <= ry + rh):
+            continue
+
+        region = (slice(ry, ry + rh), slice(rx, rx + rw))
+        keep[region] = np.maximum(keep[region], np.where(labels[region] == ring_lbl, 255, 0).astype(np.uint8))
+        for lbl in enclosed:
+            bx, by, bw, bh, _barea = boxes[lbl - 1]
+            pad = max(4, int(round(max(bw, bh) * 0.25)))
+            x0, y0 = max(0, bx - pad), max(0, by - pad)
+            x1, y1 = min(img_w, bx + bw + pad), min(img_h, by + bh + pad)
+            sub = (slice(y0, y1), slice(x0, x1))
+            keep[sub] = np.maximum(keep[sub], np.where(labels[sub] == lbl, 255, 0).astype(np.uint8))
+
+    # Restrict back to genuinely red pixels so anti-aliased halo pixels are not stamped as opaque.
+    return cv2.bitwise_and(keep, raw)
+
+
+def extract_red_seal_overlay(
+    pil_img: Image.Image,
+    page_w: float,
+    page_h: float,
+    out_png_path: Path | str,
+) -> Optional[str]:
+    """Extract a transparent-background red seal PNG so it can be re-stamped above translated text."""
+    if os.getenv("FIDELPDF_RED_SEAL_OVERLAY", "1") == "0":
+        return None
+    if page_w <= 0 or page_h <= 0:
+        return None
+    try:
+        rgb_arr = np.asarray(pil_img.convert("RGB"))
+        mask = _red_seal_mask(rgb_arr)
+    except Exception:
+        return None
+    if not mask.any():
+        return None
+
+    rgba = np.zeros((rgb_arr.shape[0], rgb_arr.shape[1], 4), dtype=np.uint8)
+    rgba[:, :, :3] = rgb_arr
+    rgba[:, :, 3] = np.where(mask > 0, 255, 0).astype(np.uint8)
+    target = Path(out_png_path)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(rgba, mode="RGBA").save(target)
+    except Exception:
+        return None
+    return str(target)
+
+
+# ---------------------------------------------------------------------------
+# Wave 3 W3-2: phone-photo deskew + shadow flattening (pure CPU OpenCV)
+# ---------------------------------------------------------------------------
+
+_PHOTO_CLEAN_P75 = 235.0
+_PHOTO_CLEAN_SPREAD = 22.0
+_PHOTO_CLEAN_BLOCK_STD = 12.0
+_PHOTO_CLEAN_ANGLE = 0.7
+_PHOTO_DESHADOW_P75 = 215.0
+_PHOTO_MAX_SKEW_DEG = 12.0
+_PHOTO_MIN_SKEW_SUPPORT = 5
+_PHOTO_TARGET_LUMA = 250.0
+
+
+def _normalized_luma(gray: np.ndarray, target: float = _PHOTO_TARGET_LUMA) -> tuple[np.ndarray, np.ndarray]:
+    """Flatten a smooth illumination gradient and return (normalized luma, per-pixel gain map)."""
+    h, w = gray.shape[:2]
+    step = max(1.0, float(max(h, w)) / 640.0)
+    sw, sh = max(8, int(round(w / step))), max(8, int(round(h / step)))
+    small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA)
+    k = int(max(9, (min(sh, sw) // 10) | 1))
+    field = cv2.GaussianBlur(small.astype(np.float32), (k, k), 0)
+    field = np.maximum(field, 6.0)
+    gain = np.clip(target / field, 1.0, 2.4)
+    if (sw, sh) != (w, h):
+        gain = cv2.resize(gain.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
+    out = np.clip(gray.astype(np.float32) * gain, 0.0, 255.0)
+    return out.astype(np.uint8), gain.astype(np.float32)
+
+
+def _block_luma_stats(gray: np.ndarray, grid: int = 4) -> tuple[float, float, float]:
+    """Return (p25, p75, std) over a `grid`x`grid` lattice of block median luminances."""
+    h, w = gray.shape[:2]
+    meds: list[float] = []
+    for gy in range(grid):
+        y0, y1 = int(gy * h / grid), int((gy + 1) * h / grid)
+        for gx in range(grid):
+            x0, x1 = int(gx * w / grid), int((gx + 1) * w / grid)
+            blk = gray[y0:y1, x0:x1]
+            if blk.size:
+                meds.append(float(np.median(blk)))
+    if not meds:
+        return 255.0, 255.0, 0.0
+    arr = np.asarray(meds, dtype=np.float32)
+    return float(np.percentile(arr, 25)), float(np.percentile(arr, 75)), float(np.std(arr))
+
+
+def estimate_skew_angle(gray: np.ndarray) -> Optional[float]:
+    """Estimate page skew in degrees (+down-right slope); None when no significant tilt is proven."""
+    h, w = gray.shape[:2]
+    if h < 32 or w < 32:
+        return None
+    step = max(1.0, float(w) / 640.0)
+    if step > 1.0:
+        small = cv2.resize(gray, (640, max(16, int(round(h / step)))), interpolation=cv2.INTER_AREA)
+    else:
+        small = gray
+    flat, _ = _normalized_luma(small)
+    edges = cv2.Canny(flat, 60, 180)
+    sh, sw = small.shape[:2]
+    min_len = max(40, int(round(sw * 0.30)))
+    try:
+        lines = cv2.HoughLinesP(
+            edges,
+            1,
+            math.pi / 360.0,
+            threshold=60,
+            minLineLength=min_len,
+            maxLineGap=8,
+        )
+    except Exception:
+        return None
+    if lines is None or len(lines) == 0:
+        return None
+
+    bins: dict[int, list[float]] = {}
+    for seg in np.asarray(lines).reshape(-1, 4):
+        dx = float(seg[2] - seg[0])
+        dy = float(seg[3] - seg[1])
+        if abs(dx) < 1e-6:
+            continue
+        ang = math.degrees(math.atan2(dy, dx))
+        if ang > 45.0 or ang < -45.0:
+            continue
+        bins.setdefault(int(round(ang)), []).append(ang)
+    if not bins:
+        return None
+
+    best = max(bins, key=lambda k: (len(bins[k]), -abs(k)))
+    support = [a for k, vals in bins.items() if abs(k - best) <= 1 for a in vals]
+    if len(support) < _PHOTO_MIN_SKEW_SUPPORT:
+        return None
+    angle = float(np.median(support))
+    if abs(angle) < _PHOTO_CLEAN_ANGLE or abs(angle) > _PHOTO_MAX_SKEW_DEG:
+        return None
+    return angle
+
+
+def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
+    """Deskew a lightly tilted phone photo and flatten shadow gradients; clean scans pass straight through."""
+    if os.getenv("FIDELPDF_PHOTO_PREPROCESS", "1") == "0":
+        return pil_img, 0.0
+
+    rgb = pil_img.convert("RGB")
+    arr = np.asarray(rgb)
+    h, w = arr.shape[:2]
+    if h < 64 or w < 64:
+        return pil_img, 0.0
+
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    step = max(1.0, float(max(h, w)) / 640.0)
+    thumb = cv2.resize(gray, (max(8, int(round(w / step))), max(8, int(round(h / step))))) if step > 1.0 else gray
+    p25, p75, block_std = _block_luma_stats(thumb)
+    angle = estimate_skew_angle(thumb)
+
+    clean_scan = (
+        p75 >= _PHOTO_CLEAN_P75
+        and (p75 - p25) <= _PHOTO_CLEAN_SPREAD
+        and block_std <= _PHOTO_CLEAN_BLOCK_STD
+        and (angle is None or abs(angle) < _PHOTO_CLEAN_ANGLE)
+    )
+    if clean_scan:
+        return pil_img, 0.0
+
+    out = arr
+    applied = 0.0
+    if angle is not None and _PHOTO_CLEAN_ANGLE <= abs(angle) <= _PHOTO_MAX_SKEW_DEG:
+        center = (float(w) * 0.5, float(h) * 0.5)
+        mat = cv2.getRotationMatrix2D(center, float(angle), 1.0)
+        out = cv2.warpAffine(
+            out,
+            mat,
+            (w, h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        applied = float(angle)
+
+    if block_std > _PHOTO_CLEAN_BLOCK_STD or p75 < _PHOTO_DESHADOW_P75:
+        lab = cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        l_norm, _gain = _normalized_luma(l_ch)
+        out = cv2.cvtColor(cv2.merge([l_norm, a_ch, b_ch]), cv2.COLOR_LAB2RGB)
+
+    if applied == 0.0 and np.array_equal(out, arr):
+        return pil_img, 0.0
+    return Image.fromarray(out), applied
 
 
 def _dominant_bg_color(pixels_f32: np.ndarray) -> tuple[np.ndarray, float]:
@@ -582,6 +888,29 @@ def extract_ocr_blocks_from_pil(
             b.id = f"p{page_index}_b{idx + 1}"
             b.reading_order = idx + 1
     return blocks
+
+
+def erase_red_seal_from_raster(pil_img: Image.Image, overlay_png_path: Path | str) -> Image.Image:
+    """Erase the extracted chop pixels from the inpainted base so the re-stamped seal is the only copy."""
+    target = Path(overlay_png_path)
+    if not target.is_file():
+        return pil_img
+    try:
+        with Image.open(target) as overlay:
+            alpha = overlay.convert("RGBA").getchannel("A")
+            rgb_img = pil_img.convert("RGB")
+            if alpha.size != rgb_img.size:
+                alpha = alpha.resize(rgb_img.size, Image.LANCZOS)
+            mask = np.where(np.asarray(alpha) > 32, 255, 0).astype(np.uint8)
+    except Exception:
+        return pil_img
+    if not mask.any():
+        return pil_img
+    mask = cv2.dilate(mask, np.ones((5, 5), np.uint8), iterations=1)
+    arr = np.asarray(rgb_img)
+    bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+    restored = cv2.inpaint(bgr, mask, 4, cv2.INPAINT_TELEA)
+    return Image.fromarray(cv2.cvtColor(restored, cv2.COLOR_BGR2RGB))
 
 
 def inpaint_page_image(

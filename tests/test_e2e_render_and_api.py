@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from fidelpdf.pdfium_guard import render_page_png
 from fidelpdf.pipeline import FidelPDFEngine
+from fidelpdf.qa_gate import DocQAReport, evaluate_rendered_pdf
 from fidelpdf.server.app import create_app
 
 
@@ -562,3 +563,92 @@ def test_chunked_execution_batches_and_gc(tmp_path: Path, make_sample_pdf, monke
         assert len(members) == members[0].flow_link.total_parts, gid
         assert sorted(m.flow_link.part_index for m in members) == list(range(len(members))), gid
         assert all(m.flow_link.group_id == gid for m in members)
+
+
+def test_qa_gate_records_size_ratio_and_parse_timing(tmp_path: Path, make_sample_pdf) -> None:
+    """evaluate_rendered_pdf and `fidelpdf qa` both report byte sizes, size_ratio and parse timing."""
+    import json
+
+    from typer.testing import CliRunner
+
+    from fidelpdf.cli import app
+    from fidelpdf.ir.workspace import JobWorkspace
+    from fidelpdf.passes.pass6_translator import MockTranslatorProvider
+
+    src = make_sample_pdf()
+    ws_dir = tmp_path / "ws_qa_budget"
+    engine = FidelPDFEngine()
+    engine.parse(src, ws_dir, src_lang="en")
+    ir = engine.translate_lang(ws_dir, "zh", MockTranslatorProvider("zh"))
+    out_pdf = tmp_path / "qa_budget.pdf"
+    engine.render(ws_dir, "zh", out_pdf, mode="mono")
+
+    ws = JobWorkspace(ws_dir)
+    rep = evaluate_rendered_pdf(src, ws.active_clean_base_path(ir), out_pdf, ir)
+    src_bytes = src.stat().st_size
+    out_bytes = out_pdf.stat().st_size
+    assert rep.source_size_bytes == src_bytes > 0
+    assert rep.output_size_bytes == out_bytes > 0
+    assert rep.size_ratio == round(out_bytes / max(src_bytes, 1), 3) > 0.0
+    # parse_seconds is a CLI-level measurement, so the library call leaves the default in place.
+    assert rep.parse_seconds == 0.0 and rep.parse_sec_per_page == 0.0
+    assert rep.passed is True
+
+    # Old JSON consumers must keep loading a report that predates the new fields.
+    legacy = {k: v for k, v in rep.model_dump().items() if k not in {"source_size_bytes", "output_size_bytes", "size_ratio", "parse_seconds", "parse_sec_per_page"}}
+    assert DocQAReport.model_validate(legacy).size_ratio == 0.0
+
+    # ---- CLI `qa` fills the timing fields and prints both budget columns ----
+    runner = CliRunner()
+    json_out = tmp_path / "qa_budget.json"
+    res = runner.invoke(
+        app,
+        [
+            "qa",
+            str(src),
+            "--langs",
+            "zh",
+            "--max-pages",
+            "1",
+            "--provider",
+            "mock",
+            "--json-out",
+            str(json_out),
+            "--strict",
+            "--max-size-ratio",
+            "20.0",
+            "--max-parse-sec-per-page",
+            "60.0",
+        ],
+        env={"COLUMNS": "240"},
+    )
+    assert res.exit_code == 0, res.output
+    row = json.loads(json_out.read_text(encoding="utf-8"))[0]
+    assert row["source_size_bytes"] > 0
+    assert row["output_size_bytes"] > 0
+    assert row["size_ratio"] > 0.0
+    assert row["parse_seconds"] > 0.0
+    assert row["parse_sec_per_page"] == round(row["parse_seconds"] / max(row["pages_evaluated"], 1), 4)
+    assert "SizeRatio" in res.output and "Parse/p" in res.output, res.output[:400]
+
+    # ---- Zero (default) budgets disable the checks; a tight one trips exit code 1 ----
+    res_off = runner.invoke(app, ["qa", str(src), "--langs", "zh", "--max-pages", "1", "--provider", "mock", "--strict"])
+    assert res_off.exit_code == 0, res_off.output
+    res_tight = runner.invoke(
+        app,
+        [
+            "qa",
+            str(src),
+            "--langs",
+            "zh",
+            "--max-pages",
+            "1",
+            "--provider",
+            "mock",
+            "--strict",
+            "--max-size-ratio",
+            "0.0001",
+        ],
+    )
+    assert res_tight.exit_code == 1, res_tight.output
+

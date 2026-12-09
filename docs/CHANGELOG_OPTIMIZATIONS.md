@@ -107,3 +107,15 @@
    - 后端新增 `retranslate_page_blocks` / `retranslate_page_async`（绕过失败缓存重译整页）及 `POST .../pages/{page_index}/retranslate`、`GET/PUT .../glossary`；前端补齐 9 语种切换、8 控制点拉伸、可展开预警清单直达跳块、「重译此页」与侧边「术语表」抽屉。
 4. **视觉宽切分、字体族预算、分批内存回收与矩形裁剪统计（`pass6_translator.py` / `pass5_clean_base.py` / `pass1_preflight.py`）**
    - `flow_link` 按视觉宽（CJK `1.8` / Latin `1.0`）切分且保护 `{{KEEP_n}}`；拉丁字宽细分为 `serif 0.48 / sans 0.52 / mono 0.60`；分批解析即时释放整页 `pil_img` 并在每 20 页 OCR 修图后强制 `gc.collect()`；保守追踪 `re W/W* n` 矩形裁剪统计 `clipped_count`。
+
+---
+
+## 九、Wave 3（CPU 视觉深水区与 G4 Golden QA 基准门禁）
+
+1. **红章 / 公章顶层前景回盖（`vision/ocr_inpaint.py` / `pipeline.py` / `pass5_clean_base.py` / `pass9_writer.py`）**
+   - 新增 `extract_red_seal_overlay`（受 `FIDELPDF_RED_SEAL_OVERLAY` 控制）：基于 HSV 红色阈值、环形圆度与内部多独立红斑检验精准提取公章 RGBA PNG 至 `workspace/overlays/p{idx}_seal.png`（排除红字与细长红条），登记入 `PageIR.foreground_overlays`。
+   - Pass 5 调用 `erase_red_seal_from_raster` 清除光栅底板残留红印，Pass 9 `_mount_foreground_overlays` 在译文矢量流之后以 RGB + 灰度 `/SMask` Image XObject `/FidelFg{k}` 回盖，实现“红章压住译文”。
+2. **手机拍照轻度纠偏与阴影均衡（`vision/ocr_inpaint.py` / `pipeline.py` / `pass5_clean_base.py`）**
+   - 新增 `preprocess_photo_image`（受 `FIDELPDF_PHOTO_PREPROCESS` 控制）：干净白底正立扫描件走零改动直通快路径；对存在 `0.7°..12°` 倾角与阴影梯度的拍照件执行仿射纠偏及 LAB 亮度 `L` 通道光照均衡（保持印章/彩色通道饱和度），并由 Pass 3 与 Pass 5 共用保证 100% 像素对齐。
+3. **Golden QA 体积比 / 耗时遥测与 6 场景合成门禁（`qa_gate.py` / `cli.py` / `tests/test_golden_benchmark.py`）**
+   - `DocQAReport` 新增向后兼容字段 `source_size_bytes`、`output_size_bytes`、`size_ratio`、`parse_seconds`、`parse_sec_per_page`；`fidelpdf qa` 新增 `SizeRatio`、`Parse/p` 列及 `--max-size-ratio`、`--max-parse-sec-per-page` 严格门禁参数，并落地 6 场景 Golden 合成基准测试套件。
