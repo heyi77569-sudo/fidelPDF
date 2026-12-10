@@ -23,6 +23,7 @@ from fidelpdf.errors import (
 from fidelpdf.geometry import visual_dimensions
 from fidelpdf.ir.schema import DocMeta, IRDocument, ImageBlock, PageIR
 from fidelpdf.ir.workspace import JobWorkspace
+from fidelpdf.langs import resolve_source_lang
 from fidelpdf.pdfium_guard import PDFIUM_LOCK
 from fidelpdf.passes.pass0_gatekeeper import run_pass0_gatekeeper
 from fidelpdf.passes.pass1_preflight import preflight_page
@@ -350,6 +351,13 @@ class FidelPDFEngine:
                 gc.collect()
 
         finalize_cross_page_layout(pages_ir)
+        # Resolve the source language once, here, so it never reaches a prompt as "auto".
+        # The prompts no longer mention the source language at all, but the code is still
+        # needed for the UI, the glossary direction and the same-language short circuit.
+        resolved_src = resolve_source_lang(
+            src_lang,
+            [b.src_text for p in pages_ir for b in p.blocks if b.src_text],
+        )
         if on_event:
             on_event("stage_changed", {"stage": "pass5_clean_base"})
         run_pass5_clean_base(ws.source_ref_path, ws.shared_clean_base_path, pages_ir)
@@ -362,7 +370,7 @@ class FidelPDFEngine:
             doc_meta=DocMeta(
                 source_pdf="source_ref.pdf",
                 clean_base_pdf="clean_base.pdf",
-                source_lang=src_lang,
+                source_lang=resolved_src,
                 target_lang=None,
                 preset=preset,
                 page_count=page_count,

@@ -14,12 +14,45 @@ import httpx
 from fidelpdf.config import LLMConfig
 from fidelpdf.errors import WARN_PAGE_TRANSLATE_FAILED, WARN_TRANSLATE_FALLBACK
 from fidelpdf.ir.schema import IRDocument, OutlineNode
+from fidelpdf.langs import is_cjk_target, target_language_name
 
 _KEEP_SPACE_RE = re.compile(r"\{\{\s*(KEEP_\d+)\s*\}\}")
 _NUM_RE = re.compile(
     r"(?<![A-Za-z_\d.])\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:万|亿|兆|thousand|million|billion))?",
     re.IGNORECASE,
 )
+
+# Bump whenever any prompt literal below changes: the disk cache keys on it, so a
+# prompt edit without a bump silently replays translations produced by the old one.
+PROMPT_REV = "p7"
+
+
+def _target_name(ir: IRDocument) -> str:
+    """English display name of the target language -- the only language token a prompt gets."""
+    return target_language_name(ir.doc_meta.target_lang)
+
+
+def _glossary_clause(source_text: str, glossary: Optional[dict[str, str]] = None) -> str:
+    """Inject only the glossary entries the text actually mentions.
+
+    Dumping the whole table into every request was the single biggest dilutor: with a
+    300-entry glossary, ~90% of the request tokens were terms unrelated to the sentence
+    being translated, and the one instruction that mattered ("translate this") competed
+    with all of them. Matching per request also keeps the prompt prefix stable, which is
+    what provider-side prompt caching needs.
+    """
+    table = glossary if glossary is not None else {}
+    haystack = (source_text or "").casefold()
+    if not table or not haystack:
+        return ""
+    hits = {
+        term: rendered
+        for term, rendered in table.items()
+        if term and str(term).casefold() in haystack
+    }
+    if not hits:
+        return ""
+    return f"Glossary (use these renderings): {json.dumps(hits, ensure_ascii=False)}. "
 
 
 class TranslatorProvider(Protocol):
@@ -566,7 +599,9 @@ class _DiskCache:
 
     @staticmethod
     def make_key(model: str, src: str, dst: str, preset: str, g_hash: str, text: str) -> str:
-        raw = f"{model}|{src}|{dst}|{preset}|{g_hash}|{text}"
+        # PROMPT_REV leads: editing a prompt without bumping it would silently replay
+        # translations produced under the old prompt, making the edit impossible to measure.
+        raw = f"{PROMPT_REV}|{model}|{src}|{dst}|{preset}|{g_hash}|{text}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
     def get(self, key: str) -> Optional[str]:
@@ -608,8 +643,8 @@ async def _prescan_glossary(
         sys_p = (
             "You are a terminology extractor. Return ONLY a JSON object with keys "
             "`doc_summary` (string) and `glossary` (object mapping 10-40 domain terms "
-            f"from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang}). "
-            "Keep standard alphanumeric sensor, standard, or protocol codes (such as Pt100, HART, RS485) verbatim."
+            f"to {_target_name(ir)}). Keep standard alphanumeric sensor, standard, or "
+            "protocol codes (such as Pt100, HART, RS485) verbatim."
         )
         usr_p = "\n".join(sample_lines[:40])
         try:
@@ -642,8 +677,9 @@ async def _translate_outlines(ir: IRDocument, provider: TranslatorProvider) -> N
     if not src_map:
         return
     sys_p = (
-        f"Translate PDF bookmark titles from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang}. "
-        f"Glossary: {json.dumps(ir.doc_meta.glossary, ensure_ascii=False)}. Return ONLY valid JSON mapping the exact same keys."
+        f"Translate PDF bookmark titles into {_target_name(ir)}. "
+        f"{_glossary_clause(' '.join(src_map.values()), ir.doc_meta.glossary)}"
+        "Return ONLY valid JSON mapping the exact same keys."
     )
     try:
         raw = await _call_with_backoff(lambda: provider.complete(sys_p, json.dumps(src_map, ensure_ascii=False)), retries=2)
@@ -671,7 +707,7 @@ def _estimate_char_budget(blk: Any, target_lang: Optional[str]) -> Optional[int]
     if role not in ("table_cell", "title", "header", "footer") and bh >= max(fs * 2.4, 18.0):
         return None
     est_lines = 1 if bh < fs * 1.9 else max(1, int(bh / (fs * 1.15)))
-    cjk = (target_lang or "").lower().startswith(("zh", "ja", "ko"))
+    cjk = is_cjk_target(target_lang)
     if cjk:
         avg_cw = fs * 0.95
     else:
@@ -697,8 +733,9 @@ async def shorten_text_with_llm(
         else "Preserve numeric values verbatim and do NOT invent or output any {{KEEP_n}} placeholders."
     )
     sys_p = (
-        f"Shorten the {target_lang} translation so it fits within {max_chars} characters. "
-        f"{keep_clause} Return ONLY the shortened text."
+        f"Shorten this {target_language_name(target_lang)} text so it fits within {max_chars} characters. "
+        f"{keep_clause} Keep it in {target_language_name(target_lang)}; do not switch language. "
+        "Return ONLY the shortened text."
     )
     usr_p = f"SOURCE: {src_text}\nTEXT: {dst_text}"
     try:
@@ -722,8 +759,9 @@ async def retranslate_block_text(
         else "Preserve numbers verbatim and do NOT output any {{KEEP_n}} placeholders."
     )
     sys_p = (
-        f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
-        f"(preset={ir.doc_meta.preset}). Glossary: {json.dumps(ir.doc_meta.glossary, ensure_ascii=False)}. "
+        f"Translate the source text into {_target_name(ir)}. "
+        "Never return the original text as the translation. "
+        f"{_glossary_clause(src_text, ir.doc_meta.glossary)}"
         f"{keep_clause} Return ONLY JSON {{\"b\": \"...\"}}."
     )
     if instruction:
@@ -761,13 +799,12 @@ async def retranslate_page_blocks(
         return
 
     sem = asyncio.Semaphore(max(1, max_concurrency))
-    glossary_json = json.dumps(ir.doc_meta.glossary, ensure_ascii=False)
 
-    def _sys_prompt(with_tags: bool = False) -> str:
+    def _sys_prompt(src_text: str, with_tags: bool = False) -> str:
         base = (
-            f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
-            f"(preset={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
-            f"Glossary: {glossary_json}. "
+            f"Translate the value in the user JSON into {_target_name(ir)}. "
+            "Never return the original text as the translation. "
+            f"{_glossary_clause(src_text, ir.doc_meta.glossary)}"
             "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
         )
         if with_tags:
@@ -783,7 +820,7 @@ async def retranslate_page_blocks(
             try:
                 raw = await _call_with_backoff(
                     lambda: provider.complete(
-                        _sys_prompt(with_tags=tagged != blk.src_text),
+                        _sys_prompt(blk.src_text, with_tags=tagged != blk.src_text),
                         json.dumps({blk.id: tagged}, ensure_ascii=False),
                     ),
                     retries=2,
@@ -855,7 +892,20 @@ async def run_pass6_translate(
     await _prescan_glossary(ir, provider, user_glossary)
     await _translate_outlines(ir, provider)
 
-    glossary_json = json.dumps(ir.doc_meta.glossary, ensure_ascii=False, sort_keys=True)
+    # Only terms that actually occur in the document take part in the cache key: keying on
+    # the whole table meant adding one unused entry invalidated every block in the job.
+    used_glossary = {
+        term: rendered
+        for term, rendered in ir.doc_meta.glossary.items()
+        if term
+        and any(
+            str(term).casefold() in (blk.src_text or "").casefold()
+            for page in ir.pages
+            for blk in page.blocks
+            if blk.src_text
+        )
+    }
+    glossary_json = json.dumps(used_glossary, ensure_ascii=False, sort_keys=True)
     g_hash = hashlib.sha256(glossary_json.encode("utf-8")).hexdigest()[:12]
 
     # Collect flow_link groups across pages
@@ -880,9 +930,10 @@ async def run_pass6_translate(
             flow_results[gid] = _split_flow_translation(cached, ratios)
             return
         sys_p = (
-            f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
-            f"(domain={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
-            f"Glossary: {glossary_json}. Preserve ALL {{{{KEEP_n}}}} placeholders and numbers verbatim. "
+            f"Translate the source paragraph into {_target_name(ir)}. "
+            f"{_glossary_clause(merged_src, ir.doc_meta.glossary)}"
+            "Never return the original text as the translation. "
+            f"Preserve ALL {{{{KEEP_n}}}} placeholders and numbers verbatim. "
             'Return ONLY JSON {"flow": "..."}.'
         )
         translated = merged_src
@@ -946,6 +997,7 @@ async def run_pass6_translate(
 
         async def run_batch(batch: list[Any], prev_tail: str = "") -> None:
             req_map = {b.id: span_src.get(b.id, b.src_text) for b in batch}
+            req_text = "\n".join(req_map.values())
             has_tags = any(span_src.get(b.id, b.src_text) != b.src_text for b in batch)
             budgets: dict[str, int] = {}
             for b in batch:
@@ -962,13 +1014,18 @@ async def run_pass6_translate(
                 if prev_tail
                 else ""
             )
+            # The semantic instruction is exactly one sentence and comes first; every other
+            # clause is a *format* constraint. Keeping the ratio of "translate this" to
+            # "preserve that" high is the whole point: with 10 keys in one JSON the format
+            # clauses used to drown the instruction out and short blocks came back verbatim.
             sys_p = (
-                f"Translate from {ir.doc_meta.source_lang} to {ir.doc_meta.target_lang} "
-                f"(preset={ir.doc_meta.preset}). Summary: {ir.doc_meta.doc_summary or ''}. "
-                f"Glossary: {glossary_json}. "
+                f"Translate every value in the user JSON into {_target_name(ir)}. "
+                "Never return the original text as the translation: if a value genuinely "
+                "needs no translation, omit it from the response instead. "
                 "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
                 f"{_SPAN_PROMPT_HINT if has_tags else ''}"
                 f"{budget_hint}{ctx_hint} "
+                f"{_glossary_clause(req_text, ir.doc_meta.glossary)}"
                 "Return ONLY a valid JSON object mapping the EXACT same block IDs."
             )
             try:
@@ -1004,8 +1061,9 @@ async def run_pass6_translate(
                     for _ in range(2):
                         try:
                             retry_sys = (
-                                f"{sys_p} Previous output was rejected ({reason}). "
-                                "You MUST include every exact {{KEEP_n}} placeholder and numeric value."
+                                f"{sys_p} The previous response was rejected ({reason}). "
+                                f"Return real {_target_name(ir)} text for every requested block, "
+                                "keep every {{KEEP_n}} placeholder and numeric value exactly as given."
                             )
                             async with sem:
                                 r_raw = await _call_with_backoff(
