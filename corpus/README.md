@@ -43,16 +43,49 @@
 .venv\Scripts\python.exe scripts/ab_benchmark.py --corpus corpus --provider openai --lang zh --max-pages 3
 ```
 
-### 3. 导出异常页 Debug Bundle（IR JSON + bbox/table 叠加图）
+### 3. 全页数跑（`--max-pages 0` = 整本），只导异常页图片
+
+```powershell
+.venv\Scripts\python.exe scripts/ab_benchmark.py --corpus corpus --provider mock --max-pages 0 --images issue
+```
+
+### 4. 导出异常页 Debug Bundle（IR JSON + bbox/table 叠加图）
 
 ```powershell
 .venv\Scripts\python.exe scripts/ab_benchmark.py --corpus corpus --provider mock --debug-bundle
 ```
 
-### 4. 作为回归门禁（发现指标退化返回非零退出码）
+### 5. 单份深挖（保留 workspace，事后可进目录看 clean_base / tx_cache / IR）
 
 ```powershell
-.venv\Scripts\python.exe scripts/ab_benchmark.py --corpus corpus --provider mock --fail-on-regression
+.venv\Scripts\python.exe scripts/ab_benchmark.py --corpus corpus --only bitcoin --provider mock --max-pages 0 --images all --dump-ir all --debug-bundle --keep-workspace workspace/ab_debug
+```
+
+### 6. 作为回归门禁（退化或失败样本返回非零退出码）
+
+```powershell
+.venv\Scripts\python.exe scripts/ab_benchmark.py --corpus corpus --provider mock --fail-on-regression --fail-on-error
 ```
 
 默认对比：**Arm A** (`FIDELPDF_LAYOUT_ENGINE=legacy`) vs **Arm B** (`FIDELPDF_LAYOUT_ENGINE=global`, `FIDELPDF_FONT_SCALE_SYNC=doc`)，也可通过 `--arm-a-env KEY=VAL` / `--arm-b-env KEY=VAL` 对比任意环境变量组合。报告生成在 `corpus/_reports/<timestamp>/report.html`。
+
+## 四、报告产物与排查入口
+
+```
+corpus/_reports/<timestamp>/
+├── report.html      # 汇总卡片 + 失败样本面板 + 类别聚合(01~05) + 文档级指标表 + 逐页三联图 + block 级 src→dst 折叠表
+├── summary.json     # 全量结构化结果：results / errors / corpus_files(md5) / meta(git_rev, env_snapshot)
+├── pdfs/*__armA|armB.pdf   # 两臂成品 PDF，永远保留，可直接拖进阅读器核对
+├── images/          # 逐页 原稿/A/B 三联图（由 --images all|issue|none 控制，issue 只导异常页）
+└── debug/           # 异常页 IR JSON + bbox 叠加图（--debug-bundle 时）
+```
+
+排查顺序建议：
+
+1. **失败样本面板** → 哪份 PDF 在 `parse` / `arm_a` / `arm_b` / `export` 阶段炸了，带 traceback 尾部；单份失败不会中断整批。
+2. **类别聚合表** → 哪一类版面（01 表格 / 02 双栏 / 03 画册 / 04 扫描 / 05 多语种）整体退化。
+3. **文档级指标表** → 红底格子是变差项，`通道` 列看该文档走的 `native_vector` / `ocr_inpainted` / `bypass_*`。
+4. **逐页卡片** → 点开 `block 级文本/尺寸明细`，直接对 `src_text` vs `dst_text`、`src_bbox`、字号、告警；未纳入 `--max-pages` 的页会以灰色「未纳入评测」标注，不会伪装成干净页。
+
+> `corpus/*.pdf` 被 `.gitignore` 忽略；`rename_manifest.json` 记录了归档时的「原文件名 → 新路径 + 语种 + 是否扫描件 + md5」，需要回滚直接照它 mv 回去。
+
