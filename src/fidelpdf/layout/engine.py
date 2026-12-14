@@ -24,6 +24,10 @@ from fidelpdf.passes.pass7_typesetter import (
     expand_display_tokens,
 )
 
+# 硬地板：可读性下限（floor_ratio / floor_pt）挡不住时的绝对下限。宁可字号略小，也不能让
+# 文字互相压字；击穿可读性下限会记 WARN_FONT_SCALE_ESCAPE 留痕。
+_HARD_FLOOR_RATIO = 0.5
+
 
 def _eligible(block: BlockIR) -> bool:
     if block.locked or block.user_edited or block.custom_font_size:
@@ -206,34 +210,49 @@ def _enforce_fit(
         tr = block.typeset_result
         if tr is None or not tr.lines:
             continue
-        measured = (boxes or {}).get(block.id)
-        if measured is not None:
-            box_w, box_h, _lh_box = measured
-            if _is_inline_label(block, box_h):
-                continue
-        else:
-            x0, y0, x1, y1 = (float(v) for v in block.layout_bbox[:4])
-            box_w = max(x1 - x0, 10.0)
-            box_h = max(y1 - y0, 4.0)
+        # 逃逸块（escape=compress/overflow）由 Tier-4 压缩阶段接管：压缩成功后会重新
+        # typeset 并再次进入本函数。这里重排会把逃逸标记抹掉，让「先压缩再求解」的契约失效。
+        if tr.escape is not None:
+            continue
+        # 必须用 **layout_bbox**（真正画进去的盒子）而不是 _boxes() 的 intent 盒：
+        # 表格单元格的 intent 高度是整行高（14pt），而实际渲染盒只有一行（9pt），
+        # 用 intent 判断会把「两行塞进一行高的格子」判成放得下。
+        x0, y0, x1, y1 = (float(v) for v in block.layout_bbox[:4])
+        box_w = max(x1 - x0, 10.0)
+        box_h = max(y1 - y0, 4.0)
+        # 单行「行内标签」框的高度只是字形框（cap height），不是 em 框 —— 与 fitter 的
+        # `box_h_raw < orig_fs * 1.18` 分支同源，不能按 em 高度判溢出。
+        if _is_inline_label(block, box_h):
+            continue
         # 与 fitter 使用同一套容差（5%）判断，避免把「已按文档化容差放下」的块误判为溢出。
         if _fits_height(len(tr.lines), tr.fitted_font_size, tr.fitted_line_height, box_h):
             continue
         base = max(float(block.style.font_size), 1e-6)
-        lo = max(min(cfg.floor_ratio, tr.fitted_font_size / base), 0.3)
-        hi = tr.fitted_font_size / base
-        best: Optional[TypesetResult] = None
-        for _ in range(12):
-            if hi - lo <= 1e-3:
-                break
-            mid = (lo + hi) * 0.5
-            cand = _rewrap(block, mid, cfg, box_w, box_h)
-            if cand.warning == WARN_OVERFLOW or not _fits_height(
-                len(cand.lines), cand.fitted_font_size, cand.fitted_line_height, box_h
-            ):
-                hi = mid
-            else:
-                best = cand
-                lo = mid
+        current = tr.fitted_font_size / base
+
+        def _search(lo: float, hi: float) -> Optional[TypesetResult]:
+            best: Optional[TypesetResult] = None
+            for _ in range(12):
+                if hi - lo <= 1e-3:
+                    break
+                mid = (lo + hi) * 0.5
+                cand = _rewrap(block, mid, cfg, box_w, box_h)
+                if cand.warning == WARN_OVERFLOW or not _fits_height(
+                    len(cand.lines), cand.fitted_font_size, cand.fitted_line_height, box_h
+                ):
+                    hi = mid
+                else:
+                    best = cand
+                    lo = mid
+            return best
+
+        # 一阶：在可读性下限之上找。二阶：下限挡不住时（长 URL / 化学名 / 30pt 表格单元格）
+        # 继续向下探到硬地板 —— 因为「文字互相压字」比「字号偏小」严重得多，此时可读性下限
+        # 让位于可排下（与 TYPE_SCALE_SOLVER §2.4 的「缩到可读下限以下」高代价项一致）。
+        preferred_floor = max(min(cfg.floor_ratio, current), _HARD_FLOOR_RATIO)
+        best = _search(preferred_floor, current)
+        if best is None and preferred_floor > _HARD_FLOOR_RATIO:
+            best = _search(_HARD_FLOOR_RATIO, preferred_floor)
         if best is None:
             if WARN_OVERFLOW not in block.warnings:
                 block.warnings.append(WARN_OVERFLOW)
@@ -245,6 +264,13 @@ def _enforce_fit(
         block.typeset_result = best
         if WARN_OVERFLOW in block.warnings:
             block.warnings = [w for w in block.warnings if w != WARN_OVERFLOW]
+        if (
+            best.fitted_font_size < float(cfg.floor_pt) - 1e-6
+            and WARN_FONT_SCALE_ESCAPE not in block.warnings
+        ):
+            # 击穿绝对可读性下限（floor_pt）属于逃逸，必须留痕，否则「整本统一字号」的承诺
+            # 会静默失真；调用方据此走压缩/重排，而不是悄悄交付小字。
+            block.warnings.append(WARN_FONT_SCALE_ESCAPE)
         shrunk += 1
     return shrunk, still_overflow
 

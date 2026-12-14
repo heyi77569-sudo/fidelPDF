@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
@@ -174,11 +175,19 @@ class OpenAICompatibleProvider:
 
 
 class MockTranslatorProvider:
-    """Deterministic offline provider for CI tests and no-network verification."""
+    """Deterministic offline provider for CI tests and no-network verification.
+
+    Output is ``[<lang>] <source>`` so a test can assert the translation path ran. For a
+    *layout* A/B that prefix is noise: it inflates every block by 4 characters, which shows
+    up as overflow on tight boxes and makes absolute overflow counts unreadable. Set
+    ``FIDELPDF_MOCK_TAG=0`` to echo the source unchanged (length-neutral) when only the
+    typesetter is under test.
+    """
 
     def __init__(self, target_lang: str = "zh") -> None:
         self.target_lang = target_lang
         self.model_name = "mock-deterministic"
+        self.tag_enabled = os.getenv("FIDELPDF_MOCK_TAG", "1").strip() != "0"
 
     async def complete(self, system_prompt: str, user_prompt: str) -> str:
         if "terminology extractor" in system_prompt.lower():
@@ -196,11 +205,13 @@ class MockTranslatorProvider:
             return "{}"
         src_map: dict[str, str] = json.loads(m.group(0))
         out: dict[str, str] = {}
-        tag = "[译]" if self.target_lang.startswith("zh") else f"[{self.target_lang}]"
+        tag = ""
+        if self.tag_enabled:
+            tag = "[译]" if self.target_lang.startswith("zh") else f"[{self.target_lang}]"
         for k, v in src_map.items():
             # Preserve all {{KEEP_n}} placeholders verbatim, and keep every <sN>...</sN> inline
             # style marker pair intact so the offline tests exercise the span write-back path.
-            out[k] = f"{tag} {v}"
+            out[k] = f"{tag} {v}".strip() if tag else v
         return json.dumps(out, ensure_ascii=False)
 
 

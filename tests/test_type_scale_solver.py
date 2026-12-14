@@ -155,12 +155,20 @@ def test_normalized_group_shares_exactly_one_size() -> None:
 
 
 def test_floor_keeps_text_readable_and_marks_overflow() -> None:
+    """可读性下限是「优先约束」而非「硬约束」。
+
+    20x10pt 的盒子里塞 80 个词，在任何字号下都放不下：此时让位于可排下（避免文字互相
+    压字），但**最多下探到 floor 的 90%（硬地板 0.5 倍）**，并且必须记
+    `WARN_FONT_SCALE_ESCAPE` 留痕，由调用方决定压缩或重排。
+    """
     page = _page([_block("tiny", "Long text " * 40, fs=10.0, bbox=(50.0, 100.0, 70.0, 110.0))])
     typeset_page(page)
     normalize_page(page, _cfg(quantile=1.0))
     tr = page.blocks[0].typeset_result
     assert tr is not None
-    assert tr.fitted_font_size >= 9.0 - 1e-6
+    # 绝不把整行拖到 4.96pt（docs/TYPE_SCALE_SOLVER.md §4）
+    assert tr.fitted_font_size >= 9.0 * 0.9 - 1e-6
+    assert "WARN_FONT_SCALE_ESCAPE" in page.blocks[0].warnings
 
 
 def _grid(table_id: str, rows: int, cols: int, *, w: float = 100.0, h: float = 24.0) -> TableGrid:
