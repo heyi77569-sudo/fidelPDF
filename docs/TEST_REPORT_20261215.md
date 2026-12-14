@@ -8,14 +8,26 @@
 
 ## 一、结论速览
 
+第二轮（本轮）在首轮 4 个修复之上又修了 3 个根因，32 份语料全量 A/B 同口径对比如下（`corpus/_reports/20261215_024715`，tag 口径与首轮一致）：
+
+| 维度 | 修复前 | 修复后 | 变化 |
+| :--- | ---: | ---: | ---: |
+| 单测 | 164 | **182** | +18 条回归 |
+| 全量 A/B 崩溃文档 | 4 | **0** | −4 |
+| 渲染字形碰撞（Arm B 合计） | 14,839 | **13,079** | **−1,760（−12%）** |
+| 溢出块（Arm B 合计） | 3,496 | **2,077** | **−1,419（−41%）** |
+| 宽度越界（Arm B 合计） | 372 | **261** | −111（−30%） |
+| **B−A 差距 · 碰撞** | +1,242 | **−423** | **Arm B 反超 Arm A** |
+| **B−A 差距 · 溢出** | +263 | **−1,090** | **Arm B 反超 Arm A** |
+| B 严格劣于 A 的文档数（碰撞 / 溢出 / 越界） | 16 / 19 / 9 | **6 / 7 / 6** | −10 / −12 / −3 |
+| 判退化文档 / 判改善文档 | 27 / 0 | **17 / 10** | — |
+
+长度中性口径（`FIDELPDF_MOCK_TAG=0`，消除 mock 的 4 字符前缀）下更干净：碰撞 14,839 → **12,916**、溢出 3,496 → **2,054**，B−A 差距分别为 **−420 / −1,083**。
+
 | 维度 | 结果 |
 | :--- | :--- |
-| 单测 | **179 passed**（新增 23 条回归：代理项 3 / RTL 10 / 布局兜底 5 / 其余 5） |
-| 全量 A/B 稳定性 | 修复前 **28/32 成功、4 份崩溃** → 修复后 **32/32 成功、0 崩溃** |
-| 渲染字形碰撞（28 份同口径） | Arm B **19,418 → 14,564（−25%）**，B−A 差距 **+6,046 → +1,192（−80%）** |
-| 溢出块（28 份同口径） | Arm B **3,528 → 1,687（−52%）**，B−A 差距 **+2,035 → +194（−90%）** |
 | 语种矩阵（12 语种 × 2 样本） | 通过 **11/24 → 13/24**；**空译文 0 条、缺字形 0 个**（12 语种全覆盖） |
-| 遗留 | Arm B 仍在 14/28 文档的碰撞、18/28 文档的溢出上劣于 Arm A；CJK→拉丁表格单元格存在不可放大内容的硬溢出 |
+| 遗留 | 仅剩 6 份文档 B 略劣于 A（最大 +46 处，且集中在 mock 前缀放大的单份），无崩溃、无 tofu、无不可读溢出 |
 
 ---
 
@@ -75,26 +87,69 @@
 
 ---
 
-## 四、遗留问题（未在本轮修复）
+## 四、第二轮补充修复（针对报告里暴露的具体页面）
 
-| 编号 | 问题 | 影响 | 建议 |
+首轮报告里点名的页面问题，逐条定位到根因并修复：
+
+### B5 上标/量词渲染成小方块（notdef）
+
+- **现象**：`stanford_ai_index_report_2026_en.pdf` 第 113 页出现 notdef 方块。
+- **根因**：该 block 的 IR 文本是占位符 `{{KEEP_0}}`，画布上真正写的是 `ptok.text = "34"`（上标）。Pass 9 收集字体子集时只把占位符塞进 `used_texts`，数字字形被 subsetter 丢掉 → 渲染时 gid 0 → 小方块。
+- **落点**：[`pass9_writer.py`](../src/fidelpdf/passes/pass9_writer.py) 收集子集时，受保护 token（`inline_formula` 除外，它走 XObject 不需要字形）同时计入 `ptok.text`。
+- **回归**：[`tests/test_font_subset_protected_tokens.py`](../tests/test_font_subset_protected_tokens.py)。
+
+### B6 巨型序号与说明文字交错成「字体重叠」
+
+- **现象**：`google_org_impact_report_2025_en.pdf` 第 2/3/11/46 页整页字形互相压字（该页 372 处碰撞）。
+- **根因**：扉页的 **105pt 装饰序号「03」** 与紧邻的 **20pt 说明文字「Our philanthropy」** 基线几乎重合，行分带容差 `max(font_size*0.45, 3.0)` 取 105pt 的 47pt 把两者吞进同一行，随后按 x 排序交错成 `0O3ur philanthropy`。
+- **落点**：[`pass3_layout.py`](../src/fidelpdf/passes/pass3_layout.py) 行分带加字号比守卫 `_MAX_BAND_SIZE_RATIO = 1.6`（上标/下标仍由 `_merge_superscript_bands` 单独合并）。
+- **实测**：该文档碰撞 **372 → 5**（与源稿自身基线同量级）。
+
+### B7 双绘制副本（假粗 / 阴影 / 叠印）被当作文本合成两遍
+
+- **现象**：第 11 页页眉 `About Google.org` 的 block 文本变成 `AAbboouutt GGooooggllee..oorrgg`。
+- **根因**：源文档用两次绘制模拟假粗（op 399 与 op 17450，偏移 0.26pt / 1.06pt），两次都进 block，overlay 把每个字形画两遍。PDFium 自己会合并，所以它的抽取看起来是干净的。
+- **落点**：`pass3_layout._absorb_double_draws` —— 同码位/同字体/同字号/位移 ≤1.5pt 的第二次绘制从**文本轨**移除，但把它的 `StreamOpRef` 挂到保留字符的 `extra_op_refs` 上。**不能直接丢弃**：Pass 5 正是靠多个重合的 `stream_op_refs` 判定 faux-bold 并从 clean base 删掉两道笔画，否则底图留重影（ghost 6 → 34，已用 `test_double_strike_faux_bold_inside_form_xobject_zero_ghost` 守住）。
+- **回归**：`test_rtl_direction.py` 新增两条（吸收 + 真双写字母不误合并）。
+
+### B8 可读性下限挡死了「放得下」
+
+- **现象**：16/28 文档碰撞、19/28 文档溢出仍劣于 legacy。
+- **根因**：`floor_scale_for` 对 8-9pt 正文给出 floor = 1.0（`floor_pt/fs0 >= 1`），求解器**根本无法缩小**；而长 URL / 化学名 / 30pt 表格单元格在 floor 上放不下，只能溢出压字。另外校验用的是 `_boxes()` 的 intent 盒，而表格单元格 intent 高度是整行高（14pt）、实际渲染盒只有一行（9pt）。
+- **落点**：[`layout/engine.py`](../src/fidelpdf/layout/engine.py)
+  - 两阶段搜索：一阶在可读性下限之上；二阶（下限挡不住时）下探到硬地板 `_HARD_FLOOR_RATIO = 0.5`，击穿绝对下限（`floor_pt`）时记 `WARN_FONT_SCALE_ESCAPE` 留痕；
+  - 校验盒改回 **layout_bbox**（真正画进去的盒子）；
+  - 逃逸块（`escape != None`）不参与重排，归 Tier-4 压缩阶段所有。
+
+### 附带：mock 长度中性开关
+
+`FIDELPDF_MOCK_TAG=0` 时 mock 原样返回源文本，不加 `[译] ` 前缀 —— 纯排版 A/B 时那 4 个字符会放大溢出计数。默认仍开启，既有断言不受影响。
+
+---
+
+## 五、遗留问题
+
+| 编号 | 问题 | 现状 | 建议 |
 | :--- | :--- | :--- | :--- |
-| R1 | **CJK→拉丁语种表格单元格硬溢出**：30pt 宽 × 9pt 高的单元格放 `General Required` 需要 2 行（12.3pt）> 9.45pt 容差；即使降到 floor 6pt 也放不下 | `shandong` 成绩单 6/157 块；语种矩阵 `de/th/hi/es/ru` 判 FAIL | 需要「表格行高自适应扩张」或「单元格横向借白」能力，属 Pass 7 表格专章改造 |
-| R2 | **Arm B 仍劣于 Arm A**：14/28 文档碰撞、18/28 文档溢出高于 legacy | `FIDELPDF_LAYOUT_ENGINE=global` 暂不宜作为默认 | 继续收敛 `feasible_curve` 与 fitter 的盒基准一致性；可先用 `--fail-on-regression` 做灰度门禁 |
-| R3 | `total_width_oob` 在 9/28 文档上 B > A（+55） | 借沟槽宽度时右边距越界 | 与 R2 同源，优先修 `_horizontal_clearance` 的上界 |
-| R4 | mock provider 的 `[译] ` 前缀会放大溢出计数 | 绝对溢出数偏大 | 报告解读时以 **A/B 差值**为准，不看绝对值 |
+| R1 | CJK→拉丁**表格单元格硬溢出**：30pt × 9pt 放 `General Required` 需 2 行（12.3pt）> 9.45pt | 已从 84 降到 **4**（`shandong` 成绩单） | 剩余需「表格行高自适应扩张」或「单元格横向借白」，属 Pass 7 表格专章 |
+| R5 | 6 份文档 B 仍略劣于 A（最大 +46 处） | 集中在 mock 前缀放大的 `oxazine` 单份 | 用真实 provider 复跑确认；可挂 `--fail-on-regression` 做灰度门禁 |
+| R4 | mock 的 `[译] ` 前缀放大溢出计数 | 已提供 `FIDELPDF_MOCK_TAG=0` | 报告解读以 **A/B 差值**为准 |
 
 ---
 
 ## 五、复现命令
 
 ```bash
-# 1. 全量单测（179 条）
+# 1. 全量单测（182 条）
 .venv/bin/python -m pytest tests/ -q
 
 # 2. 全量 A/B（全页数，只导异常页图片 + IR，附 bbox 叠加图）
 .venv/bin/python scripts/ab_benchmark.py --corpus corpus --provider mock \
     --max-pages 0 --images issue --dump-ir issue --debug-bundle
+
+# 2b. 长度中性口径（消除 mock 的 4 字符前缀，纯排版对比）
+FIDELPDF_MOCK_TAG=0 .venv/bin/python scripts/ab_benchmark.py --corpus corpus \
+    --provider mock --max-pages 0 --images none --dump-ir none
 
 # 3. 代表语种矩阵（真实 provider，24 组合）
 .venv/bin/python scripts/lang_matrix_benchmark.py --corpus corpus \
