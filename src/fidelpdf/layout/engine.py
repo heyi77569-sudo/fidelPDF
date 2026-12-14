@@ -17,7 +17,12 @@ from fidelpdf.layout.groups import infer_groups
 from fidelpdf.layout.measure import feasible_curve
 from fidelpdf.layout.solve import build_plans
 from fidelpdf.layout.types import ScaleReport, block_text
-from fidelpdf.passes.pass7_typesetter import _fits_box, _wrap_and_measure, expand_display_tokens
+from fidelpdf.passes.pass7_typesetter import (
+    _fits_box,
+    _fits_height,
+    _wrap_and_measure,
+    expand_display_tokens,
+)
 
 
 def _eligible(block: BlockIR) -> bool:
@@ -59,6 +64,13 @@ def _boxes(pages: list[PageIR]) -> dict[str, tuple[float, float, float]]:
             ref = block.table_cell_ref
             if ref and cell_blocks.get(ref, 0) == 1 and ref in cell_h:
                 box_h = max(box_h, cell_h[ref] - 1.0)
+            # 单行窄框：源码里的一行 bbox 是**字形框**（cap height），不是 em 框。Pass 7 的
+            # fitter 因此会把 `box_h < fs*1.18` 的框抬到 `fs*1.25` 再判断（见 pass7 的
+            # `box_h_raw < orig_fs * 1.18` 分支）。这里必须用同一套基准，否则 9pt 单行放进
+            # 6.5pt 的字形框会被判成溢出，曲线给出的 `max_scale` 也随之失真。
+            base_fs = max(float(block.style.font_size), 4.0)
+            if ref is None and box_h < base_fs * 1.18:
+                box_h = max(box_h, base_fs * 1.25)
             out[block.id] = (
                 max(x1 - x0, 10.0),
                 box_h,
@@ -141,6 +153,11 @@ def _apply_page(page: PageIR, gm, plans, curves, boxes, cfg: LayoutConfig) -> tu
         current = tr.fitted_font_size / max(float(block.style.font_size), 1e-6)
         if abs(current - target) <= 1e-3:
             continue
+        # 单行「行内标签」框（如 `Received: 2026-03-23` 这类同排元数据）：框高不足两行，Pass 7 的
+        # fitter 是靠向左右邻块借白（`is_inline_row_label` / borrow 分支）才放下的。重新换行
+        # 只会把它拆成多行并压到邻居上，所以这类块保持 fitter 的提交结果不动。
+        if _is_inline_label(block, box[1] if box else 0.0):
+            continue
         box_w, box_h, _lh = box
         new_tr = _rewrap(block, target, cfg, box_w, box_h)
         new_tr.group_id = gid
@@ -151,6 +168,85 @@ def _apply_page(page: PageIR, gm, plans, curves, boxes, cfg: LayoutConfig) -> tu
             block.warnings.append(WARN_OVERFLOW)
         normalized += 1
     return normalized, escapes
+
+
+def _is_inline_label(block: BlockIR, box_h: float) -> bool:
+    """True for a single-line block whose box is shorter than two lines of its own text.
+
+    Pass 7 only fits these by borrowing horizontal whitespace from neighbouring blocks; a
+    re-wrap (which has no borrow channel) necessarily overflows into them.
+    """
+    tr = block.typeset_result
+    if tr is None or len(tr.lines) > 1:
+        return False
+    return box_h < max(float(block.style.font_size), 4.0) * 1.9
+
+
+def _enforce_fit(
+    page: PageIR, cfg: LayoutConfig, boxes: Optional[dict[str, tuple[float, float, float]]] = None
+) -> tuple[int, int]:
+    """Safety net: never commit a typeset result that cannot fit its rendered box.
+
+    `feasible_curve` measures against the *intent* box, but Pass 7 legitimately grows
+    `layout_bbox` (borrowed gutter width, clearance-driven downward growth). A block whose
+    curve says "scale 1.0 is feasible" can therefore still be committed with more lines than
+    its rendered box holds -- the text then spills into the next block and every downstream
+    page shows rendered-glyph collisions (observed: 13k -> 19k collisions corpus-wide,
+    overflow 1.5k -> 3.5k, 27/28 documents).
+
+    Rather than trusting the curve, verify the *committed* result against the *rendered* box
+    and binary-search a scale that actually fits. Only the global engine runs this, so the
+    legacy arm stays byte-identical.
+    """
+    shrunk = 0
+    still_overflow = 0
+    for block in page.blocks:
+        if not _eligible(block):
+            continue
+        tr = block.typeset_result
+        if tr is None or not tr.lines:
+            continue
+        measured = (boxes or {}).get(block.id)
+        if measured is not None:
+            box_w, box_h, _lh_box = measured
+            if _is_inline_label(block, box_h):
+                continue
+        else:
+            x0, y0, x1, y1 = (float(v) for v in block.layout_bbox[:4])
+            box_w = max(x1 - x0, 10.0)
+            box_h = max(y1 - y0, 4.0)
+        # 与 fitter 使用同一套容差（5%）判断，避免把「已按文档化容差放下」的块误判为溢出。
+        if _fits_height(len(tr.lines), tr.fitted_font_size, tr.fitted_line_height, box_h):
+            continue
+        base = max(float(block.style.font_size), 1e-6)
+        lo = max(min(cfg.floor_ratio, tr.fitted_font_size / base), 0.3)
+        hi = tr.fitted_font_size / base
+        best: Optional[TypesetResult] = None
+        for _ in range(12):
+            if hi - lo <= 1e-3:
+                break
+            mid = (lo + hi) * 0.5
+            cand = _rewrap(block, mid, cfg, box_w, box_h)
+            if cand.warning == WARN_OVERFLOW or not _fits_height(
+                len(cand.lines), cand.fitted_font_size, cand.fitted_line_height, box_h
+            ):
+                hi = mid
+            else:
+                best = cand
+                lo = mid
+        if best is None:
+            if WARN_OVERFLOW not in block.warnings:
+                block.warnings.append(WARN_OVERFLOW)
+            still_overflow += 1
+            continue
+        best.group_id = tr.group_id
+        best.group_scale = tr.group_scale
+        best.target_scale = round(best.fitted_font_size / base, 4)
+        block.typeset_result = best
+        if WARN_OVERFLOW in block.warnings:
+            block.warnings = [w for w in block.warnings if w != WARN_OVERFLOW]
+        shrunk += 1
+    return shrunk, still_overflow
 
 
 def _run(pages: list[PageIR], cfg: LayoutConfig, scope: str) -> ScaleReport:
@@ -165,6 +261,10 @@ def _run(pages: list[PageIR], cfg: LayoutConfig, scope: str) -> ScaleReport:
         n, e = _apply_page(page, gm, plans, curves, boxes, cfg)
         normalized += n
         escapes += e
+    # 曲线按 intent 盒测量，而 Pass 7 会合法地把 layout_bbox 撑大；提交前必须用真实渲染盒
+    # 再校验一次，否则会提交放不下的行数（表现为整页文字互相压字）。
+    for page in pages:
+        _enforce_fit(page, cfg, boxes)
     groups = sorted((p for p in plans.values() if p.rank >= 0), key=lambda p: (p.rank, p.role))
     passthrough = [p for p in plans.values() if p.rank < 0]
     return ScaleReport(
