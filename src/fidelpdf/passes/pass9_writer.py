@@ -696,9 +696,21 @@ def run_pass9_write(
                 tok_lines = blk.typeset_result.line_tokens or [[ln] for ln in blk.typeset_result.lines]
                 for lt in tok_lines:
                     for tok in lt:
-                        if tok not in blk.protected_tokens or blk.protected_tokens[tok].kind != "inline_formula":
-                            if tok:
-                                bucket[1].append(tok)
+                        if not tok:
+                            continue
+                        ptok = blk.protected_tokens.get(tok)
+                        if ptok is None:
+                            bucket[1].append(tok)
+                            continue
+                        if ptok.kind == "inline_formula":
+                            # Drawn as an XObject -- no glyphs needed from this font.
+                            continue
+                        # 上标 / 量词 / URL 等受保护 token：画布上真正写的是 `ptok.text`，
+                        # 而占位符 `{{KEEP_n}}` 只是 IR 里的记号。若只把占位符塞进子集，
+                        # 数字/单位会缺字形 -> gid 0 -> 渲染成小方块（notdef）。
+                        bucket[1].append(tok)
+                        if ptok.text and ptok.text not in bucket[1]:
+                            bucket[1].append(ptok.text)
 
         font_handles: dict[tuple[str, int], EmbeddedFontHandle] = {}
         for idx, (key, (spec, texts)) in enumerate(texts_by_spec.items()):
