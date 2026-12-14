@@ -103,12 +103,74 @@ def _merge_superscript_bands(ybands: list[tuple[float, list[CharMap]]]) -> list[
     return [ordered[idx] for idx in range(len(ordered)) if idx not in merged_into]
 
 
+# 同一 y 带内允许的最大字号比。超过即视为不同排版元素（巨型序号 / 图注 / 脚注），
+# 必须分带，否则按 x 排序会把两段文字交错。
+_MAX_BAND_SIZE_RATIO = 1.6
+
+# 双绘制（假粗 / 阴影 / 叠印）的位移上限，单位 pt。远小于 4pt 字号下的最小字距（>=2pt）。
+_DOUBLE_DRAW_PT = 1.5
+
+
+def _absorb_double_draws(chars: list[CharMap]) -> list[CharMap]:
+    """Collapse text painted twice at almost the same spot (fake bold / shadow / overprint).
+
+    Real documents simulate fake bold or a drop shadow by painting the *same* run twice with a
+    sub-point offset (observed: `google_org_impact_report_2025_en.pdf` page 11 paints
+    "About Google.org" at op 399 and again at op 17450, offset 0.26pt in x / 1.06pt in y).
+    Both copies reach the block builder, so the text becomes
+    `AAbboouutt GGooooggllee..oorrgg` and the overlay paints every glyph twice.
+
+    The second copy must **not** simply disappear: Pass 5 detects faux-bold from multiple
+    coincident `stream_op_refs` (and would otherwise leave a ghost strike in the clean base).
+    So the duplicate is dropped from the text track and its op ref is attached to the glyph
+    that stays, via `extra_op_refs` -- which `_chars_to_op_refs` already merges.
+
+    Tolerance stays well under a single character advance even at the 4pt floor (>=2pt), so a
+    genuine double letter ("ll") is never collapsed; combining marks differ in code.
+    """
+    kept: list[CharMap] = []
+    for ch in chars:
+        duplicate_of: Optional[CharMap] = None
+        for other in kept:
+            if (
+                other.char == ch.char
+                and other.font_key == ch.font_key
+                and round(other.font_size, 2) == round(ch.font_size, 2)
+                and abs(other.src_bbox[0] - ch.src_bbox[0]) <= _DOUBLE_DRAW_PT
+                and abs(other.src_bbox[1] - ch.src_bbox[1]) <= _DOUBLE_DRAW_PT
+            ):
+                duplicate_of = other
+                break
+        if duplicate_of is None:
+            kept.append(ch)
+            continue
+        if ch.op_index >= 0:
+            duplicate_of.extra_op_refs.append(
+                StreamOpRef(
+                    stream_id=ch.stream_id,
+                    op_indices=[ch.op_index],
+                    tj_slice=[
+                        TJSliceItem(
+                            elem_index=ch.elem_index,
+                            code_index=ch.code_index,
+                            bytes_per_char=ch.bytes_per_char,
+                            code=ch.code,
+                            width_raw=ch.width_raw,
+                            em_scale=ch.em_scale,
+                        )
+                    ],
+                )
+            )
+    return kept
+
+
 def _build_lines_from_chars(
     chars: list[CharMap],
     v_dividers: Optional[list[tuple[float, float, float]]] = None,
 ) -> list[_TextLine]:
     if not chars:
         return []
+    chars = _absorb_double_draws(chars)
     ordered = sorted(chars, key=lambda c: c.baseline_y)
     ybands: list[tuple[float, list[CharMap]]] = []
     for ch in ordered:
@@ -116,11 +178,22 @@ def _build_lines_from_chars(
         placed = False
         for i in range(len(ybands) - 1, max(-1, len(ybands) - 8), -1):
             by, grp = ybands[i]
-            if abs(ch.baseline_y - by) <= tol:
-                grp.append(ch)
-                ybands[i] = ((by * (len(grp) - 1) + ch.baseline_y) / len(grp), grp)
-                placed = True
-                break
+            if abs(ch.baseline_y - by) > tol:
+                continue
+            # 巨型装饰序号（如扉页的 105pt「03」）与紧邻的说明文字（20pt）基线几乎重合，
+            # 但它们是**不同排版元素**：合并到一行会让按 x 排序把它们交错成
+            # `0O3ur philanthropy`，渲染出来就是字体互相压字。字号相差超过
+            # `_MAX_BAND_SIZE_RATIO` 倍一律分带；上标/下标由
+            # `_merge_superscript_bands` 之后单独合并，不受影响。
+            if abs(ch.font_size - grp[-1].font_size) > 1.5:
+                lo = min(c.font_size for c in grp)
+                hi = max(c.font_size for c in grp)
+                if max(hi, ch.font_size) > min(lo, ch.font_size) * _MAX_BAND_SIZE_RATIO:
+                    continue
+            grp.append(ch)
+            ybands[i] = ((by * (len(grp) - 1) + ch.baseline_y) / len(grp), grp)
+            placed = True
+            break
         if not placed:
             ybands.append((ch.baseline_y, [ch]))
 

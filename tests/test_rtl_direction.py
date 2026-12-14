@@ -284,3 +284,61 @@ def test_debug_overlay_tolerates_inverted_bboxes() -> None:
     render_debug_overlay(buf.getvalue(), page, out)
     assert out.is_file() and out.stat().st_size > 100
     out.unlink()
+
+
+# --- 双绘制（假粗 / 阴影）吸收 -----------------------------------------------
+
+
+def test_absorb_double_draws_keeps_text_single_and_preserves_op_refs() -> None:
+    """同码位、位移 ≤1.5pt 的两次绘制必须合并成一次，但 op 引用要保留给 Pass 5 删除。"""
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass3_layout import _absorb_double_draws
+
+    def _cm(ch: str, x: float, y: float, op: int) -> CharMap:
+        return CharMap(
+            char=ch,
+            src_bbox=(x, y, x + 7.0, y + 10.0),
+            stream_id="main",
+            op_index=op,
+            elem_index=0,
+            code=ord(ch),
+            advance_pt=0.5,
+            font_key="/T3_0",
+            font_size=10.0,
+            baseline_y=y + 8.0,
+        )
+
+    chars: list[CharMap] = []
+    for i, ch in enumerate("About"):
+        chars.append(_cm(ch, 100.0 + i * 7.0, 20.0, 399))
+    for i, ch in enumerate("About"):
+        chars.append(_cm(ch, 100.26 + i * 7.0, 21.06, 17450))  # 阴影副本
+
+    kept = _absorb_double_draws(chars)
+
+    assert "".join(c.char for c in kept) == "About"
+    # 被丢弃的那一份必须挂到保留字符上，否则 Pass 5 删不掉它 -> 底图留重影
+    assert all(any(r.op_indices == [17450] for r in c.extra_op_refs) for c in kept)
+
+
+def test_absorb_double_draws_keeps_genuine_double_letters() -> None:
+    """真正的双写字母（ll）字距远大于容差，不能被合并。"""
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass3_layout import _absorb_double_draws
+
+    chars = [
+        CharMap(
+            char="l",
+            src_bbox=(x, 20.0, x + 3.0, 30.0),
+            stream_id="main",
+            op_index=1,
+            elem_index=i,
+            code=ord("l"),
+            advance_pt=0.3,
+            font_key="/F1",
+            font_size=10.0,
+            baseline_y=28.0,
+        )
+        for i, x in enumerate((100.0, 103.0))
+    ]
+    assert len(_absorb_double_draws(chars)) == 2
