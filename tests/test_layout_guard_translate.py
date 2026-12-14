@@ -767,13 +767,13 @@ def test_translate_lang_runs_pass7_once_per_page(tmp_path: Path, make_sample_pdf
     assert len(base_ir.pages) == 1
 
     calls: list[int] = []
-    real_typeset = pl.typeset_page
+    real_typeset = pl.typeset_page_with_layout
 
     def _counting(page):
         calls.append(page.page_index)
         return real_typeset(page)
 
-    monkeypatch.setattr(pl, "typeset_page", _counting)
+    monkeypatch.setattr(pl, "typeset_page_with_layout", _counting)
     engine.translate_lang(ws_dir, "zh", MockTranslatorProvider(target_lang="zh"))
 
     assert calls.count(0) == 1, f"page 0 typeset {calls.count(0)} times, expected 1 (calls={calls})"

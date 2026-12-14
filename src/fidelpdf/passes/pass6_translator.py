@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import hashlib
 import json
 import re
@@ -12,7 +13,7 @@ from typing import Any, Callable, Optional, Protocol
 import httpx
 
 from fidelpdf.config import LLMConfig
-from fidelpdf.errors import WARN_PAGE_TRANSLATE_FAILED, WARN_TRANSLATE_FALLBACK
+from fidelpdf.errors import WARN_PAGE_TRANSLATE_FAILED, WARN_TERM_MISS, WARN_TRANSLATE_FALLBACK
 from fidelpdf.ir.schema import IRDocument, OutlineNode
 from fidelpdf.langs import is_cjk_target, target_language_name
 
@@ -24,12 +25,75 @@ _NUM_RE = re.compile(
 
 # Bump whenever any prompt literal below changes: the disk cache keys on it, so a
 # prompt edit without a bump silently replays translations produced by the old one.
-PROMPT_REV = "p7"
+PROMPT_REV = "p9"
+
+# Cache key for cached translations that must be re-validated on every hit. Old entries
+# were written before the echo check existed, so a hit cannot be trusted as-is.
+_ECHO_MIN_CHARS = 24
+_ECHO_COPY_RATIO = 0.82
+
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
 
 
 def _target_name(ir: IRDocument) -> str:
     """English display name of the target language -- the only language token a prompt gets."""
     return target_language_name(ir.doc_meta.target_lang)
+
+
+def _cmp_form(text: str) -> str:
+    """Normalise text for copy detection: keep order, drop spacing/case/placeholders."""
+    out = _KEEP_ANY_RE.sub("\x00", text or "")
+    return re.sub(r"[\s\u3000]+", "", out).casefold()
+
+
+def _looks_translatable(src_text: str) -> bool:
+    """False for cells whose content is a code, number, unit or single symbol.
+
+    Table cells like `-`, `1`, `mg/kg`, `SN 0523-1996`, `{{KEEP_0}}0.05` legitimately come
+    back unchanged; treating them as "untranslated" would burn two retries each and then
+    raise a fallback warning that blocks the QA gate.
+    """
+    text = _KEEP_ANY_RE.sub(" ", src_text or "").strip()
+    if not text:
+        return False
+    # Symbols/digits only: nothing to translate.
+    if len(text.replace(" ", "")) <= 1:
+        return False
+    if _CJK_RE.search(text):
+        return True
+    # Latin script with no CJK: keep only prose. Unit strings and codes are made of very
+    # short tokens (`mg`/`kg`, `SN`, `GB`, `b:0.05`), so any token of 3+ letters marks prose.
+    words = _LATIN_WORD_RE.findall(text)
+    if not words:
+        return False
+    return any(len(w) >= 3 for w in words)
+
+
+def looks_like_untranslated_echo(src_text: str, dst_text: str) -> str:
+    """Return a non-empty reason when the model returned the source instead of translating.
+
+    Used by the validator (so an echo never reaches the cache or the page) and by the
+    cache-hit path (so entries written before this check existed cannot be replayed).
+    Short Latin strings and symbol-only cells are exempt: those are legitimately identical.
+    """
+    if not _looks_translatable(src_text):
+        return ""
+    source, out = _cmp_form(src_text), _cmp_form(dst_text)
+    if not source or not out:
+        return ""
+    if source == out:
+        return "untranslated echo: output is the source text"
+    if len(source) < _ECHO_MIN_CHARS:
+        return ""
+    # Only a copy that is no longer than the source counts as an echo. A *longer* output
+    # that contains the source is the different "copy the source, then translate it" habit,
+    # which a preamble/tag also matches; flagging it here would drown the real signal.
+    if len(out) > len(source):
+        return ""
+    if difflib.SequenceMatcher(None, source, out).ratio() >= _ECHO_COPY_RATIO:
+        return "untranslated echo: output copies the source text"
+    return ""
 
 
 def _glossary_clause(source_text: str, glossary: Optional[dict[str, str]] = None) -> str:
@@ -48,7 +112,7 @@ def _glossary_clause(source_text: str, glossary: Optional[dict[str, str]] = None
     hits = {
         term: rendered
         for term, rendered in table.items()
-        if term and str(term).casefold() in haystack
+        if term and _contains_term(str(term).casefold(), haystack)
     }
     if not hits:
         return ""
@@ -295,10 +359,48 @@ def strip_unknown_keep_tokens(text: str, src_text: str) -> str:
     return out
 
 
+def _contains_term(term: str, haystack: str) -> bool:
+    """Substring for CJK, word-boundary for Latin (so `ion` does not match `action`)."""
+    if not term or not haystack:
+        return False
+    if term.isascii() and any(ch.isalpha() for ch in term):
+        return re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", haystack) is not None
+    return term in haystack
+
+
+def _missing_glossary_terms(
+    src_text: str, dst_text: str, glossary: Optional[dict[str, str]]
+) -> list[str]:
+    """Glossary pairs whose source term appears but whose target term is missing.
+
+    The glossary is injected into every prompt, but a model can ignore it. Checking the
+    output against the pairs that actually occur in the source block turns "please use these
+    terms" into an enforceable contract; the caller retries once and then flags the block.
+    """
+    if not glossary:
+        return []
+    src_fold = (src_text or "").casefold()
+    dst_fold = (dst_text or "").casefold()
+    missing: list[str] = []
+    for src_term, dst_term in glossary.items():
+        s = str(src_term or "").strip()
+        d = str(dst_term or "").strip()
+        if not s or not d:
+            continue
+        # A single latin letter (a variable name) matches everywhere; only CJK single-char
+        # terms are meaningful glossary entries.
+        if len(s) == 1 and s.isascii():
+            continue
+        if _contains_term(s.casefold(), src_fold) and not _contains_term(d.casefold(), dst_fold):
+            missing.append(f"{s}→{d}")
+    return missing
+
+
 def validate_translation_detail(
     src_text: str,
     dst_text: str,
     protected_tokens: Optional[dict[str, Any]] = None,
+    glossary: Optional[dict[str, str]] = None,
 ) -> tuple[bool, str, str]:
     """Validate & self-heal {{KEEP_n}} preservation and numeric/CJK-magnitude equivalence."""
     norm_dst = normalize_keep_tokens(dst_text)
@@ -329,18 +431,31 @@ def validate_translation_detail(
     if missing:
         return False, norm_dst, f"missing placeholders {', '.join(missing)}"
 
+    # An echo is a *legal* placeholder/number match but not a translation. Checked after the
+    # mechanical rules so a genuine placeholder error keeps its more specific reason, and
+    # exempted for symbol/number/code cells that are legitimately identical in both languages.
+    echo = looks_like_untranslated_echo(src_text, norm_dst)
+    if echo:
+        return False, norm_dst, echo
+
     src_nums = _extract_numeric_values(src_text, for_dst=False)
     if src_nums:
         dst_nums = _extract_numeric_values(norm_dst, for_dst=True)
         for sv in src_nums:
             if not any(abs(dv - sv) <= max(1e-3, abs(sv) * 1e-4) for dv in dst_nums):
                 return False, norm_dst, f"missing numeric value {sv:g}"
+
+    missing_terms = _missing_glossary_terms(src_text, norm_dst, glossary)
+    if missing_terms:
+        return False, norm_dst, f"missing glossary term {', '.join(missing_terms[:6])}"
     return True, norm_dst, ""
 
 
-def validate_translation(src_text: str, dst_text: str) -> tuple[bool, str]:
+def validate_translation(
+    src_text: str, dst_text: str, glossary: Optional[dict[str, str]] = None
+) -> tuple[bool, str]:
     """Validate {{KEEP_n}} preservation and numeric/CJK-magnitude equivalence."""
-    ok, norm, _ = validate_translation_detail(src_text, dst_text)
+    ok, norm, _ = validate_translation_detail(src_text, dst_text, glossary=glossary)
     return ok, norm
 
 
@@ -694,8 +809,6 @@ async def _translate_outlines(ir: IRDocument, provider: TranslatorProvider) -> N
 def _estimate_char_budget(blk: Any, target_lang: Optional[str]) -> Optional[int]:
     """Estimate character budget for tight containers (table cells, titles, headers/footers, single-line)."""
     src = (getattr(blk, "src_text", "") or "").strip()
-    if len(src) <= 4:
-        return None
     bbox = getattr(blk, "layout_bbox", None)
     style = getattr(blk, "style", None)
     if not bbox or len(bbox) < 4 or style is None:
@@ -714,8 +827,11 @@ def _estimate_char_budget(blk: Any, target_lang: Optional[str]) -> Optional[int]
         family = str(getattr(style, "font_family", "sans") or "sans").lower()
         latin_factor = 0.60 if family == "mono" else (0.48 if family == "serif" else 0.52)
         avg_cw = fs * latin_factor
+    # A short label is exactly where the target language expands most: `学分` -> "Credits"
+    # is 3.5x wider, and a 24pt column cannot hold it. Skipping the budget for short cells
+    # (the old `len(src) <= 4: return None`) is what left those columns squeezed to 6pt.
     raw_cap = int((bw / max(avg_cw, 3.0)) * est_lines * 1.15)
-    return max(raw_cap, 8)
+    return max(raw_cap, 4 if role == "table_cell" else 8)
 
 
 async def shorten_text_with_llm(
@@ -725,23 +841,39 @@ async def shorten_text_with_llm(
     target_lang: str,
     max_chars: int,
     protected_tokens: Optional[dict[str, Any]] = None,
+    *,
+    box_w: Optional[float] = None,
+    box_h: Optional[float] = None,
+    font_size: Optional[float] = None,
+    glossary: Optional[dict[str, str]] = None,
 ) -> str:
-    """Tier-4 overflow shortening while preserving all {{KEEP_n}} tokens."""
+    """Tier-4 overflow shortening while preserving every {{KEEP_n}} token and glossary term."""
     keep_clause = (
         "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
         if "{{" in (src_text or "")
         else "Preserve numeric values verbatim and do NOT invent or output any {{KEEP_n}} placeholders."
     )
+    box_clause = (
+        f"The text must fit a {box_w:.0f}pt wide x {box_h:.0f}pt high box at "
+        f"{font_size:.1f}pt font. "
+        if box_w and box_h and font_size
+        else ""
+    )
+    glossary_clause = _glossary_clause(src_text, glossary)
     sys_p = (
         f"Shorten this {target_language_name(target_lang)} text so it fits within {max_chars} characters. "
-        f"{keep_clause} Keep it in {target_language_name(target_lang)}; do not switch language. "
-        "Return ONLY the shortened text."
+        f"{box_clause}{keep_clause} {glossary_clause}"
+        f"Keep it in {target_language_name(target_lang)}; do not switch language. "
+        "Do not add or remove facts, names, numbers, or units. Keep entity names and product "
+        "model codes exactly as written. Return ONLY the shortened text."
     )
     usr_p = f"SOURCE: {src_text}\nTEXT: {dst_text}"
     try:
         cand = await _call_with_backoff(lambda: provider.complete(sys_p, usr_p), retries=2)
         cand = strip_unknown_keep_tokens(cand.strip().strip('"'), src_text)
-        ok, norm, _ = validate_translation_detail(src_text, cand, protected_tokens=protected_tokens)
+        ok, norm, _ = validate_translation_detail(
+            src_text, cand, protected_tokens=protected_tokens, glossary=glossary
+        )
         return norm if ok and norm and len(norm) < len(dst_text) else dst_text
     except Exception:
         return dst_text
@@ -772,7 +904,7 @@ async def retranslate_block_text(
     )
     parsed = _extract_json_object(raw)
     cand = strip_unknown_keep_tokens(parsed.get("b", src_text), src_text)
-    ok, norm = validate_translation(src_text, cand)
+    ok, norm = validate_translation(src_text, cand, glossary=ir.doc_meta.glossary)
     return norm if ok else cand
 
 
@@ -834,12 +966,28 @@ async def retranslate_page_blocks(
                 blk.dst_text = blk.src_text
                 return
         cand = res.get(blk.id)
-        ok, norm, _reason = (
-            validate_translation_detail(blk.src_text, strip_inline_span_tags(cand)[0], blk.protected_tokens)
+        ok, norm, reason = (
+            validate_translation_detail(
+                blk.src_text,
+                strip_inline_span_tags(cand)[0],
+                blk.protected_tokens,
+                glossary=ir.doc_meta.glossary,
+            )
             if cand is not None
             else (False, "", "missing block ID in JSON output")
         )
-        if ok and norm:
+        # A missed glossary term is a quality defect, not a reason to print the source
+        # language: soft-accept it and surface WARN_TERM_MISS (same contract as Pass 6b).
+        soft_term_ok = (
+            not ok
+            and bool(norm.strip())
+            and norm.strip() != blk.src_text.strip()
+            and all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", blk.src_text))
+            and reason.startswith("missing glossary term")
+        )
+        if (ok or soft_term_ok) and norm:
+            if soft_term_ok and WARN_TERM_MISS not in blk.warnings:
+                blk.warnings.append(WARN_TERM_MISS)
             blk.dst_text = apply_span_dst_ranges(blk, cand or norm)
             blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
         else:
@@ -937,18 +1085,38 @@ async def run_pass6_translate(
             'Return ONLY JSON {"flow": "..."}.'
         )
         translated = merged_src
+        soft_fallback: Optional[str] = None
+        got_ok = False
         async with sem:
             for _ in range(3):
                 try:
                     raw = await _call_with_backoff(lambda: provider.complete(sys_p, json.dumps({"flow": merged_src}, ensure_ascii=False)), retries=2)
                     cand = _extract_json_object(raw).get("flow", "")
-                    ok, norm = validate_translation(merged_src, cand)
+                    ok, norm, reason = validate_translation_detail(
+                        merged_src, cand, glossary=ir.doc_meta.glossary
+                    )
+                    soft_term_ok = (
+                        not ok
+                        and bool(norm.strip())
+                        and norm.strip() != merged_src.strip()
+                        and all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", merged_src))
+                        and reason.startswith("missing glossary term")
+                    )
                     if ok and norm:
                         translated = norm
                         cache.put(ckey, translated)
+                        got_ok = True
                         break
+                    if soft_term_ok and soft_fallback is None:
+                        # Keep it as a last resort only: retry first, never cache a miss.
+                        soft_fallback = norm
                 except Exception:
                     pass
+        if not got_ok and soft_fallback:
+            translated = soft_fallback
+            for _p_idx, member_blk in members:
+                if WARN_TERM_MISS not in member_blk.warnings:
+                    member_blk.warnings.append(WARN_TERM_MISS)
         flow_results[gid] = _split_flow_translation(translated, ratios)
 
     if flow_groups:
@@ -988,7 +1156,17 @@ async def run_pass6_translate(
             cached = cache.get(ckey)
             if cached is not None:
                 # Older cache entries may carry hallucinated {{KEEP_n}} tokens; scrub on every hit.
-                blk.dst_text = apply_span_dst_ranges(blk, strip_unknown_keep_tokens(cached, blk.src_text))
+                cleaned = strip_unknown_keep_tokens(cached, blk.src_text)
+                # A hit was written by an older prompt that could echo the source, so re-run
+                # the validator instead of trusting it: an echo must be re-translated, not
+                # replayed forever.
+                ok_cached, _, _ = validate_translation_detail(
+                    blk.src_text, cleaned, blk.protected_tokens, glossary=ir.doc_meta.glossary
+                )
+                if ok_cached:
+                    blk.dst_text = apply_span_dst_ranges(blk, cleaned)
+                else:
+                    pending.append(blk)
             else:
                 pending.append(blk)
 
@@ -1005,7 +1183,8 @@ async def run_pass6_translate(
                 if bud is not None:
                     budgets[b.id] = bud
             budget_hint = (
-                f" Keep translations concise for tight boxes (max chars per block ID): {json.dumps(budgets, ensure_ascii=False)}."
+                " Respect these per-cell character limits — a translation that exceeds its "
+                f"cell shrinks the whole table: {json.dumps(budgets, ensure_ascii=False)}."
                 if budgets
                 else ""
             )
@@ -1014,14 +1193,20 @@ async def run_pass6_translate(
                 if prev_tail
                 else ""
             )
-            # The semantic instruction is exactly one sentence and comes first; every other
-            # clause is a *format* constraint. Keeping the ratio of "translate this" to
-            # "preserve that" high is the whole point: with 10 keys in one JSON the format
-            # clauses used to drown the instruction out and short blocks came back verbatim.
+            # The semantic instruction comes first; every other clause is a *format*
+            # constraint. Keeping the ratio of "translate this" to "preserve that" high is
+            # the whole point: with 10 keys in one JSON the format clauses used to drown the
+            # instruction out and short blocks came back verbatim.
+            #
+            # Do NOT offer the model a way to leave a key out. An earlier wording said
+            # "if a value needs no translation, omit it from the response" and the model
+            # took it literally on short table cells: replaying one real page of 310 cells
+            # against the live gateway dropped 209 of them, which then fell back to source
+            # text. Every key must be answered; terseness is controlled by the budget below.
             sys_p = (
                 f"Translate every value in the user JSON into {_target_name(ir)}. "
-                "Never return the original text as the translation: if a value genuinely "
-                "needs no translation, omit it from the response instead. "
+                "Answer every block ID in the request: the response must contain all of them, "
+                "each with its translation, and no value may repeat the source text unchanged."
                 "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
                 f"{_SPAN_PROMPT_HINT if has_tags else ''}"
                 f"{budget_hint}{ctx_hint} "
@@ -1053,18 +1238,40 @@ async def run_pass6_translate(
             for b in batch:
                 cand = res_map.get(b.id)
                 ok, norm, reason = (
-                    validate_translation_detail(b.src_text, strip_inline_span_tags(cand)[0], b.protected_tokens)
+                    validate_translation_detail(
+                        b.src_text,
+                        strip_inline_span_tags(cand)[0],
+                        b.protected_tokens,
+                        glossary=ir.doc_meta.glossary,
+                    )
                     if cand is not None
                     else (False, "", "missing block ID in JSON output")
                 )
                 if not ok:
                     for _ in range(2):
                         try:
-                            retry_sys = (
-                                f"{sys_p} The previous response was rejected ({reason}). "
-                                f"Return real {_target_name(ir)} text for every requested block, "
-                                "keep every {{KEEP_n}} placeholder and numeric value exactly as given."
-                            )
+                            # A missing key is a different failure from a bad value: the model
+                            # needs to be told the key itself is mandatory, otherwise it just
+                            # omits it again under the same prompt.
+                            if cand is None:
+                                retry_sys = (
+                                    f"{sys_p} The previous response omitted {b.id}. "
+                                    "The response must contain that exact key with its "
+                                    f"{_target_name(ir)} translation; do not leave any requested key out."
+                                )
+                            elif reason.startswith("missing glossary term"):
+                                retry_sys = (
+                                    f"{sys_p} The previous response was rejected ({reason}). "
+                                    "Use the document glossary translation for every listed term; "
+                                    f"return real {_target_name(ir)} text for every requested block "
+                                    "and keep every {{KEEP_n}} placeholder exactly as given."
+                                )
+                            else:
+                                retry_sys = (
+                                    f"{sys_p} The previous response was rejected ({reason}). "
+                                    f"Return real {_target_name(ir)} text for every requested block, "
+                                    "keep every {{KEEP_n}} placeholder and numeric value exactly as given."
+                                )
                             async with sem:
                                 r_raw = await _call_with_backoff(
                                     lambda rs=retry_sys: provider.complete(rs, json.dumps({b.id: span_src.get(b.id, b.src_text)}, ensure_ascii=False)),
@@ -1073,7 +1280,10 @@ async def run_pass6_translate(
                             r_map = _extract_json_object(r_raw)
                             r_cand = r_map.get(b.id, "")
                             ok, norm, reason = validate_translation_detail(
-                                b.src_text, strip_inline_span_tags(r_cand)[0], b.protected_tokens
+                                b.src_text,
+                                strip_inline_span_tags(r_cand)[0],
+                                b.protected_tokens,
+                                glossary=ir.doc_meta.glossary,
                             )
                             if ok and norm:
                                 cand = r_cand
@@ -1088,7 +1298,18 @@ async def run_pass6_translate(
                     and has_all_keeps
                     and reason.startswith("missing numeric value")
                 )
-                if (ok or soft_numeric_ok) and norm:
+                # A missed glossary term is a quality defect, not a reason to print the
+                # source language: accept the translation and surface WARN_TERM_MISS.
+                soft_term_ok = (
+                    not ok
+                    and bool(norm.strip())
+                    and norm.strip() != b.src_text.strip()
+                    and has_all_keeps
+                    and reason.startswith("missing glossary term")
+                )
+                if (ok or soft_numeric_ok or soft_term_ok) and norm:
+                    if soft_term_ok and WARN_TERM_MISS not in b.warnings:
+                        b.warnings.append(WARN_TERM_MISS)
                     # Strip <sN> markers into dst_text and record dst_start/dst_end on each span.
                     b.dst_text = apply_span_dst_ranges(b, cand or norm)
                     b_bud = budgets.get(b.id)
@@ -1096,7 +1317,10 @@ async def run_pass6_translate(
                     if span_src.get(b.id, b.src_text) != b.src_text:
                         p_key = f"{p_key}|sp"
                     ckey = _DiskCache.make_key(provider.model_name, ir.doc_meta.source_lang, ir.doc_meta.target_lang or "en", p_key, g_hash, b.src_text)
-                    cache.put(ckey, cand or norm)
+                    # Never cache a translation that only passed by soft-accepting a missing
+                    # glossary term: the next run must revalidate it, not replay the miss.
+                    if not soft_term_ok:
+                        cache.put(ckey, cand or norm)
                 else:
                     b.dst_text = b.src_text
                     for sp in b.spans:

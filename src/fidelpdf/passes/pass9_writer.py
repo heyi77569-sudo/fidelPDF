@@ -140,6 +140,69 @@ def _draw_tj(
     return chunk, (run.total_advance_em / 1000.0) * fs
 
 
+def _locate_token(text: str, tok: str, pos: int) -> tuple[int, int]:
+    """Return `(start, end)` of `tok` at/after `pos`, tolerating collapsed whitespace.
+
+    `end` is the real cursor after matching, so soft-broken hyphens (inserted "-" with no
+    source char) never shift the next token.
+    """
+    if not tok:
+        return pos, pos
+    if tok.startswith("{{KEEP_"):
+        idx = text.find(tok, pos)
+        return (idx, idx + len(tok)) if idx >= 0 else (pos, pos)
+    if tok.isspace():
+        i = pos
+        while i < len(text) and not text[i].isspace():
+            i += 1
+        return (i, i + 1) if i < len(text) else (pos, pos)
+    i = pos
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    start = i
+    for ch in tok:
+        if i >= n:
+            return start, i
+        if text[i] == ch:
+            i += 1
+            continue
+        if ch == " ":
+            while i < n and text[i].isspace():
+                i += 1
+            continue
+        if ch == "-":
+            # Soft-broken compounds carry an inserted "-" the source never had. Skipping it
+            # without searching prevents jumping to a *later* real hyphen ("self-check").
+            continue
+        j = text.find(ch, i)
+        if j < 0:
+            return start, i
+        i = j + 1
+    return start, i
+
+
+def _align_token_offsets(blk: BlockIR, tok_lines: list[list[str]]) -> list[list[int]]:
+    """Explicit character offset of every rendered token inside `dst_text` (D3).
+
+    The wrapper splits CJK per character and collapses whitespace runs, so
+    `sum(len(tok))` drifts away from the real offset. Walking both sequences once gives
+    exact starts, which is what per-span bold/italic/colour slicing needs.
+    """
+    text = blk.dst_text if blk.dst_text is not None else blk.src_text
+    pos = 0
+    out: list[list[int]] = []
+    for line in tok_lines:
+        starts: list[int] = []
+        for tok in line:
+            start, end = _locate_token(text, tok, pos)
+            starts.append(start)
+            if tok and end > start:
+                pos = min(len(text), end)
+        out.append(starts)
+    return out
+
+
 def _build_page_overlay_bytes(
     page_ir: PageIR,
     font_handles: dict[tuple[str, int], EmbeddedFontHandle],
@@ -167,12 +230,6 @@ def _build_page_overlay_bytes(
         tok_lines = tr.line_tokens or [[ln] for ln in tr.lines]
         n_lines = max(len(tok_lines), 1)
         total_h = fs + (n_lines - 1) * fs * lh
-        if blk.style.valign == "middle":
-            y0_base = ly0 + max(0.0, (box_h - total_h) * 0.5) + fs * 0.85
-        elif blk.style.valign == "bottom":
-            y0_base = ly1 - total_h + fs * 0.85
-        else:
-            y0_base = ly0 + fs * 0.85
 
         raw_full = blk.dst_text if blk.dst_text is not None else blk.src_text
         plain_for_font = "".join(v for k, v in expand_display_tokens(blk, raw_full) if k == "text")
@@ -180,6 +237,16 @@ def _build_page_overlay_bytes(
         handle = font_handles.get((spec.path, spec.font_number))
         if handle is None:
             continue
+
+        # D1: anchor on the real (subset) hhea ascent instead of the 0.85 em estimate, so
+        # CJK and Latin faces share one baseline.
+        ascent = handle.ascent_em if handle.ascent_em > 0 else 0.85
+        if blk.style.valign == "middle":
+            y0_base = ly0 + max(0.0, (box_h - total_h) * 0.5) + fs * ascent
+        elif blk.style.valign == "bottom":
+            y0_base = ly1 - total_h + fs * ascent
+        else:
+            y0_base = ly0 + fs * ascent
 
         # G5: per-span bold/italic/colour runs (empty unless translated span offsets are valid).
         runs = _span_runs_for_block(blk)
@@ -217,7 +284,7 @@ def _build_page_overlay_bytes(
                     for ch in tok:
                         if ch.isspace():
                             continue
-                        cur_vy = ly0 + row_idx * fs * 1.05 + fs * 0.85
+                        cur_vy = ly0 + row_idx * fs * 1.05 + fs * ascent
                         chunk, _adv = _draw_tj(
                             ch, handle, fs, 0.0, col_vx, cur_vy, cbox_t, rot, 0.0
                         )
@@ -229,26 +296,24 @@ def _build_page_overlay_bytes(
             continue
 
         chunks.append(default_color_cmd)
-        dst_cursor = 0
         default_style = (bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3]))
+        tok_offsets = _align_token_offsets(blk, tok_lines)
         for li, line_toks in enumerate(tok_lines):
-            line_text_len = sum(len(t) for t in line_toks)
-            line_start_off = dst_cursor
-            if runs:
-                # Locate this line inside dst_text so span offsets can be applied per line.
-                joined = "".join(line_toks)
-                probe = joined.strip()
-                found = (blk.dst_text or "").find(probe, dst_cursor) if probe else -1
-                if found >= 0:
-                    line_start_off = found
+            line_offsets = tok_offsets[li] if li < len(tok_offsets) else []
+            line_start_off = line_offsets[0] if line_offsets else 0
 
             # Measure line width for align (using per-span handles when runs exist)
             line_w = 0.0
             measure_off = line_start_off
-            for tok in line_toks:
+            for ti, tok in enumerate(line_toks):
+                if ti < len(line_offsets):
+                    measure_off = line_offsets[ti]
                 ptok = blk.protected_tokens.get(tok)
                 if ptok and ptok.kind == "inline_formula":
                     line_w += ptok.bbox_size[0] if ptok.bbox_size else fs * 1.5
+                elif ptok and ptok.kind == "superscript":
+                    ratio = ptok.size_ratio if ptok.size_ratio > 0 else 1.0
+                    line_w += (handle.shape_line(ptok.text, ls).total_advance_em / 1000.0) * fs * ratio
                 elif tok:
                     if runs:
                         for seg_text, seg_bold, seg_italic, _seg_rgb in _split_by_style(
@@ -283,7 +348,9 @@ def _build_page_overlay_bytes(
 
             # Walk tokens with an explicit absolute offset so style runs line up with dst_text.
             tok_off = line_start_off
-            for tok in line_toks:
+            for ti, tok in enumerate(line_toks):
+                if ti < len(line_offsets):
+                    tok_off = line_offsets[ti]
                 ptok = blk.protected_tokens.get(tok)
                 if ptok and ptok.kind == "inline_formula" and ptok.xobj_id:
                     a, b, c, d, e, f = visual_to_pdf_text_matrix(cur_vx, cur_vy, cbox_t, rot, blk.rotation)
@@ -295,6 +362,30 @@ def _build_page_overlay_bytes(
                         cur_vy += step * sin_r
                     else:
                         cur_vx += step
+                    tok_off += len(tok)
+                    continue
+                if ptok and ptok.kind == "superscript":
+                    # Render the run at its original size ratio, raised along the block's
+                    # own "up" basis so rotated blocks lift perpendicular to the baseline.
+                    ratio = ptok.size_ratio if ptok.size_ratio > 0 else 1.0
+                    super_fs = max(fs * ratio, 1.0)
+                    rise = (ptok.rise_ratio or 0.0) * fs
+                    if rotated:
+                        super_vx = cur_vx + sin_r * rise
+                        super_vy = cur_vy - cos_r * rise
+                    else:
+                        super_vx, super_vy = cur_vx, cur_vy - rise
+                    chunk, adv = _draw_tj(
+                        ptok.text, handle, super_fs, 0.0, super_vx, super_vy, cbox_t, rot, blk.rotation
+                    )
+                    if chunk:
+                        chunks.append(default_color_cmd)
+                        chunks.append(chunk)
+                        if rotated:
+                            cur_vx += adv * cos_r
+                            cur_vy += adv * sin_r
+                        else:
+                            cur_vx += adv
                     tok_off += len(tok)
                     continue
                 if not tok:
@@ -323,7 +414,6 @@ def _build_page_overlay_bytes(
                 if runs and any(rgb is not None for _t, _b, _i, rgb in segments):
                     chunks.append(default_color_cmd)
                 tok_off += len(tok)
-            dst_cursor = line_start_off + line_text_len
 
     chunks.append("Q\n")
     return "".join(chunks).encode("ascii")

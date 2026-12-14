@@ -123,7 +123,8 @@ def test_pipeline_tier4_shorten_and_budget_prompt(tmp_path: Path, make_sample_pd
             )
 
     ir = engine.translate_lang(ws_dir, "de", VerboseThenShortProvider())
-    assert any("max chars per block ID" in p for p in prompts)
+    # The budget hint names the per-cell character limits so the model can size its output.
+    assert any("per-cell character limits" in p for p in prompts)
     assert any("shorten" in p.lower() for p in prompts)
     assert any(
         b.dst_text and b.dst_text != b.src_text and "zusätzlicher" not in b.dst_text

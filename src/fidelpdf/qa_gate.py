@@ -43,6 +43,12 @@ class DocQAReport(BaseModel):
     total_overflow_blocks: int = 0
     total_fallback_blocks: int = 0
     min_font_scale: float = 1.0
+    # Global type-scale solver telemetry (docs/TYPE_SCALE_SOLVER.md). Zero when the legacy
+    # engine is active, so old reports stay comparable.
+    scale_groups: int = 0
+    group_scale_variance: float = 0.0
+    escape_compress_blocks: int = 0
+    escape_overflow_blocks: int = 0
     # Wave 3 G4: size/time budget telemetry (backward compatible defaults).
     source_size_bytes: int = 0
     output_size_bytes: int = 0
@@ -242,6 +248,38 @@ def evaluate_rendered_pdf(
     tot_fb = sum(m.fallback_blocks for m in metrics)
     tot_oob = sum(m.width_oob_blocks for m in metrics)
     tot_ren = sum(m.rendered_glyph_collisions for m in metrics)
+
+    # Global type-scale telemetry: within-group size variance must be 0 by construction.
+    group_sizes: dict[str, list[float]] = {}
+    for p in eval_pages:
+        for b in p.blocks:
+            tr = b.typeset_result
+            if tr is None or b.locked or not tr.group_id or tr.escape:
+                # Escape blocks are documented exceptions (compression targets); counting
+                # them would make a healthy group look inconsistent.
+                continue
+            # Compare *scales*, not absolute pt: blocks in one group can have different
+            # source sizes, and their fitted pt legitimately differs.
+            scale = tr.target_scale
+            if scale is None:
+                scale = tr.fitted_font_size / max(float(b.style.font_size), 1.0)
+            group_sizes.setdefault(tr.group_id, []).append(float(scale))
+    group_var = 0.0
+    for sizes in group_sizes.values():
+        mean = sum(sizes) / len(sizes)
+        group_var = max(group_var, sum((v - mean) ** 2 for v in sizes) / len(sizes))
+    escape_compress = 0
+    escape_overflow = 0
+    for p in eval_pages:
+        for b in p.blocks:
+            tr = b.typeset_result
+            if tr is None or b.locked:
+                continue
+            if tr.escape == "compress":
+                escape_compress += 1
+            elif tr.escape == "overflow":
+                escape_overflow += 1
+
     src_bytes = _file_size_bytes(source_pdf)
     out_bytes = _file_size_bytes(output_pdf)
     return DocQAReport(
@@ -256,6 +294,10 @@ def evaluate_rendered_pdf(
         total_overflow_blocks=sum(m.overflow_blocks for m in metrics),
         total_fallback_blocks=tot_fb,
         min_font_scale=round(min_scale_all, 3),
+        scale_groups=len(group_sizes),
+        group_scale_variance=round(group_var, 6),
+        escape_compress_blocks=escape_compress,
+        escape_overflow_blocks=escape_overflow,
         source_size_bytes=src_bytes,
         output_size_bytes=out_bytes,
         size_ratio=round(out_bytes / max(src_bytes, 1), 3),

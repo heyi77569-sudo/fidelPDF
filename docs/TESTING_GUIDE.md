@@ -18,7 +18,7 @@
 
 ---
 
-## 二、自动化单元测试与集成测试套件（88 个测试函数 / 96 个执行用例）
+## 二、自动化单元测试与集成测试套件（153 个测试函数 / 161 个执行用例）
 
 ### 2.1 一键全量与分层运行命令
 
@@ -39,7 +39,7 @@ pytest tests/test_e2e_render_and_api.py -v
 pytest -k "underline or fill_blank or multilang" -v
 ```
 
-### 2.2 测试文件覆盖矩阵（共 8 个文件、88 个测试函数 / 96 个收集用例）
+### 2.2 测试文件覆盖矩阵（共 13 个文件、153 个测试函数 / 161 个收集用例）
 
 | 测试文件 | 函数 / 用例数 | 核心验证范围 |
 | :--- | :---: | :--- |
@@ -51,6 +51,11 @@ pytest -k "underline or fill_blank or multilang" -v
 | [test_milestone3_ocr_inpaint.py](../tests/test_milestone3_ocr_inpaint.py) | 18 / 18 | OCR 前景/背景色；扫描件 E2E；无梳齿交错与表单对齐；旋转行高与噪声过滤；`ocr_line_bboxes` 无涂抹表格填色；左栏不侵占头像；右框向左借宽与标题底距；字体统一；手写签名锁定；代词纠正与填空横线桥接擦除；红章顶层回盖与拍照纠偏去阴影；**半圆骑缝章提取回盖、拍照梯形四点透视矫正、可插拔 `LaMa` ONNX 与 TELEA 回退** |
 | [test_e2e_render_and_api.py](../tests/test_e2e_render_and_api.py) | 12 / 12 | `mono`/`dual_side`/`dual_alt` 三模态+加密导出、非零 MediaBox 与页内 `/Link` 重映射；FastAPI 上传/SSE/IR增量更新/锁定重剥离/单页重译与术语表 CRUD；PDFium 并发渲染无崩溃；Web 端 HTML 对齐端到端；25 页分批解析与 GC 回收；`qa_gate` 体积比/耗时遥测；`PDF.js` 矢量渲染与 UI 契约；**历史任务列表/物理粉碎删除/24h TTL 自动清理与 F5 刷新状态恢复** |
 | [test_golden_benchmark.py](../tests/test_golden_benchmark.py) | 3 / 8 | 6 场景 Golden 合成基准（双栏公式/表框下划线/90°非零MediaBox/跨页续段/红章扫描/倾斜阴影拍照）及 CLI `--strict` 预算门禁 |
+| [test_type_scale_solver.py](../tests/test_type_scale_solver.py) | 13 / 13 | 全局字号求解：源字号 rank 聚类、分位选择与 PAVA 保序、表格数字列 `passthrough` / 离群提升 / `unify`、可读性下限、归一化幂等、`legacy/global` 引擎开关、逃逸压缩后自愈、文档级跨页一致 |
+| [test_translation_quality_fixes.py](../tests/test_translation_quality_fixes.py) | 9 / 9 | Q1 CJK 断行禁则（行首标点/行尾开括号）与拉丁零回归；Q2 术语表强制校验（缺失/命中/大小写/源未命中）；Q3 上标 run 识别、`{{KEEP_n}}` 原子透传与缩放测宽 |
+| [test_writeback_fixes.py](../tests/test_writeback_fixes.py) | 9 / 9 | D3 token 显式偏移（重复行/空白折叠/span 切段）；D1 真实 ascender 与基线位置；D9 压缩 prompt 框尺寸/术语/语义护栏、术语违规拒绝、压缩元数据往返；`FIDELPDF_LAYOUT_ENGINE=global` 全链路开关 |
+| [test_review_fixes.py](../tests/test_review_fixes.py) | 15 / 15 | 两轮外部评审回归：上标按行检测与 rise 上限、旋转上标抬升、ASCII `%` 禁则、末行单标点悬挂、软断词偏移与真实连字符误跳、术语词边界与重译软接受、表格行高/合并单元格、同 rank 角色独立缩放、PAVA 不击穿 floor、缓存键含 token 负载 |
+| [test_ab_benchmark.py](../tests/test_ab_benchmark.py) | 3 / 3 | A/B 基准：空语料优雅返回、报告/PDF/图片产出、调试叠加图渲染；输出文件名按路径哈希去重（中文同名 PDF 不再互相覆盖） |
 
 ---
 

@@ -143,3 +143,127 @@
    - **幻觉占位符净除**：`shorten_text_with_llm` 在源文无占位符时显式禁生 `{{KEEP_n}}`，`strip_unknown_keep_tokens` 与 `expand_display_tokens` 全链路剥离源文未定义的孤立 `{{KEEP_n}}`。
    - **混排主体字体统一**：`_build_lines_from_chars` 在 CJK 与西文回退字体（如 `LiberationSerif`）同行混排时优先继承 CJK 主体字体族（`sans`/`serif`），消除列表项字体跳变。
    - **行内小图标避障、同行整行下推与弹性顺移**：`pass1` 将 `>= 8x8pt` 图标/头像纳入 `PageIR.image_blocks` 障碍物（保持 `>= 80pt` 分诊阈值不变）；`_detect_and_expand_right_aligned_columns` 增加紧凑右界与左界众数护栏；`_elastic_push_down` 对同行多字段元素整行同步下移，`_try_nudge_right_row_sibling` 在不跨越图标的前提下将同行右邻角色标签推向右侧空白，避免多语种长标题换行挤压。
+
+---
+
+## 十二、Wave 6：全局字号一致性求解（Global Type Scale Solver）
+
+> 设计规格：[TYPE_SCALE_SOLVER.md](./TYPE_SCALE_SOLVER.md)。本项吸收原清单中的 **D6（表格行字号不齐）**，并与 **D9（压缩兜底）** 打通。
+
+1. **问题：翻译后同角色块字号互不相同**
+   - **现象**：同一页正文出现 12 / 10 / 8pt 混排；同一张表格六种字号；序号列被单独压到 4.96pt；同一级标题在第 1 页与第 5 页大小不同。
+   - **根因**：Pass 7 是「逐块贪心 + 粗粒度阶梯（0.95/0.92/0.88…）+ 表格行取中位数」，块与块之间没有任何全局约束；且自动扩框后每块都「刚好放得下」，归一化缺少测量基准。
+   - **方案**：把字号从「局部试错结果」提升为「全局约束变量」，Pass 7 拆成 **Measure → Solve → Commit → Verify** 四阶段。
+
+2. **新增 `src/fidelpdf/layout/`（`types` / `measure` / `groups` / `solve` / `engine`）**
+   - **Measure**：对每块二分求最大可行缩放 `m_b`（12 步，精度 `1e-3`），复用 `_wrap_and_measure` 的 HarfBuzz 真宽，保证「测 = 画」；测量基准为新增的 `BlockIR.intent_bbox`（首次排版前捕获，后续自动扩框不污染）。
+   - **Groups**：按「源字号聚类名次 × 排版角色」分组；表格单元格额外做意图判定——整列为数字/编号的走 `passthrough`（`scale=1.0` 原样保留），单列离群（表内同 rank `< 2` 且与列众数差 `> 15%`）提升到表格主体 rank，`FIDELPDF_TABLE_SIZE_POLICY=unify` 时整表统一 rank。
+   - **Solve**：组 scale 取组内 `m_b` 的 `q` 分位（默认 `0.9`，`1.0` 表示所有块都放得下），再用 **PAVA 保序回归** 保证「源字号越大，缩放不低于小字号」的层级单调；低于组 scale 的块标记 `escape`（`compress` / `overflow`），保留自身可行字号，**绝不溢出、绝不把整行拖到 4.96pt**。
+   - **Commit**：按解出的 scale 重新断行写回 `TypesetResult`，新增 `group_id` / `target_scale` / `escape` 三个可选字段；`pass9_writer.py` 一行不改。
+
+3. **配置与灰度（`config.py`）**
+   - `FIDELPDF_LAYOUT_ENGINE=legacy|global`（默认 `legacy`）、`FIDELPDF_FONT_SCALE_SYNC=off|page|doc`、`FIDELPDF_READABLE_FLOOR_RATIO=0.85`、`FIDELPDF_READABLE_FLOOR_PT=9.0`、`FIDELPDF_FONT_SCALE_TOLERANCE=0.10`、`FIDELPDF_FONT_SCALE_QUANTILE=0.9`、`FIDELPDF_TABLE_SIZE_POLICY=preserve|unify` 及三个代价参数。
+   - 预览 / 增量编辑 / 压缩循环统一走 `typeset_page_with_layout`；`pipeline.py` 的 Tier 4 压缩候选改读 `escape` 标记（与 D9 打通），压缩后重排重解。
+
+4. **质量门禁与回归（`qa_gate.py` / `tests/test_type_scale_solver.py`）**
+   - `DocQAReport` 新增 `scale_groups`、`group_scale_variance`、`escape_compress_blocks`、`escape_overflow_blocks`；组内方差恒为 0 由结构保证。
+   - 新增 13 个用例：rank 聚类、分位选择、PAVA 单调、表格 `passthrough` / 离群提升 / `unify`、可读性下限、归一化幂等、`legacy/global` 引擎开关、逃逸压缩后自愈、文档级跨页一致。
+   - 全量回归：既有 110 例 + 新增 13 例全部通过。
+
+---
+
+## 十三、Wave 7：CJK 断行禁则、术语强制与上标保留（Q1~Q3）
+
+> 对应 [TRANSLATION_QUALITY_ROADMAP.md](./TRANSLATION_QUALITY_ROADMAP.md) 的 P0 前三项。
+
+1. **Q1 CJK 断行禁则（`pass7_typesetter.py`）**
+   - **问题**：CJK 逐字断行，标点可落在行首（`，`、`。`、`）`），开括号可留在行尾（`（`、`「`），中文排版一眼看出是机器生成。
+   - **方案**：新增 `_CJK_NO_LINE_START` / `_CJK_NO_LINE_END` 两个禁则集合与 `_apply_kinsoku` / `_apply_kinsoku_str`：断行后把行首禁则字符**回挂**到上一行（悬挂标点），把行尾开括号**下推**到下一行；仅当移动过才重算行宽，拉丁文本零影响。`_wrap_and_measure` 与 `_wrap_spans` 双路径均接入。
+
+2. **Q2 术语表强制校验（`pass6_translator.py` / `errors.py`）**
+   - **问题**：glossary 只拼进 prompt，模型可以无视；同词多译无法拦截。
+   - **方案**：`validate_translation_detail(..., glossary=...)` 新增输出侧校验——源块命中术语且译文缺失对应译词即判失败，重试提示明确要求「使用文档术语表」；两次重试仍缺失时**软接受**并打 `WARN_TERM_MISS`（避免把源语言原文塞回目标文档）。
+
+3. **Q3 上标 / 脚注标记保留（`pass4_guard.py` / `pass7` / `pass9` / `ir/schema.py`）**
+   - **问题**：`_merge_superscript_bands` 只把上标带合并进父行，字号与基线提升信息丢失，译后 `H₂O`、`[1]` 全部变成行内普通数字。
+   - **方案**：Pass 4 `_superscript_runs` 按「字号 ≤ 主字号 88% 且基线上移 ≥ 15% 主字号」识别短上标 run，以 `kind="superscript"` 的 `ProtectedToken` 逐字定位替换为 `{{KEEP_n}}`（模型无法移动/翻译）；Pass 7 将其作为原子 token 测宽（`size_ratio` 缩放），Pass 9 按 `size_ratio` 缩小字号、按 `rise_ratio` 上移基线写回。`ProtectedToken` 新增 `size_ratio` / `rise_ratio` 可选字段，向后兼容。
+
+4. **回归与用例（`tests/test_translation_quality_fixes.py`）**
+   - 新增 9 例：CJK 禁则行首/行尾、拉丁零回归、术语缺失/命中/大小写/源未命中、Pass 4 上标识别、`{{KEEP_n}}` 原子透传、上标测宽。
+   - 全量回归：132 例全部通过。
+
+---
+
+## 十四、Wave 8：回贴链路 D1 / D3 / D9 收口
+
+> 对应 [WRITEBACK_FIX_BACKLOG.md](./WRITEBACK_FIX_BACKLOG.md) 三项遗留待办。
+
+1. **D3 spans 行首定位改用显式偏移（`pass9_writer.py`）**
+   - **问题**：按行 `dst_text.find(probe)` 反查行首，重复行/多空格/换行会漂移，粗体与颜色串行。
+   - **方案**：`_align_token_offsets` + `_locate_token` 按「跳过连续空白、逐字符匹配」一次性对齐每个 token 的字符偏移（`{{KEEP_n}}` 走精确 `find`），`_split_by_style` 改用该偏移；移除 `dst_cursor` 累加启发式。
+
+2. **D1 基线锚定改用真实 ascender（`fonts/embedder.py` / `pass9_writer.py`）**
+   - **问题**：基线写死 `0.85 * fs`，CJK 与拉丁、serif 与 sans 混排时整体偏高/偏低 1~2pt。
+   - **方案**：`EmbeddedFontHandle` 暴露子集字体 `ascent_em` / `descent_em`；Pass 9 三个 `valign` 分支与竖排分支统一用 `fs * ascent_em`，handle 缺失时回退 0.85。
+
+3. **D9 压缩提示词与两轮闭环（`pass6_translator.py` / `pipeline.py` / `ir/schema.py`）**
+   - **问题**：缩句只给字符数上限，模型不知道框尺寸与术语；压完不复测，经常二次溢出；且不可回滚。
+   - **方案**：`shorten_text_with_llm` 新增 `box_w / box_h / font_size / glossary`，prompt 注入「框尺寸 + 术语表 + 不得增删事实/专名」；pipeline 改为「压缩 → 复测 → 收紧 15% 字数再压」两轮闭环；`BlockIR` 新增 `dst_text_origin` / `llm_compressed` 支持对比与回滚。
+
+4. **全局引擎开关验证（`tests/test_writeback_fixes.py`）**
+   - 新增 `test_global_engine_sets_group_ids`：`FIDELPDF_LAYOUT_ENGINE=global` 下走 `translate_pdf` 全链路，断言 IR 块带 `group_id` 且成品 PDF 落盘——**确认开关已实现，默认仍为 `legacy`**。
+   - 新增 9 例（偏移对齐/空白折叠/span 切段、真实 ascender、基线位置、压缩 prompt、术语违规拒绝、字段往返、全局开关）。
+   - 全量回归：**141 例全部通过**。
+
+---
+
+## 十五、Wave 9：Web 工作台全面重做（零构建单文件）
+
+1. **问题**：首屏是居中的大上传卡片，视觉层级混乱、信息密度低；顶栏控件平铺无分组，抽屉与检查器风格不统一。
+2. **方案**：
+   - **零构建单文件**：设计系统以手写 `<style>` 内联在 `static/index.html` 中，无 Node/npm/Tailwind CLI、无 CDN 运行依赖，离线可用；修改界面即改即生效。
+   - **顶栏重做**：品牌标识 + 文件胶囊 + 语言/预设/页码 + 主操作 + 缩放段控件 + 渲染开关 + 预警/历史/术语/导出，4 组之间用 `.tb-sep` 分隔，底部 2px 渐变进度条 + 呼吸状态灯。
+   - **移除首屏上传框**：工作区默认呈现左右双栏空态（原稿视图 / 译文活画布占位），只有整窗拖拽时才浮出导入层（`#dropzone.dragover`）；`#pdfFile` 仍保留在顶栏文件胶囊中。
+   - **统一设计系统**：深空点阵背景、玻璃拟态抽屉（`backdrop-filter`）、细滚动条、圆角控件、焦点环、悬浮/选中/锁定/告警四态；`<1100px` 单列、`<xl` 隐藏次要控件组。
+3. **兼容性**：全部既有 DOM id 与 JS 契约（PDF.js 矢量渲染与 PNG 回退、`spans` 预览、历史抽屉与 `localStorage` 恢复、术语表、inspector 微调）保持不变，仅重写 HTML/CSS 外壳。
+4. **回归**：141 例全部通过（含 3 个 HTML 契约用例）。
+
+---
+
+## 十六、Wave 10：外部评审 P0/P1/P2 缺陷修复
+
+1. **Q3 上标误判与基线飞天（P0）**
+   - **问题**：`_superscript_runs` 用整个 Block 的基线中位数，多行段落上半部分天然被判为上标；`rise_ratio` 相对段落中线，写回时飞出段落；`_char_positions` 查找失败回退到 0 会错替前文相同字符；旋转块未按文本上方向抬升。
+   - **修复**：改为**按行聚类**后相对同行基线与同行主体字号判定，`rise_ratio` 限制在 `0.15~0.70`；`_char_positions` 只做前向匹配、失败即跳过；Pass 9 旋转块按 `(sin_r, -cos_r)` 抬升。
+
+2. **S4 测量盒 / PAVA / 可读下限（P0）**
+   - **问题**：曲线测 `intent_bbox` 却用被扩框的 `layout_bbox` 提交；表格单元格 intent 只有单行高度，导致极小 `max_scale` 与假逃逸；PAVA 同 rank 跨 role 互相截断，且下压击穿 `floor_scale`。
+   - **修复**：提交阶段复用测量盒；表格单元格测量高度取「intent 与整行高度」的较大者；PAVA 改为**按 rank 取最小值 + 同 rank 角色等量平移**（保留角色差异），floor 作为硬约束最后生效。
+
+3. **D9 压缩闭环（P0）**
+   - **问题**：逃逸块用自身已缩小的 `fitted_font_size` 复测，压缩一轮即误判放得下；改写 `dst_text` 后未清空 `spans` 旧偏移。
+   - **修复**：新增 `TypesetResult.group_scale`，压缩按组目标字号复测；改写文本时清空所有 span 的 `dst_start/dst_end`，回退默认样式。
+
+4. **D3 / Q1 偏移与禁则残留（P2）**
+   - **修复**：行宽测量改用 `line_offsets[ti]`；软断词插入的 `-` 在定位时跳过；`_wrap_spans` 禁则后按真实 atom offset 重测宽；禁则移动后清除空行；从禁则集合移除 ASCII `%` 与重复的 `（`。
+
+5. **Q2 术语校验全链路（P2）**
+   - **修复**：缓存命中、`retranslate_block_text`、`retranslate_page_blocks`、`translate_flow` 全部传入 glossary；软接受（`WARN_TERM_MISS`）的译文不再写缓存；拉丁术语改用词边界匹配（`ion` 不再命中 `action`）。
+
+6. **S4 死配置 / 缓存 / 指标（P2）**
+   - **修复**：删除未读取的 `readability_lambda / compress_cost / overflow_cost`；`_CURVE_CACHE` 加锁并设 4096 上界，缓存键补 `protected_tokens` / `spans`；`group_scale_variance` 改统计 `target_scale` 而非 `fitted_font_size`。
+
+7. **前端与仓库卫生（P2）**
+   - **修复**：核心控件（目标语言、解析、缩放、框线）不再在窄屏隐藏，顶栏改为可换行；**移除 Tailwind/Node 工程，前端保持零构建单文件**；新增 `.gitattributes`（LF 归一）并把 `.run/` 加入 `.gitignore`。
+8. **第二轮复审（新引入回归）**
+   - **Q1**：禁则恢复 `while nxt`，末行单标点也会回挂（空行由既有清理删除）。
+   - **Q2**：`retranslate_page_blocks` 与 `translate_flow` 补 `soft_term_ok`；flow 循环改为「仅 ok 才缓存并 break，软接受作为兜底，三次都未 ok 才采用并打 `WARN_TERM_MISS`」。
+   - **S4**：`_enforce_hierarchy` 改回**按 role 的加权 PAVA**（floor 最后生效），既避免同 rank 跨 role 截断，也避免单点连坐；合并单元格仅单段落时放宽到 `cell_h`。
+   - **D3**：`_locate_token` 返回 `(start, end)`；遇到软断词插入的 `-` 直接跳过，不再向后搜索真实连字符（`self-check` 场景）。
+   - **D9**：`max_chars` 改用组目标字号、`_fits_now` 改用 `intent_bbox`。
+   - **P2**：缓存键补 token 负载；上标按行首锚点聚类；术语哈希统一 `_contains_term`；文档计数/环境变量数/窄屏分隔线同步。
+   - **回归**：新增 7 例，全量 **161 例通过**。
+
+9. **A/B 基准输出文件名冲突（工具链）**
+   - **问题**：`_safe_stem` 把中文文件名清成目录名，`01_tables_reports/成绩证明.pdf` 与 `01_tables_reports/绿茶.pdf` 输出同名，后跑的 PDF 覆盖前者，报告里只剩 5 页的绿茶。
+   - **修复**：stem 追加 8 位路径哈希，两份 PDF 产出独立 `*__armA/B.pdf` 与图片；新增 `test_ab_benchmark_stem_is_collision_free`。

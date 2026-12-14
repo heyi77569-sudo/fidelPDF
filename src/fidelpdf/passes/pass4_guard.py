@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import statistics
 from typing import Iterable, Optional
 
 from fidelpdf.errors import WARN_FONT_GARBLED_LOCKED
@@ -95,6 +96,87 @@ def _block_chars_from_page(blk: BlockIR, page_chars: list[CharMap]) -> list[Char
     return out
 
 
+def _char_positions(chars: list[CharMap], text: str) -> dict[int, tuple[int, int]]:
+    """Map each char to its [start, end) offset inside `text` (which Pass 3 built from them).
+
+    Chars are in reading order, so a forward `find` is exact. A char that cannot be found
+    forward is *skipped*: falling back to `find` from 0 would silently bind it to an earlier
+    identical character and corrupt the whole replacement.
+    """
+    pos_of: dict[int, tuple[int, int]] = {}
+    pos = 0
+    for ch in chars:
+        idx = text.find(ch.char, pos)
+        if idx < 0:
+            continue
+        pos_of[id(ch)] = (idx, idx + len(ch.char))
+        pos = idx + len(ch.char)
+    return pos_of
+
+
+def _superscript_runs(chars: list[CharMap]) -> list[tuple[list[CharMap], float, float]]:
+    """Find superscript/footnote runs **relative to their own text line**.
+
+    Clustering by baseline first is what makes multi-line paragraphs safe: the old
+    block-wide median baseline flagged the entire upper half of any paragraph as
+    superscript. Each run's rise is measured from its line baseline and clamped to a
+    plausible 0.15..0.70 em so a mis-detection can never fly off the page.
+    """
+    non_ws = [c for c in chars if not c.char.isspace()]
+    if len(non_ws) < 3:
+        return []
+    fs_med = statistics.median(c.font_size for c in non_ws)
+    if fs_med <= 0:
+        return []
+    tol = max(fs_med * 0.55, 2.5)
+    lines: list[list[CharMap]] = []
+    for ch in sorted(non_ws, key=lambda c: c.baseline_y):
+        # Anchor on the first char of the line, never the previous char: chaining against
+        # the previous baseline drifts in tight leading and can merge two lines.
+        if lines and abs(ch.baseline_y - lines[-1][0].baseline_y) <= tol:
+            lines[-1].append(ch)
+        else:
+            lines.append([ch])
+
+    sup_ids: set[int] = set()
+    metrics: dict[int, tuple[float, float]] = {}
+    for line in lines:
+        max_fs = max(c.font_size for c in line)
+        main = [c for c in line if c.font_size >= max_fs * 0.90]
+        if not main:
+            continue
+        line_fs = statistics.median(c.font_size for c in main)
+        line_by = statistics.median(c.baseline_y for c in main)
+        if line_fs <= 0:
+            continue
+        for ch in line:
+            rise = (line_by - ch.baseline_y) / line_fs
+            if ch.font_size <= line_fs * 0.88 and 0.15 <= rise <= 0.70:
+                sup_ids.add(id(ch))
+                metrics[id(ch)] = (round(ch.font_size / line_fs, 3), round(rise, 3))
+
+    runs: list[list[CharMap]] = []
+    cur: list[CharMap] = []
+    for ch in chars:
+        if id(ch) in sup_ids:
+            cur.append(ch)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+
+    out: list[tuple[list[CharMap], float, float]] = []
+    for run in runs:
+        run_txt = "".join(c.char for c in run)
+        if not run_txt.strip() or len(run_txt) > 24:
+            continue
+        size_ratio = statistics.median(metrics[id(c)][0] for c in run)
+        rise_ratio = statistics.median(metrics[id(c)][1] for c in run)
+        out.append((run, round(size_ratio, 3), round(rise_ratio, 3)))
+    return out
+
+
 def apply_pass4_guard(
     page_ir: PageIR,
     page_chars: list[CharMap],
@@ -134,10 +216,34 @@ def apply_pass4_guard(
             blk.locked = True
             continue
 
-        # 1) Inline math extraction (runs of >=1 math-font or math-op chars inside prose)
+        # 1) Superscript / footnote markers first: preserve the run verbatim as a token so
+        #    the model cannot move or translate it, and Pass 9 can raise it (Ts-equivalent).
         tokens: dict[str, ProtectedToken] = {}
         keep_idx = 0
         text = blk.raw_src_text
+        sup_runs = _superscript_runs(bchars)
+        if sup_runs and text:
+            pos_of = _char_positions(bchars, text)
+            for run, size_ratio, rise_ratio in reversed(sup_runs):
+                first = pos_of.get(id(run[0]))
+                last = pos_of.get(id(run[-1]))
+                if not first or not last:
+                    continue
+                start, end = first[0], last[1]
+                if start < 0 or end <= start:
+                    continue
+                run_txt = "".join(c.char for c in run)
+                key = f"{{{{KEEP_{keep_idx}}}}}"
+                tokens[key] = ProtectedToken(
+                    text=run_txt,
+                    kind="superscript",
+                    size_ratio=size_ratio,
+                    rise_ratio=rise_ratio,
+                )
+                text = text[:start] + key + text[end:]
+                keep_idx += 1
+
+        # 2) Inline math extraction (runs of >=1 math-font or math-op chars inside prose)
 
         math_runs: list[list[CharMap]] = []
         cur_run: list[CharMap] = []
@@ -171,7 +277,7 @@ def apply_pass4_guard(
             )
             text = text.replace(run_txt, key, 1)
 
-        # 2) Regex hard-element masking (avoid re-matching already inserted {{KEEP_n}} placeholders)
+        # 3) Regex hard-element masking (avoid re-matching already inserted {{KEEP_n}} placeholders)
         for kind, pat in all_rules:
             parts: list[str] = []
             pos = 0

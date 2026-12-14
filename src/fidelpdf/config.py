@@ -7,6 +7,52 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+@dataclass
+class LayoutConfig:
+    """Global type-scale solver knobs (docs/TYPE_SCALE_SOLVER.md §11).
+
+    `engine="legacy"` keeps the historical per-block auto-fit; `"global"` additionally
+    normalizes every style group onto one scale. Default stays legacy until A/B is clean.
+    """
+
+    engine: str = "legacy"
+    font_scale_sync: str = "page"
+    floor_ratio: float = 0.85
+    floor_pt: float = 9.0
+    tolerance: float = 0.10
+    quantile: float = 0.9
+    table_policy: str = "preserve"
+
+    @classmethod
+    def from_env(cls) -> "LayoutConfig":
+        load_dotenv_file()
+
+        def _float(name: str, default: float) -> float:
+            try:
+                return float(os.getenv(name, str(default)))
+            except (TypeError, ValueError):
+                return default
+
+        engine = (os.getenv("FIDELPDF_LAYOUT_ENGINE", "legacy") or "legacy").strip().lower()
+        if engine not in ("legacy", "global"):
+            engine = "legacy"
+        sync = (os.getenv("FIDELPDF_FONT_SCALE_SYNC", "page") or "page").strip().lower()
+        if sync not in ("off", "page", "doc"):
+            sync = "page"
+        table_policy = (os.getenv("FIDELPDF_TABLE_SIZE_POLICY", "preserve") or "preserve").strip().lower()
+        if table_policy not in ("preserve", "unify"):
+            table_policy = "preserve"
+        return cls(
+            engine=engine,
+            font_scale_sync=sync,
+            floor_ratio=min(1.0, max(0.5, _float("FIDELPDF_READABLE_FLOOR_RATIO", 0.85))),
+            floor_pt=max(4.0, _float("FIDELPDF_READABLE_FLOOR_PT", 9.0)),
+            tolerance=min(0.5, max(0.0, _float("FIDELPDF_FONT_SCALE_TOLERANCE", 0.10))),
+            quantile=min(1.0, max(0.0, _float("FIDELPDF_FONT_SCALE_QUANTILE", 0.9))),
+            table_policy=table_policy,
+        )
+
+
 def load_dotenv_file(dotenv_path: Path | None = None) -> dict[str, str]:
     """Read key=value pairs from .env without overriding explicit process environment vars."""
     loaded: dict[str, str] = {}

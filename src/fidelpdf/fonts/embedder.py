@@ -142,6 +142,10 @@ class EmbeddedFontHandle:
     upem: int
     font_dict: pikepdf.Dictionary
     default_widths_1000: dict[int, int]
+    # Baseline anchor: real (subset) hhea ascent/descent in em. Pass 9 uses these instead of
+    # the hard-coded 0.85 estimate so CJK and Latin fonts sit on the same baseline.
+    ascent_em: float = 0.85
+    descent_em: float = 0.2
 
     def shape_line(self, text: str, letter_spacing_em: float = 0.0) -> ShapedRun:
         return _shape_with_hb_font(self.hb_font, self.upem, text, letter_spacing_em)
@@ -276,4 +280,6 @@ def subset_and_embed_font(
         upem=sub_upem,
         font_dict=type0,
         default_widths_1000=widths_1000,
+        ascent_em=ascent / 1000.0,
+        descent_em=abs(descent) / 1000.0,
     )

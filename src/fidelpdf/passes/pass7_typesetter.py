@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import statistics
 from typing import Any, Callable, Optional
 
 from fidelpdf.errors import WARN_OVERFLOW
@@ -24,6 +25,8 @@ def expand_display_tokens(blk: BlockIR, raw_text: str) -> list[tuple[str, str]]:
         if tok is not None:
             if tok.kind == "inline_formula":
                 out.append(("formula", part))
+            elif tok.kind == "superscript":
+                out.append(("superscript", part))
             else:
                 out.append(("text", tok.text))
         elif _KEEP_TOKEN_RE.fullmatch(part):
@@ -38,8 +41,8 @@ def _tokenize_for_wrap(segments: list[tuple[str, str]]) -> list[tuple[str, str]]
     """Break text segments into wrappable atoms (words+trailing space or CJK chars), keeping formulas atomic."""
     atoms: list[tuple[str, str]] = []
     for kind, val in segments:
-        if kind == "formula":
-            atoms.append(("formula", val))
+        if kind in ("formula", "superscript"):
+            atoms.append((kind, val))
             continue
         # Split into runs: whitespace-delimited words, or individual CJK chars
         i = 0
@@ -64,6 +67,88 @@ def _tokenize_for_wrap(segments: list[tuple[str, str]]) -> list[tuple[str, str]]
     return atoms
 
 
+_CJK_NO_LINE_START = frozenset("，。、；：？！）〕］｝〉》」』】·…—～‰°℃’”％")
+_CJK_NO_LINE_END = frozenset("（〔［｛〈《「『【‘“[")
+
+
+def _atom_text(blk: BlockIR, kind: str, val: str) -> str:
+    if kind in ("formula", "superscript"):
+        tok = blk.protected_tokens.get(val)
+        return tok.text if tok else ""
+    return val
+
+
+def _first_glyph(blk: BlockIR, tokens: list[tuple[str, str]]) -> str:
+    for kind, val in tokens:
+        text = _atom_text(blk, kind, val)
+        if text:
+            return text[0]
+    return ""
+
+
+def _last_glyph(blk: BlockIR, tokens: list[tuple[str, str]]) -> str:
+    for kind, val in reversed(tokens):
+        text = _atom_text(blk, kind, val)
+        if text:
+            return text[-1]
+    return ""
+
+
+def _apply_kinsoku(blk: BlockIR, lines: list[list[tuple[str, str]]], max_moves: int = 6) -> bool:
+    """CJK 禁则：不让标点落在行首、开括号留在行尾。
+
+    Returns True when any token moved (so the caller knows to remeasure line widths).
+    """
+    moved_any = False
+    for i in range(len(lines) - 1):
+        cur, nxt = lines[i], lines[i + 1]
+        while nxt and nxt[0] == ("text", " "):
+            nxt.pop(0)
+        while cur and cur[-1] == ("text", " "):
+            cur.pop()
+        if not cur or not nxt:
+            continue
+        moved = 0
+        while nxt and moved < max_moves and _first_glyph(blk, nxt) in _CJK_NO_LINE_START:
+            cur.append(nxt.pop(0))
+            moved += 1
+        moved_any = moved_any or moved > 0
+        moved = 0
+        while len(cur) > 1 and moved < max_moves and _last_glyph(blk, cur) in _CJK_NO_LINE_END:
+            nxt.insert(0, cur.pop())
+            moved += 1
+        moved_any = moved_any or moved > 0
+    if moved_any:
+        lines[:] = [line for line in lines if line]
+    return moved_any
+
+
+def _apply_kinsoku_str(lines: list[list[tuple[str, int]]], max_moves: int = 6) -> bool:
+    """String-token variant of `_apply_kinsoku` used by the span-aware wrapper."""
+    moved_any = False
+    for i in range(len(lines) - 1):
+        cur, nxt = lines[i], lines[i + 1]
+        while nxt and nxt[0][0] == " ":
+            nxt.pop(0)
+        while cur and cur[-1][0] == " ":
+            cur.pop()
+        if not cur or not nxt:
+            continue
+        moved = 0
+        while nxt and moved < max_moves and nxt[0][0] and nxt[0][0][0] in _CJK_NO_LINE_START:
+            cur.append(nxt.pop(0))
+            moved += 1
+        moved_any = moved_any or moved > 0
+        moved = 0
+        while len(cur) > 1 and moved < max_moves and cur[-1][0] and cur[-1][0][-1] in _CJK_NO_LINE_END:
+            nxt.insert(0, cur.pop())
+            moved += 1
+        moved_any = moved_any or moved > 0
+    if moved_any:
+        lines[:] = [line for line in lines if line]
+    return moved_any
+
+
 def _measure_atom_width(
     spec: FontSpec,
     blk: BlockIR,
@@ -77,6 +162,12 @@ def _measure_atom_width(
         if tok and tok.bbox_size and len(tok.bbox_size) >= 1:
             return float(tok.bbox_size[0])
         return font_size * 1.5
+    if kind == "superscript":
+        tok = blk.protected_tokens.get(val)
+        text = tok.text if tok else ""
+        ratio = tok.size_ratio if tok and tok.size_ratio > 0 else 1.0
+        run = shape_text(spec, text, letter_spacing_em=letter_spacing_em)
+        return (run.total_advance_em / 1000.0) * font_size * ratio
     run = shape_text(spec, val, letter_spacing_em=letter_spacing_em)
     return (run.total_advance_em / 1000.0) * font_size
 
@@ -219,6 +310,18 @@ def _wrap_and_measure(
             cur_w += aw
     max_line_w = max(max_line_w, cur_w)
 
+    if _apply_kinsoku(blk, lines_tokens):
+        max_line_w = max(
+            (
+                sum(
+                    _measure_atom_width(spec, blk, k, v, font_size, letter_spacing_em)
+                    for k, v in line
+                )
+                for line in lines_tokens
+            ),
+            default=0.0,
+        )
+
     # Coalesce adjacent text atoms per line
     str_lines: list[str] = []
     tok_lines: list[list[str]] = []
@@ -226,7 +329,7 @@ def _wrap_and_measure(
         merged: list[str] = []
         buf: list[str] = []
         for k, v in line:
-            if k == "formula":
+            if k in ("formula", "superscript"):
                 if buf:
                     merged.append("".join(buf))
                     buf.clear()
@@ -375,32 +478,45 @@ def _wrap_spans(
     max_w = max(max_width, font_size * 1.2)
     space_w = _measure_atom_styled(blk, runs, " ", 0, font_size, letter_spacing_em)
 
-    lines_tokens: list[list[str]] = [[]]
+    lines_tokens: list[list[tuple[str, int]]] = [[]]
     cur_w = 0.0
     max_line_w = 0.0
     for atom, s, _e in atoms:
         if atom == " ":
             if lines_tokens[-1]:
-                lines_tokens[-1].append(" ")
+                lines_tokens[-1].append((" ", s))
                 cur_w += space_w
             continue
         aw = _measure_atom_styled(blk, runs, atom, s, font_size, letter_spacing_em)
         if lines_tokens[-1] and (cur_w + aw) > max_w * 1.01:
-            if lines_tokens[-1][-1] == " ":
+            if lines_tokens[-1][-1][0] == " ":
                 lines_tokens[-1].pop()
                 cur_w -= space_w
             max_line_w = max(max_line_w, cur_w)
-            lines_tokens.append([atom])
+            lines_tokens.append([(atom, s)])
             cur_w = aw
         else:
-            lines_tokens[-1].append(atom)
+            lines_tokens[-1].append((atom, s))
             cur_w += aw
     max_line_w = max(max_line_w, cur_w)
+
+    if _apply_kinsoku_str(lines_tokens):
+        # Remeasure with each atom's real character offset, not the style at offset 0.
+        max_line_w = max(
+            (
+                sum(
+                    _measure_atom_styled(blk, runs, atom, start, font_size, letter_spacing_em)
+                    for atom, start in line
+                )
+                for line in lines_tokens
+            ),
+            default=0.0,
+        )
 
     str_lines: list[str] = []
     tok_lines: list[list[str]] = []
     for line in lines_tokens:
-        merged = "".join(line).rstrip()
+        merged = "".join(atom for atom, _s in line).rstrip()
         tok_lines.append([merged] if merged else [""])
         str_lines.append(merged)
     return str_lines, tok_lines, max_line_w
@@ -1067,7 +1183,12 @@ def _fit_single_block(
     clearance_h = _vertical_clearance(page, blk)
     avail_w = _horizontal_clearance(page, blk)
     box_h = box_h_raw
-    if box_h_raw < orig_fs * 1.18:
+    if blk.table_cell_ref is not None:
+        # A table cell may use its full row height: the source text often occupies one short
+        # line of a taller row, and a translation that needs two lines should spend that
+        # space instead of shrinking the glyphs.
+        box_h = max(box_h_raw, clearance_h)
+    elif box_h_raw < orig_fs * 1.18:
         box_h = min(max(box_h_raw, orig_fs * 1.25), max(box_h_raw, clearance_h))
     bottom_gap = _min_bottom_gap(page, blk, orig_fs)
     min_gap = max(6.0, orig_fs * 0.42)
@@ -1240,13 +1361,17 @@ def _fit_single_block(
         warn = None
     else:
         avail_clear = max(box_h_raw, clearance_h)
-        if not _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w, avail_clear) and best_fs > 4.0:
-            cur_fs = max(4.0, best_fs - max(best_fs * 0.08, 0.3))
-            while cur_fs >= 4.0 - 1e-4:
-                t_fs = max(4.0, cur_fs)
+        # The anti-overlap fallback must not undercut the readability floor `min_fs` that
+        # every earlier stage respects. It used to hard-code 4.0pt, so a cell that no stage
+        # could fit ended up at 4.0-5.0pt while its neighbours stayed at 10pt.
+        hard_floor = max(min_fs, 4.0)
+        if not _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w, avail_clear) and best_fs > hard_floor:
+            cur_fs = max(hard_floor, best_fs - max(best_fs * 0.08, 0.3))
+            while cur_fs >= hard_floor - 1e-4:
+                t_fs = max(hard_floor, cur_fs)
                 lines_e, tok_e, lw_e = _wrap_and_measure(blk, spec, text, t_fs, -0.035, eff_w, allow_word_break=allow_break)
                 best_fs, best_lh, best_ls, best_lines, best_tok, best_lw = t_fs, 1.02, -0.035, lines_e, tok_e, lw_e
-                if _fits_box(len(lines_e), lw_e, t_fs, 1.02, eff_w, avail_clear) or t_fs <= 4.0 + 1e-4:
+                if _fits_box(len(lines_e), lw_e, t_fs, 1.02, eff_w, avail_clear) or t_fs <= hard_floor + 1e-4:
                     break
                 cur_fs -= max(orig_fs * 0.06, 0.35)
         warn = WARN_OVERFLOW
@@ -1262,6 +1387,11 @@ def typeset_page(
 ) -> None:
     if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
         return
+    # Capture the intent box before any auto-fit expansion; the global scale solver measures
+    # feasibility against it (see docs/TYPE_SCALE_SOLVER.md §2.1).
+    for blk in page.blocks:
+        if blk.intent_bbox is None and len(blk.layout_bbox) >= 4:
+            blk.intent_bbox = [float(v) for v in blk.layout_bbox[:4]]
     unlocked_by_y = sorted(
         (b for b in page.blocks if not b.locked),
         key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]),
@@ -1301,20 +1431,69 @@ def typeset_page(
                 row_blocks.setdefault(key, []).append(blk)
 
     for blks in row_blocks.values():
-        if len(blks) < 2:
-            continue
-        min_fs = min(b.typeset_result.fitted_font_size for b in blks if b.typeset_result)
+        per_cell: dict[str, list[BlockIR]] = {}
         for b in blks:
-            if b.typeset_result and b.typeset_result.fitted_font_size > min_fs + 0.05 and not (b.user_edited and b.custom_font_size):
+            per_cell.setdefault(b.table_cell_ref or "", []).append(b)
+        # A cell's paragraphs move together: give every paragraph in one cell the tightest
+        # size that cell needs, so a numbered list (eight note lines in a merged cell) is
+        # evenly set instead of mixing 6.9pt and 9pt down the list.
+        cell_fs: dict[str, float] = {}
+        for cid, group in per_cell.items():
+            sizes = [b.typeset_result.fitted_font_size for b in group if b.typeset_result]
+            if sizes:
+                cell_fs[cid] = min(sizes)
+        if not cell_fs:
+            continue
+        # Side-by-side cells sync to their *median*, not their minimum: taking the minimum
+        # let one pathological cell drag the whole row down (a 27pt "Serial Number" header
+        # shrank its entire row to 4.96pt while the next row stayed at 10pt, so one table
+        # showed six different sizes down its length).
+        # A table row is only as readable as its tightest cell: a cell whose translation
+        # needs two lines in a one-line row must pull the row down, or its text spills into
+        # the row below. (`_collapse_thin_gaps` removed the 3.8pt phantom columns that used
+        # to make this rule shrink whole rows to 4.96pt, so the minimum is safe again.)
+        single_cell_sizes = [fs for cid, fs in cell_fs.items() if len(per_cell[cid]) == 1]
+        row_fs = statistics.median(single_cell_sizes) if single_cell_sizes else None
+        if row_fs is not None:
+            # Never sync below the readability floor the single-block fitter already
+            # respects (`min_fs` in _fit_single_block); below this a cell is better left
+            # overflowing than unreadable.
+            orig_fs = statistics.median([max(b.style.font_size, 4.0) for b in blks])
+            row_fs = max(row_fs, max(orig_fs * 0.65, min(6.0, orig_fs)))
+        for cid, group in per_cell.items():
+            # A multi-paragraph cell keeps its own (tighter) target; raising it to the row
+            # median would re-wrap its paragraphs into overflow.
+            target = cell_fs[cid] if len(group) > 1 or row_fs is None else row_fs
+            for b in group:
+                if not b.typeset_result or abs(b.typeset_result.fitted_font_size - target) <= 0.05:
+                    continue
+                if b.user_edited and b.custom_font_size:
+                    continue
                 txt = b.dst_text if b.dst_text is not None else b.src_text
                 plain = "".join(v for k, v in expand_display_tokens(b, txt) if k == "text")
                 spec = resolve_font(b.style.font_family, b.style.is_bold, b.style.is_italic, plain or txt)
                 bw = max(b.layout_bbox[2] - b.layout_bbox[0], 10.0)
                 ls = b.typeset_result.letter_spacing
-                lines, tok_lines = wrap_block_lines(b, spec, txt, min_fs, ls, bw)
-                b.typeset_result.fitted_font_size = round(min_fs, 2)
+                lines, tok_lines = wrap_block_lines(b, spec, txt, target, ls, bw)
+                box_h = max(b.layout_bbox[3] - b.layout_bbox[1], 4.0)
+                needed_h = _needed_height(len(lines), target, max(b.style.line_height, 1.05))
+                if needed_h > box_h * 1.05 and b.typeset_result.fitted_font_size < target:
+                    # Raising this cell to the row size would push its text into the row
+                    # below. Evenness is worth a lot, but never at the cost of overlapping
+                    # rows, so this cell keeps the smaller size it actually fitted at.
+                    if WARN_OVERFLOW not in b.warnings:
+                        b.warnings.append(WARN_OVERFLOW)
+                    continue
+                b.typeset_result.fitted_font_size = round(target, 2)
                 b.typeset_result.lines = lines
                 b.typeset_result.line_tokens = tok_lines
+                # A cell that no longer fits at the row size is reported, not silently
+                # absorbed: the QA gate counts these and a reviewer can widen the column.
+                if needed_h > box_h * 1.05:
+                    if WARN_OVERFLOW not in b.warnings:
+                        b.warnings.append(WARN_OVERFLOW)
+                else:
+                    b.warnings = [w for w in b.warnings if w != WARN_OVERFLOW]
 
     _compact_vertical_flow(page)
 
@@ -1443,11 +1622,35 @@ def _compact_vertical_flow(page: PageIR) -> None:
         curr.layout_bbox[3] = new_y1
 
 
+def typeset_page_with_layout(page: PageIR) -> None:
+    """Run the per-block fitter, then the optional page-scope scale normalizer.
+
+    The live preview and the incremental edit paths use this so the canvas matches the
+    exported PDF whenever `FIDELPDF_LAYOUT_ENGINE=global`.
+    """
+    from fidelpdf.config import LayoutConfig
+
+    typeset_page(page)
+    cfg = LayoutConfig.from_env()
+    if cfg.engine == "global" and cfg.font_scale_sync != "off":
+        from fidelpdf.layout.engine import normalize_page
+
+        normalize_page(page, cfg)
+
+
 def run_pass7_typeset(
     ir: IRDocument,
     shorten_cb: Optional[Callable[[BlockIR, int], Optional[str]]] = None,
+    engine: Optional[str] = None,
 ) -> IRDocument:
-    """Run Pass 7 AdaptiveTypesetter across all pages."""
+    """Run Pass 7 AdaptiveTypesetter across all pages, then the global scale solver."""
+    from fidelpdf.config import LayoutConfig
+
+    cfg = LayoutConfig.from_env()
     for page in ir.pages:
         typeset_page(page, shorten_cb=shorten_cb)
+    if (engine or cfg.engine).lower() == "global" and cfg.font_scale_sync != "off":
+        from fidelpdf.layout.engine import normalize_document
+
+        normalize_document(ir, cfg)
     return ir

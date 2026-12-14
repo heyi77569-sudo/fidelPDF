@@ -64,13 +64,34 @@ FIDELPDF_DISABLE_THINKING=1
 FIDELPDF_VISION_OCR=1
 FIDELPDF_VISION_LAYOUT=1
 FIDELPDF_EMBEDDED_IMAGE_OCR=1
+
+# 可选：全局字号一致性求解（docs/TYPE_SCALE_SOLVER.md）
+# legacy = 逐块自动适配（默认）；global = 同角色组共享一个缩放比
+FIDELPDF_LAYOUT_ENGINE=legacy
+FIDELPDF_FONT_SCALE_SYNC=page          # off | page | doc
+FIDELPDF_READABLE_FLOOR_RATIO=0.85
+FIDELPDF_READABLE_FLOOR_PT=9.0
+FIDELPDF_FONT_SCALE_QUANTILE=0.9       # 1.0 = 所有块都放得下（最保守）
+FIDELPDF_TABLE_SIZE_POLICY=preserve    # preserve | unify
 ```
 
 ---
 
-## 四、服务启动与生产部署方案
+## 四、前端工作台（零构建单文件）
 
-### 4.1 命令行批处理与本地 Web 工作台
+工作台是单文件 `src/fidelpdf/server/static/index.html`，**内联全部 CSS/JS**：无 Node.js、无 npm、无构建步骤，拷贝仓库即可离线运行。
+
+- 设计系统由文件内的 `<style>` 手写维护（设计令牌、组件、动画、响应式断点）；
+- 不需要 `frontend/` 工程，也不依赖 Tailwind CLI / 任何 CDN；
+- 修改界面 = 直接改 `index.html`，刷新页面即生效。
+
+> 运行期唯一的外部加载是 PDF.js：按「本地 `pdf.mjs` → jsdelivr」两级尝试，失败自动回退 PNG 底图。
+
+---
+
+## 五、服务启动与生产部署方案
+
+### 5.1 命令行批处理与本地 Web 工作台
 
 ```bash
 # 1. 启动本地 Web 双栏微调工作台
@@ -85,7 +106,7 @@ fidelpdf render --workspace ./workspace/demo --lang zh --mode dual_side -o outpu
 
 *(Windows 注意事项：在沙箱/无事件循环权限环境运行异步或 `serve` 服务时，请使用普通本机终端直接启动进程，确保本地回环 `127.0.0.1:8000` 端口对外可达。)*
 
-### 4.2 Linux `systemd` 守护进程示例
+### 5.2 Linux `systemd` 守护进程示例
 
 ```ini
 [Unit]
@@ -104,7 +125,7 @@ RestartSec=3
 WantedBy=multi-user.target
 ```
 
-### 4.3 Docker 容器化部署（纯 CPU）
+### 5.3 Docker 容器化部署（纯 CPU）
 
 ```dockerfile
 FROM python:3.12-slim
@@ -124,7 +145,7 @@ docker build -t fidelpdf:latest .
 docker run -d --name fidelpdf -p 8000:8000 --env-file .env -v fidelpdf_ws:/data/workspace fidelpdf:latest
 ```
 
-### 4.4 Nginx 反向代理 SSE 关键配置
+### 5.4 Nginx 反向代理 SSE 关键配置
 
 `/api/v1/jobs/{job_id}/events` 使用 Server-Sent Events 推送逐页进度，代理层必须关闭响应缓冲并调大读取超时：
 
@@ -143,7 +164,7 @@ location / {
 
 ---
 
-## 五、运维与常见排错
+## 六、运维与常见排错
 
 - **工作区磁盘清理**：每个任务在 `workspace/{job_id}/` 下存有原稿、无字底板与 `_render_cache/*.png`，建议生产环境配置定时清理超过 24~72 小时的旧任务目录。
 - **单页翻译降级或超时**：检查 `FIDELPDF_LLM_TIMEOUT` 与网关限流策略，必要时将 `FIDELPDF_MAX_CONCURRENCY` 从 `8` 降至 `4`。

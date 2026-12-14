@@ -84,6 +84,7 @@ flowchart TD
 
 ### 3.4 Pass 4（`pass4_guard.py`）与 Pass 5（`pass5_clean_base.py`）
 - **Pass 4 保护守卫**：区分块级公式（`display_math` 锁定留白）与句内行内公式（`inline_formula` 随段剥离转私有 `Form XObject`）；正则锁定 URL、邮箱、型号料号（如 `XR-900`）、认证号、工程量值与非数量级货币为 `{{KEEP_n}}`；对含中文数量级（`万/亿/兆`）及普通数词放行交 Pass 6 做跨语种等价校验。
+  - **上标 / 脚注标记（Q3）**：`_superscript_runs` **按行聚类**后相对「同行基线 + 同行主体字号」识别短上标 run（字号 ≤ 88%、基线上移 0.15~0.70 em 且夹紧），以 `ProtectedToken(kind="superscript", size_ratio, rise_ratio)` 逐字定位替换为 `{{KEEP_n}}`；旋转块按 `(sin_r, -cos_r)` 抬升，Pass 9 按 `size_ratio` 缩小、`rise_ratio` 上移基线写回。
 - **Pass 5 矢量底板手术（`native_vector`）**：
   - 对未锁定区块执行精确 `-Width` `TJ` 切分，跨页共享 `Form XObject` 采用写时拷贝（CoW）隔离；
   - 通过 `_find_faux_bold_paint_ops` 自动置空 (`n`)：WPS/Word 矢量假粗体描边（含 `ca=0` / 多次重绘）、空心 Type3 轮廓字、以及 **`is_inline_underline_rect` 匹配的内联文本/超链接下划线**（严格保留表格框线、段落外通栏分割线、公式横线）；
@@ -107,6 +108,8 @@ flowchart TD
   - 强校验源文真实存在的 `{{KEEP_n}}` 占位符完整（支持字面量自动自愈回填），并通过 `strip_unknown_keep_tokens` 与渲染端兜底净除模型幻觉产生的孤立 `{{KEEP_n}}`；
   - 源侧过滤 OCR 常见代词误识（如 `1 am` / `1/We`），目标侧同时解析阿拉伯数字、`万/亿/兆` 与 `thousand/million/billion`、中文数词（`一~九百九十九`）、英文数词/序数词及字母粘连编号（如 `T2` → `2`）；
   - 若 2 次重试后所有 `{{KEEP_n}}` 完整、译文非空且不等于原文，仅存在软数字差异（`missing numeric value`），直接采纳译文而不再粗暴回退英文原文；仅在占位符缺失或请求彻底失败时回退原文并标记 `WARN_TRANSLATE_FALLBACK`。
+  - **术语表强制（Q2）**：`validate_translation_detail(..., glossary=...)` 校验「源块命中术语 → 译文必须包含对应译词」，缺失时带术语提示重试；两次仍缺失则软接受并标 `WARN_TERM_MISS`，绝不回退源语言。
+  - **压缩兜底（D9）**：`shorten_text_with_llm` 接收 `box_w/box_h/font_size/glossary` 并注入「不得增删事实/专名」护栏；pipeline 按「压缩 → 复测 → 收紧 15% 字数再压」两轮闭环，`BlockIR.dst_text_origin / llm_compressed` 支持对比与回滚。
 
 ### 4.2 Pass 7（`pass7_typesetter.py`）多语种自适应排版
 - **字形真宽测量**：使用 `uharfbuzz` 结合 `fonts/resolver.py`（跨 Windows / macOS / Linux Noto 字体解析）与系统通用回退链精确测宽，行内公式预留 `bbox_size` 行内盒；对含有效 `spans` 的区块（`_wrap_spans`）逐段切换粗斜字体变体测宽；对未锁定的 `writing_mode == "vertical"` 区块，支持 CJK 直排从右向左堆叠与译为拉丁文时自动 `rotation=90.0` 横排防溢出。
@@ -115,11 +118,15 @@ flowchart TD
   - 检测 `PageIR.image_blocks`（覆盖 `>= 8x8pt` 行内小图标、证件照及大图）障碍物，阻断水平借宽使译文压盖图标/人像/图表；对同行多字段标题行（`[公司/项目] [岗位] [日期]`）支持 `_try_nudge_right_row_sibling` 向右侧开放留白安全弹性顺移右邻标签，必要时通过 `_left_horizontal_clearance` 对右边缘窄框向左安全借宽；
   - 章节标题底部预留安全留白（`_min_bottom_gap`）；若段落向下溢出进入相邻空白安全区，通过 `_elastic_push_down` 联动下移后续浮动段落（单栏多字段同行元素整行同步下移防错行，在 `ocr_inpainted` 页面禁用下推以严守扫描底图边框）。
 - **多语种脚本舒适行距（`_script_leading_candidates`）**：按译文字符占比自动选择紧凑度档位——CJK/全角表意文字默认起始 `max(orig_lh, 1.48)`、RTL（阿语/希伯来语）与 Indic/东南亚复杂脚本 `max(orig_lh, 1.52)`、纯拉丁脚本 `max(orig_lh, 1.32)`；先尝试高可读性行距，仅在空间不足时逐步回落至 `1.05`。
+- **CJK 断行禁则（Q1）**：断行后对行首禁则标点（`，。、；：？！）` 等）执行悬挂、对行尾开括号（`（「『` 等）执行下推，仅移动过时重算行宽；拉丁脚本零影响。
 - **安全向上收紧（`_compact_vertical_flow`）**：在尊重 `_is_hard_anchor`、栏间距、同行兄弟对齐以及 `_has_vertical_barrier`（表格边框、`image_blocks`、`h_dividers` 水平分割线）的前提下，消除译文缩短后留下的异常大空行。
 - **自适应阶梯与微调优先级**：`舒适行距` → `字距微缩 (-0.03em)` → `等比缩字 (下限 max(orig_fs * 0.65, 6.0pt))` → `Tier 4 LLM 长度约束精炼`；手动改字号时 `custom_font_size=True` 严格锁定字号只重排断行，最终兜底标记 `WARN_OVERFLOW` 不丢字。
+- **全局字号一致性求解（`layout/`，`FIDELPDF_LAYOUT_ENGINE=global`）**：逐块自适应之后再做一次全局归一——按「源字号聚类名次 × 排版角色」分组，组 scale 取组内最大可行缩放 `m_b` 的高分位（默认 `0.9`），PAVA 保序保证「源字号大 → 缩放不小于小字号」；表格数字列 `passthrough` 原样保留、单列离群提升到表格主体 rank、`FIDELPDF_TABLE_SIZE_POLICY=preserve|unify` 可选。新增 `BlockIR.intent_bbox`（首次排版前的测量基准）与 `TypesetResult.group_id / target_scale / escape`，详见 [TYPE_SCALE_SOLVER.md](./TYPE_SCALE_SOLVER.md)。
 
 ### 4.3 Pass 8 & Pass 9（`pass8_subsetter.py` & `pass9_writer.py`）与 QA 门禁
 - **Pass 8 & 9**：`fontTools` 按全书实际用到字符集做最小化 `CIDFontType2` 子集并强制生成 `/ToUnicode CMap`（确保成品 100% 可复制/检索）；`pass9_writer.py` 输出按需 `DeviceCMYK`/`DeviceRGB` 矢量流、行内公式 `/Fm_xxx Do` 贴回，支持倾斜块（`abs(blk.rotation) > 1e-3`）多行按旋转基线法向推进、竖排 CJK（`writing_mode="vertical", rotation=0`）逐列从右向左/逐字从上向下写回，以及行内多样式 `spans` 分段切换粗斜字体子集与 `rg`/`k` 颜色；通过 `_mount_foreground_overlays` 在译文矢量流之后以 RGB + 灰度 `/SMask` Image XObject `/FidelFg{k}` 回盖红章；支持 `mono` / `dual_side` / `dual_alt` 三模态导出、目录 `outlines` 写回，以及通过 `_remap_annots` 重映射 `dual_side`（右栏 `/Rect` 右移 `+vw`）与 `dual_alt` 页内 `/Link` 注释及内部 `/Dest`、`/GoTo` 目标页。
+  - **D1 基线**：改用子集字体真实 `hhea.ascent`（`EmbeddedFontHandle.ascent_em`），CJK/拉丁/serif/sans 共用同一基线，缺失回退 `0.85em`。
+  - **D3 span 偏移**：`_align_token_offsets` 逐 token 计算精确字符偏移（跳过折叠空白、`{{KEEP_n}}` 精确匹配），替代 `dst_text.find(probe)` 启发式，重复行不再串位。
 - **自动化质量门禁（`qa_gate.py` & `fidelpdf qa`）**：`evaluate_rendered_pdf` 与 CLI `qa` 量化检查 6 项红线及体积/耗时预算：
   1. `total_ghost_chars == 0`（无双语幽灵残字）
   2. `total_layout_overlaps == 0`（无排版容器框碰撞）
@@ -163,7 +170,7 @@ workspace/{job_id}/
   - `GET / POST /api/v1/jobs`（历史任务列表与创建）、`DELETE /api/v1/jobs/{job_id}`（物理粉碎删除工作区，配合 `FIDELPDF_WORKSPACE_TTL_HOURS` 默认 24h 自动定时清理）、`GET /api/v1/jobs/{job_id}/events`（SSE 实时流）
   - `GET /source-pdf`、`GET /base-pdf?lang=`、`GET /pages/{page_index}/image?side=src|base&lang=&scale=`
   - `GET / PATCH /ir?lang=`（带 `ir_revision` 乐观锁，HTTP 409 冲突保护；锁块自动增量重剥离底板）、`POST /blocks/{block_id}/retranslate`、`POST /pages/{page_index}/retranslate`（单页绕缓存重译并清理失败告警）、`GET / PUT /glossary?lang=`（全书术语表读写）
-  - Web 前端（`index.html`）支持多语种下拉（`zh/en/de/ja/ko/fr/es/ru/ar`）、左侧 `PDF.js`（Apache-2.0）渐进矢量渲染与离线 PNG 回退（`#chkVectorLeft`）、居中拖拽上传区、3px 实时进度条、8 控制点（四角+四边）拉伸、行内富文本 `spans` 预览、可切换预警清单（点击跳转与按页重译）及侧边术语表抽屉
+  - Web 前端（`index.html`，零构建单文件：设计系统手写内联）支持多语种下拉（`zh/en/de/ja/ko/fr/es/ru/ar`）、左侧 `PDF.js`（Apache-2.0）渐进矢量渲染与离线 PNG 回退（`#chkVectorLeft`）、整窗拖拽导入（首屏不再展示上传卡片）、3px 实时进度条、8 控制点（四角+四边）拉伸、行内富文本 `spans` 预览、可切换预警清单（点击跳转与按页重译）及侧边术语表抽屉；顶栏按「文件胶囊 / 语言·预设·页码 / 缩放·渲染 / 预警·历史·术语·导出」四组分隔。
   - `POST /export`（`mono | dual_side | dual_alt`，支持 `slice_only`）、`GET /downloads/{filename}`
 - **环境变量总表**：
 

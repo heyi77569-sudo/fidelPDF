@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 import pikepdf
 import pypdfium2 as pdfium
 
-from fidelpdf.config import LLMConfig
+from fidelpdf.config import LLMConfig, LayoutConfig
 from fidelpdf.errors import (
     ERR_BLOCK_NOT_FOUND,
     WARN_OVERFLOW,
@@ -44,7 +44,7 @@ from fidelpdf.passes.pass6_translator import (
     run_pass6_translate,
     shorten_text_with_llm,
 )
-from fidelpdf.passes.pass7_typesetter import run_pass7_typeset, typeset_page
+from fidelpdf.passes.pass7_typesetter import run_pass7_typeset, typeset_page_with_layout
 from fidelpdf.passes.pass9_writer import run_pass9_write
 from fidelpdf.vision.layout_detector import detect_layout_pil, vision_layout_available
 from fidelpdf.vision.ocr_inpaint import (
@@ -403,7 +403,7 @@ class FidelPDFEngine:
             on_event("stage_changed", {"stage": "pass6_translate", "lang": target_lang})
 
         def _on_page(p_idx: int) -> None:
-            typeset_page(ir.pages[p_idx])
+            typeset_page_with_layout(ir.pages[p_idx])
             typeset_done_pages.add(p_idx)
             if on_event:
                 on_event(
@@ -424,13 +424,15 @@ class FidelPDFEngine:
         )
         for p_idx, page in enumerate(ir.pages):
             if p_idx not in typeset_done_pages:
-                typeset_page(page)
+                typeset_page_with_layout(page)
 
         run_shorten = (
             enable_tier4_shorten
             if enable_tier4_shorten is not None
             else getattr(provider, "model_name", "") != "mock-deterministic"
         )
+        layout_cfg = LayoutConfig.from_env()
+        global_layout = layout_cfg.engine == "global" and layout_cfg.font_scale_sync != "off"
         if run_shorten:
             cands: list[tuple[float, Any, Any, float, float]] = []
             for p in ir.pages:
@@ -443,37 +445,98 @@ class FidelPDFEngine:
                     if (cjk_cnt > 0 and len(b.dst_text) < 8) or (cjk_cnt == 0 and len(b.dst_text) < 18):
                         continue
                     tr = b.typeset_result
-                    if tr is None or tr.warning != WARN_OVERFLOW:
+                    if tr is None:
                         continue
-                    bh = max(b.layout_bbox[3] - b.layout_bbox[1], 8.0)
+                    if global_layout:
+                        # The global solver already decided which blocks need compression;
+                        # do not second-guess it with the legacy overflow heuristic.
+                        if tr.escape not in ("compress", "overflow"):
+                            continue
+                    elif tr.warning != WARN_OVERFLOW:
+                        continue
+                    bh = max((b.intent_bbox or b.layout_bbox)[3] - (b.intent_bbox or b.layout_bbox)[1], 8.0)
                     needed_h = len(tr.lines) * tr.fitted_font_size * tr.fitted_line_height
-                    if needed_h > bh * 1.20 or tr.fitted_font_size < b.style.font_size * 0.65:
+                    if global_layout or needed_h > bh * 1.20 or tr.fitted_font_size < b.style.font_size * 0.65:
                         cands.append((needed_h / bh, p, b, bh, needed_h))
             if cands:
                 cands.sort(key=lambda x: x[0], reverse=True)
                 sem = asyncio.Semaphore(max(1, max_conc))
                 touched_pages: set[int] = set()
 
+                def _fits_now(b_obj: Any, text: str, bh_v: float, fs_v: float, lh_v: float) -> bool:
+                    from fidelpdf.fonts.resolver import resolve_font
+                    from fidelpdf.passes.pass7_typesetter import (
+                        _needed_height,
+                        expand_display_tokens,
+                        wrap_block_lines,
+                    )
+
+                    plain = "".join(v for k, v in expand_display_tokens(b_obj, text) if k == "text")
+                    spec = resolve_font(
+                        b_obj.style.font_family,
+                        b_obj.style.is_bold,
+                        b_obj.style.is_italic,
+                        plain or text,
+                    )
+                    bw = max((b_obj.intent_bbox or b_obj.layout_bbox)[2] - (b_obj.intent_bbox or b_obj.layout_bbox)[0], 10.0)
+                    lines, _ = wrap_block_lines(b_obj, spec, text, fs_v, 0.0, bw)
+                    return _needed_height(len(lines), fs_v, lh_v) <= bh_v * 1.05
+
                 async def _shorten_one(p_obj: Any, b_obj: Any, bh_v: float, nh_v: float) -> None:
-                    dst_now = b_obj.dst_text or ""
-                    max_chars = max(10, int(len(dst_now) * min(0.75, bh_v / max(nh_v, 1.0))))
-                    async with sem:
-                        shortened = await shorten_text_with_llm(
-                            provider,
-                            b_obj.src_text,
-                            dst_now,
-                            target_lang,
-                            max_chars,
-                            protected_tokens=b_obj.protected_tokens,
-                        )
-                    if shortened and shortened != dst_now and len(shortened) < len(dst_now):
-                        b_obj.dst_text = shortened
+                    current = b_obj.dst_text or ""
+                    original = current
+                    tr0 = b_obj.typeset_result
+                    # Escape blocks keep their own (smaller) fitted size; the group target is
+                    # what compression has to satisfy, otherwise one round looks "fits" while
+                    # the solver still escapes.
+                    if tr0 is not None and tr0.group_scale:
+                        fit_fs = max(tr0.group_scale * float(b_obj.style.font_size), 4.0)
+                    else:
+                        fit_fs = tr0.fitted_font_size if tr0 else b_obj.style.font_size
+                    fit_lh = tr0.fitted_line_height if tr0 else max(b_obj.style.line_height, 1.05)
+                    box_w = max((b_obj.intent_bbox or b_obj.layout_bbox)[2] - (b_obj.intent_bbox or b_obj.layout_bbox)[0], 10.0)
+                    # Compress against the group target's height, not the escape block's
+                    # already-shrunk fitted height.
+                    target_needed = len(tr0.lines) * fit_fs * fit_lh if tr0 else nh_v
+                    max_chars = max(10, int(len(current) * min(0.75, bh_v / max(target_needed, 1.0))))
+                    # D9: compress -> re-measure -> compress again (at most two rounds).
+                    for _round in range(2):
+                        async with sem:
+                            shortened = await shorten_text_with_llm(
+                                provider,
+                                b_obj.src_text,
+                                current,
+                                target_lang,
+                                max_chars,
+                                protected_tokens=b_obj.protected_tokens,
+                                box_w=box_w,
+                                box_h=bh_v,
+                                font_size=fit_fs,
+                                glossary=ir.doc_meta.glossary,
+                            )
+                        if not shortened or shortened == current or len(shortened) >= len(current):
+                            break
+                        current = shortened
+                        if _fits_now(b_obj, current, bh_v, fit_fs, fit_lh):
+                            break
+                        max_chars = max(8, int(len(current) * 0.85))
+                    if current and current != original:
+                        if b_obj.dst_text_origin is None:
+                            b_obj.dst_text_origin = original
+                        b_obj.llm_compressed = True
+                        b_obj.dst_text = current
+                        # Rewriting the text invalidates the old span offsets; clearing them
+                        # makes Pass 7 fall back to the block's default style instead of
+                        # slicing the new text at stale positions.
+                        for span in b_obj.spans or []:
+                            span["dst_start"] = None
+                            span["dst_end"] = None
                         b_obj.warnings = [w for w in b_obj.warnings if w != WARN_OVERFLOW]
                         touched_pages.add(p_obj.page_index)
 
                 await asyncio.gather(*(_shorten_one(p, b, bh, nh) for _, p, b, bh, nh in cands[:20]))
                 for p_idx in sorted(touched_pages):
-                    typeset_page(ir.pages[p_idx])
+                    typeset_page_with_layout(ir.pages[p_idx])
 
         ws.save_lang_ir(target_lang, ir)
         return ir
@@ -545,6 +608,9 @@ class FidelPDFEngine:
             touched_pages.add(page.page_index)
             if "layout_bbox" in patch and isinstance(patch["layout_bbox"], list) and len(patch["layout_bbox"]) == 4:
                 blk.layout_bbox = [float(v) for v in patch["layout_bbox"]]
+                # A manual drag is the new intent; the solver must not re-measure against
+                # the box the auto-fitter expanded earlier.
+                blk.intent_bbox = [float(v) for v in blk.layout_bbox]
                 blk.user_edited = True
             if "dst_text" in patch and patch["dst_text"] is not None:
                 blk.dst_text = str(patch["dst_text"])
@@ -585,7 +651,7 @@ class FidelPDFEngine:
             base_pdf_updated = True
 
         for p_idx in touched_pages:
-            typeset_page(ir.pages[p_idx])
+            typeset_page_with_layout(ir.pages[p_idx])
 
         ws.save_lang_ir(target_lang, ir, expected_revision=expected_revision)
         return {
@@ -611,7 +677,7 @@ class FidelPDFEngine:
                     new_dst = await retranslate_block_text(provider, ir, blk.src_text, instruction=instruction)
                     blk.dst_text = new_dst
                     blk.user_edited = True
-                    typeset_page(page)
+                    typeset_page_with_layout(page)
                     ir.ir_revision += 1
                     ws.save_lang_ir(target_lang, ir)
                     return {"ir_revision": ir.ir_revision, "block": blk.model_dump(exclude=_UI_BLOCK_EXCLUDE)}
@@ -643,7 +709,7 @@ class FidelPDFEngine:
         max_conc = getattr(getattr(provider, "config", None), "max_concurrency", 8)
         await retranslate_page_blocks(ir, page, provider, instruction=instruction, max_concurrency=max_conc)
 
-        typeset_page(page)
+        typeset_page_with_layout(page)
         ir.ir_revision += 1
         ws.save_lang_ir(target_lang, ir)
         return {"ir_revision": ir.ir_revision, "page": serialize_page_for_ui(page)}

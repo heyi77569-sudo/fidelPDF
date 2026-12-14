@@ -177,18 +177,22 @@ def _build_lines_from_chars(
                     continue
                 if last_non_ws is not None and (not parts or not parts[-1].endswith(" ")):
                     fs_pair = max(ch.font_size, last_non_ws.font_size)
+                    # CJK writes without inter-word spaces, so a wide gap between two
+                    # ideographs is letter-spacing (a display title, a justified cell), never
+                    # a word break. Inserting one there produced "检 验 报 告" / "检验项 目".
+                    cjk_pair = _cjk_like(last_non_ws.char) and _cjk_like(ch.char)
                     if last_non_ws.advance_pt > 0:
                         adv_gap = ch.src_bbox[0] - (last_non_ws.src_bbox[0] + last_non_ws.advance_pt)
                         ink_gap = ch.src_bbox[0] - last_non_ws.src_bbox[2]
-                        if adv_gap > fs_pair * 0.16 and ink_gap > fs_pair * 0.22:
+                        if not cjk_pair and adv_gap > fs_pair * 0.16 and ink_gap > fs_pair * 0.22:
                             parts.append(" ")
                     else:
                         gap = ch.src_bbox[0] - last_non_ws.src_bbox[2]
-                        if gap > fs_pair * 0.32:
+                        if not cjk_pair and gap > fs_pair * 0.32:
                             parts.append(" ")
                 parts.append(ch.char)
                 last_non_ws = ch
-            text = "".join(parts).strip()
+            text = _normalize_cjk_spacing("".join(parts).strip())
             if not text:
                 continue
             non_ws = [c for c in seg if not c.char.isspace()] or seg
@@ -242,6 +246,29 @@ def _cluster_coords(vals: list[float], tol: float = 2.5) -> list[float]:
     return [sum(c) / len(c) for c in clusters]
 
 
+def _collapse_thin_gaps(coords: list[float], min_gap: float) -> list[float]:
+    """Merge neighbouring coordinates closer than `min_gap`.
+
+    Table borders are often drawn twice (a double rule, or one stroke per cell edge), leaving
+    two coordinates 3-4pt apart. Clustering alone keeps both, which fabricates a 3.8pt-wide
+    column that no glyph can fit in, so the typesetter shrinks the whole table to 6pt. A real
+    column is never narrower than a character, so anything below `min_gap` is one border.
+    """
+    if len(coords) < 2:
+        return list(coords)
+    out: list[float] = [coords[0]]
+    run: list[float] = [coords[0]]
+    for v in coords[1:]:
+        if v - run[-1] < min_gap:
+            run.append(v)
+        else:
+            out[-1] = sum(run) / len(run)
+            run = [v]
+            out.append(v)
+    out[-1] = sum(run) / len(run)
+    return out
+
+
 def _detect_table_grids(
     page_index: int,
     vectors: list[VectorSegment],
@@ -283,6 +310,10 @@ def _detect_table_grids(
 
         ys = _cluster_coords([s.y0 for s in comp_h], tol=2.5)
         xs = _cluster_coords([s.x0 for s in comp_v], tol=2.5)
+        # A double-ruled border leaves two coordinates a few points apart; keep only one
+        # boundary per real rule, or the table grows a column no glyph can fit in.
+        ys = _collapse_thin_gaps(ys, min_gap=8.0)
+        xs = _collapse_thin_gaps(xs, min_gap=8.0)
         if len(ys) < 2 or len(xs) < 2:
             continue
         if (xs[-1] - xs[0]) < 40.0 or (ys[-1] - ys[0]) < 14.0:
@@ -296,17 +327,42 @@ def _detect_table_grids(
             continue
         tbl_id = f"p{page_index}_tbl{len(grids) + 1}"
         cells: list[TableCell] = []
+
+        def _v_rule_present(x: float, y_top: float, y_bottom: float) -> bool:
+            """True when a vertical rule at `x` really spans this row.
+
+            A full rectangular grid assumes every column rule runs through every row. Real
+            tables merge cells: the row label `检验结论` spans two columns, so no rule exists
+            between them *in that row*. Treating it as two cells split the word across two
+            blocks (检|验 / 结|论) and squeezed it into one column's width.
+            """
+            for v in comp_v:
+                if abs(v.x0 - x) <= 2.5 and v.y0 <= y_top + 2.5 and v.y1 >= y_bottom - 2.5:
+                    return True
+            return False
+
         for r in range(rows):
-            for c in range(cols):
+            c = 0
+            while c < cols:
+                c_end = c
+                while c_end + 1 < cols and not _v_rule_present(xs[c_end + 1], ys[r], ys[r + 1]):
+                    c_end += 1
                 cells.append(
                     TableCell(
                         cell_id=f"{tbl_id}_r{r}_c{c}",
                         row=r,
                         col=c,
-                        bbox=[round(xs[c], 2), round(ys[r], 2), round(xs[c + 1], 2), round(ys[r + 1], 2)],
+                        colspan=c_end - c + 1,
+                        bbox=[
+                            round(xs[c], 2),
+                            round(ys[r], 2),
+                            round(xs[c_end + 1], 2),
+                            round(ys[r + 1], 2),
+                        ],
                         padding=[3.0, 5.0, 3.0, 5.0],
                     )
                 )
+                c = c_end + 1
         grids.append(
             TableGrid(
                 id=tbl_id,
@@ -591,6 +647,19 @@ def _cjk_like(ch: str) -> bool:
         or 0xFF00 <= code <= 0xFF60
         or 0xFFE0 <= code <= 0xFFE6
     )
+
+
+# A space between two ideographs is never word separation in CJK: typesetters insert it to
+# stretch a display title, and Word/WPS exports carry it over. Keeping it printed
+# "检 验 报 告" / "《绿茶 第 1 部分》" into the translated page.
+_INTER_CJK_SPACE_RE = re.compile(r"(?<=[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])[ \t]+(?=[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])")
+
+
+def _normalize_cjk_spacing(text: str) -> str:
+    """Drop spaces that sit between two CJK ideographs (letter-spacing artifacts)."""
+    if not text:
+        return text
+    return _INTER_CJK_SPACE_RE.sub("", text)
 
 
 def _char_offsets_in_text(lines: list[_TextLine], raw_text: str) -> dict[int, int]:
@@ -1399,9 +1468,18 @@ def rebuild_page_blocks(
             if not clines:
                 continue
             cw = max(cell.bbox[2] - cell.bbox[0], 10.0)
+            # Lines are split at every vertical rule, so a merged cell's word arrives as one
+            # fragment per column (检|验). Inside a single cell those fragments share a
+            # baseline and must be stitched back together, otherwise each character becomes
+            # its own block and the word is destroyed.
+            merged_cell = cell.colspan > 1
             groups = [[clines[0]]]
             for ln in clines[1:]:
-                if _should_merge_lines(groups[-1][-1], ln, cw):
+                prev = groups[-1][-1]
+                same_baseline = abs(ln.baseline_y - prev.baseline_y) <= max(
+                    min(ln.font_size, prev.font_size) * 0.45, 2.0
+                )
+                if _should_merge_lines(prev, ln, cw) or (merged_cell and same_baseline):
                     groups[-1].append(ln)
                 else:
                     groups.append([ln])

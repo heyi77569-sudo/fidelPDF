@@ -24,7 +24,9 @@ fidelpdf serve --host 127.0.0.1 --port 8000 --workspace-root ./workspace
 - **[PRD 差距审计与待办演进清单](./docs/PRD_GAP_AND_ROADMAP.md)**
   - 逐条对照原 PRD 梳理超前交付项、Phase 1 剩余待做项（G1~G8）、Phase 2 视觉深水区与 Phase 3 SaaS 商业化路线图。
 - **[测试流程与验收用例指南](./docs/TESTING_GUIDE.md)**
-  - 自动化单测矩阵（57 个测试函数 / 60 个执行用例）、`fidelpdf qa` 质量门禁命令以及 7 大真实场景手工验收 Case。
+  - 自动化单测矩阵（153 个测试函数 / 161 个执行用例）、`fidelpdf qa` 质量门禁命令以及 7 大真实场景手工验收 Case。
+- **[全局字号一致性求解（Type Scale Solver）](./docs/TYPE_SCALE_SOLVER.md)**
+  - 排版一致性设计：Measure → Solve（分位 + PAVA）→ Commit → Verify；表格数字列 passthrough、离群提升与 `preserve|unify` 策略；`FIDELPDF_LAYOUT_ENGINE=global` 灰度开关。
 - **[部署与运维指南](./docs/DEPLOYMENT.md)**
   - 字体依赖、ONNX 模型预热、`.env` 配置模板、`systemd` / Docker 部署与 Nginx SSE 反向代理配置。
 - **上游规划参考**：

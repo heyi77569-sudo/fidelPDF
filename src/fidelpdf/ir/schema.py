@@ -160,10 +160,15 @@ class StreamOpRef(BaseModel):
 
 class ProtectedToken(BaseModel):
     text: str
-    kind: Literal["model", "measurement", "url", "email", "cert", "currency", "inline_formula", "custom"] = "custom"
+    kind: Literal[
+        "model", "measurement", "url", "email", "cert", "currency", "inline_formula", "superscript", "custom"
+    ] = "custom"
     xobj_id: Optional[str] = None
     bbox_size: Optional[list[float]] = None
     baseline_offset: float = 0.0
+    # Superscript runs: rendered at `size_ratio * font_size` and raised by `rise_ratio` em.
+    size_ratio: float = 1.0
+    rise_ratio: float = 0.0
     src_op_refs: list[StreamOpRef] = Field(default_factory=list)
 
 
@@ -188,6 +193,12 @@ class TypesetResult(BaseModel):
     lines: list[str] = Field(default_factory=list)
     line_tokens: list[list[str]] = Field(default_factory=list)
     warning: Optional[str] = None
+    # Global type-scale solver (docs/TYPE_SCALE_SOLVER.md). Optional so IR written by the
+    # legacy engine round-trips unchanged and old workspaces still deserialize.
+    group_id: Optional[str] = None
+    target_scale: Optional[float] = None
+    group_scale: Optional[float] = None
+    escape: Optional[Literal["compress", "expand", "reflow", "overflow"]] = None
 
 
 class BlockIR(BaseModel):
@@ -199,6 +210,10 @@ class BlockIR(BaseModel):
     reading_order: int = 0
     src_bbox: list[float]
     layout_bbox: list[float]
+    # Pre-auto-fit box captured by Pass 7 on first run. The global type-scale solver
+    # measures feasibility against this box, otherwise every block would already fit (the
+    # legacy fitter expanded `layout_bbox` to make it so) and normalization could never fire.
+    intent_bbox: Optional[list[float]] = None
     ocr_line_bboxes: list[list[float]] = Field(default_factory=list)
     rotation: float = 0.0
     writing_mode: Literal["horizontal", "vertical"] = "horizontal"
@@ -207,6 +222,9 @@ class BlockIR(BaseModel):
     src_text: str = ""
     protected_tokens: dict[str, ProtectedToken] = Field(default_factory=dict)
     dst_text: Optional[str] = None
+    # D9: the pre-compression translation, kept so the workbench can compare/roll back.
+    dst_text_origin: Optional[str] = None
+    llm_compressed: bool = False
     style: BlockStyle = Field(default_factory=BlockStyle)
     spans: list[dict[str, Any]] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
