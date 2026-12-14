@@ -169,11 +169,89 @@ def resolve_source_lang(declared: str | None, texts: list[str] | tuple[str, ...]
     return detect_source_lang(texts) or "en"
 
 
+# --- paragraph direction (RTL / bidi, roadmap Q12) -----------------------------
+
+# RTL languages whose paragraphs default to right alignment.
+RTL_LANGS: frozenset[str] = frozenset({"ar", "he", "fa", "ur", "yi", "dv", "ps"})
+
+# UBA mirroring pairs (Unicode BidiMirroring.txt): a neutral bracket inside an RTL run is
+# rendered as its mirror image. Only the pairs that reach a translated paragraph matter.
+_RTL_MIRROR: dict[str, str] = {
+    "(": ")",
+    ")": "(",
+    "[": "]",
+    "]": "[",
+    "{": "}",
+    "}": "{",
+    "<": ">",
+    ">": "<",
+    "«": "»",
+    "»": "«",
+    "‹": "›",
+    "›": "‹",
+    "\u2039": "\u203a",
+    "\u203a": "\u2039",
+}
+
+_RTL_STRONG_RE = re.compile(
+    "[\u0590-\u05ff\u0600-\u06ff\u0700-\u074f\u0750-\u077f\u0780-\u07bf"
+    "\u07c0-\u07ff\u0800-\u083f\u0840-\u085f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]"
+)
+# Strong left-to-right letters (script-bearing, not digits). Digits are weak/EN and must not
+# flip a paragraph's base direction, which is why they are excluded here.
+_LTR_STRONG_RE = re.compile(
+    "[\u0041-\u005a\u0061-\u007a\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff"
+    "\u0530-\u058f\u10a0-\u10ff\u1e00-\u1eff\u2c60-\u2c7f\ua720-\ua7ff]"
+    "|[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff66-\uff9f]"
+)
+
+
+def is_rtl_lang(code: str | None) -> bool:
+    """True when the target language is written right-to-left."""
+    return _base_code(code) in RTL_LANGS
+
+
+def detect_direction(text: str) -> str:
+    """Paragraph base direction for `text`: ``"rtl"`` or ``"ltr"``.
+
+    Follows UBA rule P2/P3 -- the first *strong* character decides. Digits, whitespace and
+    punctuation are skipped so a paragraph opening with a number or a quote still gets the
+    direction of its letters. Text with no strong character at all is LTR (P3 default).
+    """
+    for ch in text or "":
+        if _RTL_STRONG_RE.match(ch):
+            return "rtl"
+        if _LTR_STRONG_RE.match(ch) or (ch.isalpha() and ord(ch) > 0x2FF):
+            return "ltr"
+    return "ltr"
+
+
+def mirror_rtl_punctuation(text: str) -> str:
+    """Mirror bracket characters for an RTL run (UBA mirroring, no nesting analysis)."""
+    if not text:
+        return text
+    return "".join(_RTL_MIRROR.get(ch, ch) for ch in text)
+
+
+def has_ltr_strong(text: str) -> bool:
+    """True when `text` contains a strong LTR letter (so its brackets are not mirrored).
+
+    Digits are deliberately excluded: ``"2.0"`` is weak/EN in UBA terms and must not stop
+    the surrounding RTL run from mirroring its own brackets.
+    """
+    return bool(_LTR_STRONG_RE.search(text or ""))
+
+
 __all__ = [
     "DEFAULT_TARGET_LANG",
+    "RTL_LANGS",
     "TARGET_LANG_NAMES",
+    "detect_direction",
     "detect_source_lang",
+    "has_ltr_strong",
     "is_cjk_target",
+    "is_rtl_lang",
+    "mirror_rtl_punctuation",
     "resolve_source_lang",
     "same_language",
     "target_language_name",

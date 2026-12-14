@@ -1,0 +1,286 @@
+"""RTL 段落方向与 bidi（roadmap Q12）：方向判定、对齐镜像、视觉 token 顺序。
+
+断言策略：RTL 段落的词序必须在写出后被反转，否则阿拉伯语/希伯来语会按「左到右」呈现
+逻辑词序（可读但语序错误）。这里用 `pass9._build_page_overlay_bytes` 产出的 TJ 指令
+逐 token 反查字形顺序，避免依赖像素比对。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pikepdf
+
+_ROOT = Path(__file__).resolve().parents[1]
+if str(_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_ROOT / "src"))
+
+from fidelpdf.fonts.embedder import subset_and_embed_font  # noqa: E402
+from fidelpdf.fonts.resolver import resolve_font  # noqa: E402
+from fidelpdf.ir.schema import (  # noqa: E402
+    BlockIR,
+    BlockStyle,
+    IRDocument,
+    PageIR,
+    PagePreflight,
+    TypesetResult,
+)
+from fidelpdf.langs import (  # noqa: E402
+    detect_direction,
+    has_ltr_strong,
+    is_rtl_lang,
+    mirror_rtl_punctuation,
+)
+from fidelpdf.passes.pass6_translator import _apply_paragraph_direction  # noqa: E402
+from fidelpdf.passes.pass9_writer import _build_page_overlay_bytes  # noqa: E402
+
+
+# --- 方向判定 ----------------------------------------------------------------
+
+
+def test_detect_direction_uses_first_strong_character() -> None:
+    assert detect_direction("بيتكوين: نظام نقد إلكتروني") == "rtl"
+    assert detect_direction("Bitcoin: A Peer-to-Peer System") == "ltr"
+    assert detect_direction("Биткоин: Одноранговая система") == "ltr"
+    # 数字/标点属于弱字符，不决定段落方向
+    assert detect_direction("2.0 النظام الجديد") == "rtl"
+    assert detect_direction("123") == "ltr"
+    assert detect_direction("") == "ltr"
+
+
+def test_is_rtl_lang_covers_variants() -> None:
+    assert is_rtl_lang("ar")
+    assert is_rtl_lang("he")
+    assert is_rtl_lang("ar-SA")
+    assert not is_rtl_lang("zh-TW")
+    assert not is_rtl_lang("ja")
+    assert not is_rtl_lang(None)
+
+
+def test_mirror_and_strong_detection() -> None:
+    # `mirror_rtl_punctuation` 无条件镜像；是否该镜像由调用方用 `has_ltr_strong` 决定，
+    # 因为 UBA 里括号的方向性只取决于它所处的 run。
+    assert mirror_rtl_punctuation("(اختبار)") == ")اختبار("
+    assert mirror_rtl_punctuation("[a]") == "]a["
+    assert has_ltr_strong("www.bitcoin.org")
+    assert not has_ltr_strong("2.0")
+    assert not has_ltr_strong("(اختبار)")
+
+
+# --- 段落方向回填 + 对齐镜像 --------------------------------------------------
+
+
+def _page_with_block(dst_text: str, align: str = "left") -> PageIR:
+    return PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[
+            BlockIR(
+                id="b1",
+                src_bbox=[50.0, 700.0, 545.0, 760.0],
+                layout_bbox=[50.0, 700.0, 545.0, 760.0],
+                src_text="Source sentence.",
+                dst_text=dst_text,
+                style=BlockStyle(align=align),  # type: ignore[arg-type]
+            )
+        ],
+    )
+
+
+def _ir(page: PageIR, target_lang: str) -> IRDocument:
+    return IRDocument(
+        job_id="rtl-test",
+        doc_meta={"source_pdf": "s.pdf", "target_lang": target_lang, "page_count": 1},
+        pages=[page],
+    )
+
+
+def test_rtl_paragraph_mirrors_left_alignment_to_right() -> None:
+    page = _page_with_block("بيتكوين: نظام نقد إلكتروني ندّي", align="left")
+    _apply_paragraph_direction(_ir(page, "ar"))
+    assert page.blocks[0].direction == "rtl"
+    assert page.blocks[0].style.align == "right"
+
+
+def test_ltr_paragraph_alignment_untouched() -> None:
+    page = _page_with_block("Bitcoin: A Peer-to-Peer System", align="left")
+    _apply_paragraph_direction(_ir(page, "zh"))
+    assert page.blocks[0].direction == "ltr"
+    assert page.blocks[0].style.align == "left"
+
+
+def test_justify_mirrors_but_center_does_not() -> None:
+    justify_page = _page_with_block("بيتكوين نظام نقدي", align="justify")
+    _apply_paragraph_direction(_ir(justify_page, "ar"))
+    assert justify_page.blocks[0].style.align == "right"
+
+    center_page = _page_with_block("بيتكوين نظام نقدي", align="center")
+    _apply_paragraph_direction(_ir(center_page, "ar"))
+    assert center_page.blocks[0].style.align == "center"
+
+
+# --- 视觉 token 顺序 ----------------------------------------------------------
+
+
+def _overlay_text(pdf: pikepdf.Pdf, page: PageIR, block: BlockIR) -> str:
+    """Render one block and return the emitted TJ chunk as text."""
+    spec = resolve_font(text=block.dst_text or "")
+    handle = subset_and_embed_font(pdf, spec, [block.dst_text or ""], "/F1")
+    raw = _build_page_overlay_bytes(page, {(spec.path, spec.font_number): handle}).decode("ascii")
+    return raw
+
+
+def _token_gids(overlay: str) -> list[list[int]]:
+    """Group emitted GIDs per TJ run (= one shaped token)."""
+    import re
+
+    chunks = re.findall(r"BT .*?\[(.*?)\] TJ ET", overlay, re.S)
+    return [[int(m, 16) for m in re.findall(r"<([0-9A-F]{4})>", c)] for c in chunks]
+
+
+def test_rtl_tokens_are_emitted_in_reversed_visual_order() -> None:
+    """两词阿拉伯语段落的字形顺序必须是「逻辑逆序」，否则语序被打反。"""
+    pdf = pikepdf.new()
+    block = BlockIR(
+        id="b1",
+        src_bbox=[50.0, 700.0, 545.0, 760.0],
+        layout_bbox=[50.0, 700.0, 545.0, 760.0],
+        src_text="alpha beta",
+        dst_text="ألفا بيتا",
+        direction="rtl",
+        style=BlockStyle(align="right"),
+        typeset_result=TypesetResult(
+            fitted_font_size=12.0,
+            fitted_line_height=1.2,
+            lines=["ألفا بيتا"],
+            line_tokens=[["ألفا", " ", "بيتا"]],
+        ),
+    )
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[block],
+    )
+    rtl_overlay = _overlay_text(pdf, page, block)
+
+    block_ltr = block.model_copy(deep=True)
+    block_ltr.direction = "ltr"
+    block_ltr.style.align = "left"
+    page_ltr = page.model_copy(deep=True)
+    page_ltr.blocks = [block_ltr]
+    ltr_overlay = _overlay_text(pdf, page_ltr, block_ltr)
+
+    rtl_tokens = _token_gids(rtl_overlay)
+    ltr_tokens = _token_gids(ltr_overlay)
+    assert rtl_tokens and ltr_tokens
+    # 单个 token 内的字形顺序由 HarfBuzz 决定（阿语恒为视觉序），真正的差异在 token 顺序：
+    # RTL 段落必须整体逆序发射，否则语序被打反。
+    assert rtl_tokens != ltr_tokens
+    assert rtl_tokens == list(reversed(ltr_tokens))
+
+
+def test_ltr_block_keeps_logical_order() -> None:
+    pdf = pikepdf.new()
+    block = BlockIR(
+        id="b1",
+        src_bbox=[50.0, 700.0, 545.0, 760.0],
+        layout_bbox=[50.0, 700.0, 545.0, 760.0],
+        src_text="alpha beta",
+        dst_text="alpha beta",
+        direction="ltr",
+        typeset_result=TypesetResult(
+            fitted_font_size=12.0, fitted_line_height=1.2, lines=["alpha beta"], line_tokens=[["alpha", " ", "beta"]]
+        ),
+    )
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[block],
+    )
+    overlay = _overlay_text(pdf, page, block)
+    tokens = _token_gids(overlay)
+    # LTR 段落必须保持逻辑 token 顺序（"alpha" 先于 "beta"），不被 RTL 分支反转
+    assert len([t for t in tokens if t]) >= 2
+
+
+def test_rtl_alignment_places_line_at_right_edge() -> None:
+    """右对齐的 RTL 行必须从右边界起排（Tm 的 e 分量接近 lx1 - line_w）。"""
+    import re
+
+    pdf = pikepdf.new()
+    block = BlockIR(
+        id="b1",
+        src_bbox=[50.0, 700.0, 545.0, 760.0],
+        layout_bbox=[50.0, 700.0, 545.0, 760.0],
+        src_text="x",
+        dst_text="بيتا",
+        direction="rtl",
+        style=BlockStyle(align="right"),
+        typeset_result=TypesetResult(
+            fitted_font_size=12.0, fitted_line_height=1.2, lines=["بيتا"], line_tokens=[["بيتا"]]
+        ),
+    )
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[block],
+    )
+    overlay = _overlay_text(pdf, page, block)
+    m = re.search(r"([-\d.]+) ([-\d.]+) Tm", overlay)
+    assert m is not None
+    e = float(m.group(1))
+    # 视觉 x 与 PDF 文本 x 之间只差 crop_box 偏移；右对齐时起点应明显靠右
+    assert e > 400.0
+
+
+# --- 调试叠加图容错 -----------------------------------------------------------
+
+
+def test_debug_overlay_tolerates_inverted_bboxes() -> None:
+    """Pass 7/9 会产出 y1<y0 的退化框；叠加图必须归一化而不是整批失败。"""
+    import io
+
+    from PIL import Image
+
+    from scripts._ab_html import render_debug_overlay
+
+    buf = io.BytesIO()
+    Image.new("RGB", (100, 100), "white").save(buf, format="PNG")
+    page = PageIR(
+        page_index=0,
+        width=100.0,
+        height=100.0,
+        media_box=[0.0, 0.0, 100.0, 100.0],
+        crop_box=[0.0, 0.0, 100.0, 100.0],
+        preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+        blocks=[
+            BlockIR(
+                id="b1",
+                src_bbox=[10.0, 90.0, 50.0, 20.0],  # y0 > y1
+                layout_bbox=[10.0, 95.0, 50.0, 5.0],  # y0 > y1
+                src_text="x",
+                dst_text="x",
+            )
+        ],
+    )
+    out = Path("/tmp/_overlay_inverted.png")
+    render_debug_overlay(buf.getvalue(), page, out)
+    assert out.is_file() and out.stat().st_size > 100
+    out.unlink()

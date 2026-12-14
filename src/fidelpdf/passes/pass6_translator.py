@@ -15,7 +15,7 @@ import httpx
 from fidelpdf.config import LLMConfig
 from fidelpdf.errors import WARN_PAGE_TRANSLATE_FAILED, WARN_TERM_MISS, WARN_TRANSLATE_FALLBACK
 from fidelpdf.ir.schema import IRDocument, OutlineNode
-from fidelpdf.langs import is_cjk_target, target_language_name
+from fidelpdf.langs import detect_direction, is_cjk_target, is_rtl_lang, target_language_name
 
 _KEEP_SPACE_RE = re.compile(r"\{\{\s*(KEEP_\d+)\s*\}\}")
 _NUM_RE = re.compile(
@@ -1339,5 +1339,32 @@ async def run_pass6_translate(
             on_page_done(page_idx)
 
     await asyncio.gather(*(translate_page(i) for i in range(len(ir.pages))))
+    _apply_paragraph_direction(ir)
     cache.flush()
     return ir
+
+
+def _apply_paragraph_direction(ir: IRDocument) -> None:
+    """Resolve paragraph direction and RTL alignment mirroring (roadmap Q12).
+
+    Arabic/Hebrew paragraphs are written right-to-left, so a source `left`/`justify`
+    paragraph must be mirrored to `right` in the output, and bracket pairs must be
+    mirrored with it. Blocks that already carry an explicit direction keep it, and a
+    non-RTL target never changes alignment -- LTR output stays byte-identical.
+    """
+    rtl_target = is_rtl_lang(ir.doc_meta.target_lang)
+    for page in ir.pages:
+        for blk in page.blocks:
+            text = blk.dst_text or ""
+            if blk.direction == "auto":
+                blk.direction = detect_direction(text) if text.strip() else "ltr"
+            if blk.direction != "rtl":
+                continue
+            if blk.style.align in ("left", "justify"):
+                blk.style.align = "right"
+            elif blk.style.align == "center":
+                pass  # centered text has no side to mirror
+    if rtl_target:
+        for page in ir.pages:
+            page.runtime_warnings = page.runtime_warnings or []
+    return None

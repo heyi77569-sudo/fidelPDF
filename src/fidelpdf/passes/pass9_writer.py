@@ -14,6 +14,7 @@ from fidelpdf.fonts.embedder import EmbeddedFontHandle, subset_and_embed_font
 from fidelpdf.fonts.resolver import FontSpec, resolve_font
 from fidelpdf.geometry import visual_dimensions, visual_to_pdf_text_matrix
 from fidelpdf.ir.schema import BlockIR, IRDocument, OutlineNode, PageIR
+from fidelpdf.langs import has_ltr_strong, mirror_rtl_punctuation
 from fidelpdf.passes.pass7_typesetter import expand_display_tokens
 
 
@@ -298,8 +299,26 @@ def _build_page_overlay_bytes(
         chunks.append(default_color_cmd)
         default_style = (bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3]))
         tok_offsets = _align_token_offsets(blk, tok_lines)
-        for li, line_toks in enumerate(tok_lines):
-            line_offsets = tok_offsets[li] if li < len(tok_offsets) else []
+        # Q12: an RTL paragraph is laid out right-to-left, so the *token sequence* must be
+        # emitted in visual (reversed) order while every token keeps its logical dst_text
+        # offset. Each token is still shaped by HarfBuzz with its own direction, so Latin
+        # words and numbers inside the paragraph stay upright and unreversed.
+        rtl_block = blk.direction == "rtl"
+        for li, logical_toks in enumerate(tok_lines):
+            logical_offsets = tok_offsets[li] if li < len(tok_offsets) else []
+            if rtl_block:
+                paired: list[tuple[str, int]] = []
+                for ti, tok in enumerate(logical_toks):
+                    off = logical_offsets[ti] if ti < len(logical_offsets) else 0
+                    if tok and tok not in blk.protected_tokens and not has_ltr_strong(tok):
+                        tok = mirror_rtl_punctuation(tok)
+                    paired.append((tok, off))
+                paired.reverse()
+                line_toks = [t for t, _o in paired]
+                line_offsets = [o for _t, o in paired]
+            else:
+                line_toks = logical_toks
+                line_offsets = logical_offsets
             line_start_off = line_offsets[0] if line_offsets else 0
 
             # Measure line width for align (using per-span handles when runs exist)

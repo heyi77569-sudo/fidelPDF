@@ -217,6 +217,9 @@ class BlockIR(BaseModel):
     ocr_line_bboxes: list[list[float]] = Field(default_factory=list)
     rotation: float = 0.0
     writing_mode: Literal["horizontal", "vertical"] = "horizontal"
+    # Paragraph base direction (roadmap Q12). `auto` means "derive from dst_text at render
+    # time", so IR written before this field existed round-trips and behaves as LTR.
+    direction: Literal["auto", "ltr", "rtl"] = "auto"
     stream_op_refs: list[StreamOpRef] = Field(default_factory=list)
     raw_src_text: str = ""
     src_text: str = ""
