@@ -14,6 +14,7 @@ import pypdfium2.raw as pdfium_raw
 
 from fidelpdf.geometry import Matrix, pdf_to_visual_bbox, pdf_to_visual_point
 from fidelpdf.ir.schema import CharMap, StreamOpRef, TJSliceItem
+from fidelpdf.text_sanitize import sanitize_text
 
 
 def is_pdf_number(val: Any) -> bool:
@@ -95,7 +96,9 @@ _BFRANGE_ARR_RE = re.compile(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[(.*?)\]",
 def _hex_to_str(h: str) -> str:
     try:
         raw = bytes.fromhex(h if len(h) % 2 == 0 else "0" + h)
-        return raw.decode("utf-16-be", errors="replace")
+        # 单个代理项（如 <D835>）不会被 utf-16-be 解码器合并，必须净化，否则孤立代理项
+        # 会一路带进 IR，最终让 model_dump_json 抛 "surrogates not allowed"。
+        return sanitize_text(raw.decode("utf-16-be", errors="replace"))
     except Exception:
         return ""
 
@@ -120,10 +123,19 @@ def _parse_tounicode_cmap(stream_obj: Any) -> dict[int, str]:
             start, end, dst0 = int(s_h, 16), int(e_h, 16), int(d_h, 16)
             if end - start <= 4096:
                 for off in range(end - start + 1):
-                    try:
-                        mapping[start + off] = chr(dst0 + off)
-                    except ValueError:
-                        pass
+                    # Malformed CMap destinations (e.g. `<0001> <00FF> <FFFFFFFF>`) are common in
+                    # real-world files. chr() raises OverflowError (not ValueError) for ints that
+                    # do not fit a C int, so guard the code point before touching chr().
+                    codepoint = dst0 + off
+                    if codepoint < 0 or codepoint > 0x10FFFF:
+                        continue
+                    # A destination inside the UTF-16 surrogate block (D800-DFFF) is not a
+                    # character: chr() would happily build a lone surrogate, which then
+                    # survives into the IR and makes every later JSON dump fail with
+                    # "surrogates not allowed". Drop it so the caller falls back to /Encoding.
+                    if 0xD800 <= codepoint <= 0xDFFF:
+                        continue
+                    mapping[start + off] = chr(codepoint)
     return mapping
 
 

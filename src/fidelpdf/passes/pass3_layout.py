@@ -20,6 +20,7 @@ from fidelpdf.passes.pass3_vision_fusion import (
     partition_lines_with_vision,
     sort_blocks_xy_order,
 )
+from fidelpdf.text_sanitize import sanitize_text
 from fidelpdf.ir.schema import (
     BlockIR,
     BlockStyle,
@@ -580,7 +581,9 @@ def _join_lines_text(lines: list[_TextLine]) -> str:
             out = out + " " + nxt
         else:
             out = out + nxt
-    return out.replace("\x02", "-").replace("\xad", "")
+    # 孤立代理项（符号字体 / 拆分的 UTF-16 代理对）会让后续 IR JSON 序列化整体失败，
+    # 在这里一次性合并/替换，保证 block 文本始终是合法 Unicode。
+    return sanitize_text(out.replace("\x02", "-").replace("\xad", ""))
 
 
 def _chars_to_op_refs(chars: list[CharMap]) -> list[StreamOpRef]:
