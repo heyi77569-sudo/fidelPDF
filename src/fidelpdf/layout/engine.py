@@ -205,6 +205,47 @@ def _is_inline_label(block: BlockIR, box_h: float) -> bool:
     return box_h < max(float(block.style.font_size), 4.0) * 1.9
 
 
+def _clamp_same_cell_stacking(page: PageIR) -> int:
+    """Stop sibling blocks inside one merged table cell from stacking on each other.
+
+    `_resolve_block_overlaps` deliberately leaves same-cell pairs alone: clamping them by x
+    would cut a merged cell's word in half (`检|验`). But a merged cell can hold several line
+    groups, and each group's bbox is grown downward by clearance, so the groups end up drawn
+    on top of each other -- observed on `organoids_..._scientometrics_en.pdf` pages 23-30
+    (6-7 overlapping pairs per page, 177 collisions).
+
+    Within a cell the fix is vertical, not horizontal: clamp each group's bottom to the next
+    group's top. Must run **after** Pass 7 (it is Pass 7's clearance that grows the boxes),
+    and before `_enforce_fit`, which then re-wraps to whatever actually fits.
+    """
+    by_cell: dict[str, list[BlockIR]] = {}
+    for blk in page.blocks:
+        ref = blk.table_cell_ref
+        if ref and not blk.locked and blk.typeset_result is not None:
+            by_cell.setdefault(ref, []).append(blk)
+    clamped = 0
+    for group in by_cell.values():
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda b: (float(b.layout_bbox[1]), float(b.layout_bbox[0])))
+        for cur, nxt in zip(group, group[1:]):
+            # 两个块的**起点**几乎同高 = 它们本来就画在同一行（合并单元格的左右两半，
+            # 或同一行的不同片段）。压它们的下边界只会把文字压扁，交给上层逐个处理。
+            if abs(float(cur.layout_bbox[1]) - float(nxt.layout_bbox[1])) <= 1.5:
+                continue
+            top, bottom = float(cur.layout_bbox[1]), float(cur.layout_bbox[3])
+            nxt_top = float(nxt.layout_bbox[1])
+            if bottom <= nxt_top - 0.5:
+                continue
+            floor_h = max(float(cur.style.font_size), 4.0) * 0.9
+            new_bottom = max(top + floor_h, nxt_top - 1.0)
+            if new_bottom >= bottom:
+                continue
+            cur.layout_bbox[3] = round(new_bottom, 2)
+            clamped += 1
+    return clamped
+
+
 def _enforce_fit(
     page: PageIR, cfg: LayoutConfig, boxes: Optional[dict[str, tuple[float, float, float]]] = None
 ) -> tuple[int, int]:
@@ -332,6 +373,7 @@ def _run(pages: list[PageIR], cfg: LayoutConfig, scope: str) -> ScaleReport:
     # 曲线按 intent 盒测量，而 Pass 7 会合法地把 layout_bbox 撑大；提交前必须用真实渲染盒
     # 再校验一次，否则会提交放不下的行数（表现为整页文字互相压字）。
     for page in pages:
+        _clamp_same_cell_stacking(page)
         _enforce_fit(page, cfg, boxes)
     groups = sorted((p for p in plans.values() if p.rank >= 0), key=lambda p: (p.rank, p.role))
     passthrough = [p for p in plans.values() if p.rank < 0]

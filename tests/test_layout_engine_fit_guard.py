@@ -180,3 +180,34 @@ def test_fit_guard_clears_false_overflow_warning() -> None:
 
     assert WARN_OVERFLOW not in block.warnings
     assert block.typeset_result is not None and block.typeset_result.warning != WARN_OVERFLOW
+
+
+def test_same_cell_stacking_is_clamped_vertically() -> None:
+    """合并单元格里的多个行组不能互相压：纵向钳制下边界到下一组的上边界。
+
+    `_resolve_block_overlaps` 对同单元格的块有意不横向切（会把 `检|验` 切两半），
+    于是 Pass 7 的 clearance 扩盒让它们叠在一起（organoids 23-30 页各 6-7 对）。
+    """
+    from fidelpdf.layout.engine import _clamp_same_cell_stacking
+
+    upper = _block("b1", [94.0, 704.0, 166.0, 760.0], ["DOI"], 9.0)
+    upper.table_cell_ref = "tbl1_r2_c0"
+    lower = _block("b2", [94.0, 716.0, 166.0, 730.0], ["BIOL"], 9.0)
+    lower.table_cell_ref = "tbl1_r2_c0"
+    page = _page(upper, lower)
+
+    assert _clamp_same_cell_stacking(page) == 1
+    assert upper.layout_bbox[3] <= lower.layout_bbox[1] + 0.01
+
+
+def test_same_cell_siblings_on_one_row_are_left_alone() -> None:
+    """起点几乎同高的两块是同一行的左右两半，纵向钳制会把文字压扁。"""
+    from fidelpdf.layout.engine import _clamp_same_cell_stacking
+
+    left = _block("b1", [324.0, 534.0, 400.0, 567.0], ["a"], 9.0)
+    left.table_cell_ref = "tbl1_r1_c4"
+    right = _block("b2", [357.0, 533.0, 456.0, 539.0], ["b"], 6.4)
+    right.table_cell_ref = "tbl1_r1_c4"
+    page = _page(left, right)
+
+    assert _clamp_same_cell_stacking(page) == 0
