@@ -144,3 +144,19 @@ def test_enforce_fit_shrinks_block_that_passes_legacy_tolerance() -> None:
     # 缩完后真实绘制高度必须落在 337.7pt 盒子内（0.75pt 为取整余量）
     painted = 1.05 * tr.fitted_font_size + (len(tr.lines) - 1) * tr.fitted_font_size * tr.fitted_line_height
     assert painted <= 337.7 + 0.75
+
+
+def test_table_cells_are_never_treated_as_inline_labels() -> None:
+    """表格单元格不得享受「行内标签」豁免。
+
+    单元格高度就是行高（6.9pt），9.7pt 的单行文字必然画不下；若被当成行内标签跳过，
+    溢出就被静默掩盖（实测 organoids 第 35 页 54 个单元格全被判「已放下」）。
+    """
+    from fidelpdf.layout.engine import _is_inline_label
+
+    cell = _block("b1", [90.5, 74.9, 137.9, 81.8], ["zhang j"], 9.70)
+    cell.table_cell_ref = "tbl1_r0_c0"
+    assert not _is_inline_label(cell, 6.9)
+
+    label = _block("b2", [54.0, 332.0, 143.0, 338.0], ["Received"], 9.0)
+    assert _is_inline_label(label, 6.0)

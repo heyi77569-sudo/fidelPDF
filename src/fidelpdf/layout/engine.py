@@ -197,6 +197,11 @@ def _is_inline_label(block: BlockIR, box_h: float) -> bool:
     tr = block.typeset_result
     if tr is None or len(tr.lines) > 1:
         return False
+    # 只用于**非表格**的行内标签：表格单元格的高度是行高，由表格行高共享约束，
+    # 放不下就是表格本身需要扩行高（见 docs/TYPE_SCALE_SOLVER.md §4），
+    # 不能被这个豁免掩盖成"已放下"。
+    if block.table_cell_ref is not None:
+        return False
     return box_h < max(float(block.style.font_size), 4.0) * 1.9
 
 
