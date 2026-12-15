@@ -342,3 +342,81 @@ def test_absorb_double_draws_keeps_genuine_double_letters() -> None:
         for i, x in enumerate((100.0, 103.0))
     ]
     assert len(_absorb_double_draws(chars)) == 2
+
+
+# --- 重复块与 OCR 重复去重 -----------------------------------------------------
+
+
+def test_merge_duplicate_blocks_collapses_same_box_and_text() -> None:
+    """同一位置、同一文本的两次绘制必须合并成一个块，且 op 引用要并集。"""
+    from fidelpdf.ir.schema import BlockIR, StreamOpRef, TJSliceItem
+    from fidelpdf.passes.pass3_layout import _merge_duplicate_blocks
+
+    def _blk(bid: str, op: int, refs: bool = True) -> BlockIR:
+        b = BlockIR(
+            id=bid,
+            src_bbox=[190.5, 739.4, 538.4, 766.4],
+            layout_bbox=[190.5, 739.4, 538.4, 763.9],
+            src_text="The report would be invalid without authorized signature",
+        )
+        if refs:
+            b.stream_op_refs = [
+                StreamOpRef(
+                    stream_id="main",
+                    op_indices=[op],
+                    tj_slice=[TJSliceItem(elem_index=0, code_index=0, bytes_per_char=1, code=65, width_raw=0.5, em_scale=1.0)],
+                )
+            ]
+        return b
+
+    # 一份带 op 引用（矢量层），一份没有（OCR 复制）
+    kept = _merge_duplicate_blocks([_blk("b1", 399), _blk("b2", 0, refs=False)])
+    assert len(kept) == 1
+    assert kept[0].id == "b1"  # 保留带引用的那份，Pass 5 才能删源文字
+
+
+def test_merge_duplicate_blocks_keeps_distinct_text() -> None:
+    from fidelpdf.ir.schema import BlockIR
+    from fidelpdf.passes.pass3_layout import _merge_duplicate_blocks
+
+    a = BlockIR(id="b1", src_bbox=[0, 0, 100, 20], layout_bbox=[0, 0, 100, 20], src_text="Alpha")
+    b = BlockIR(id="b2", src_bbox=[0, 0, 100, 20], layout_bbox=[0, 0, 100, 20], src_text="Beta")
+    assert len(_merge_duplicate_blocks([a, b])) == 2
+
+
+def test_ocr_blocks_covered_by_vector_text_are_dropped() -> None:
+    """图片区域 OCR 出的文字若已有矢量块覆盖，必须丢弃，否则 overlay 画两遍。"""
+    from fidelpdf.ir.schema import BlockIR
+    from fidelpdf.vision.ocr_inpaint import _drop_ocr_blocks_already_covered
+
+    vector = BlockIR(
+        id="v1",
+        src_bbox=[190.0, 739.0, 538.0, 766.0],
+        layout_bbox=[190.0, 739.0, 538.0, 766.0],
+        src_text="The report would be invalid without authorized signature",
+    )
+    ocr = BlockIR(
+        id="o1",
+        source_layer="ocr_image",
+        src_bbox=[190.5, 739.4, 538.4, 766.4],
+        layout_bbox=[190.5, 739.4, 538.4, 766.4],
+        src_text="The report would be invalid without authorized signature",
+    )
+    assert _drop_ocr_blocks_already_covered([ocr], [vector]) == []
+
+
+def test_ocr_internal_duplicates_are_dropped() -> None:
+    """同一片图被 OCR 两次（两个重叠图片框）时，OCR 自身的重复块也要合并。"""
+    from fidelpdf.ir.schema import BlockIR
+    from fidelpdf.vision.ocr_inpaint import _drop_ocr_blocks_already_covered
+
+    def _b(bid: str) -> BlockIR:
+        return BlockIR(
+            id=bid,
+            source_layer="ocr_image",
+            src_bbox=[190.0, 739.0, 538.0, 766.0],
+            layout_bbox=[190.0, 739.0, 538.0, 766.0],
+            src_text="SGS Center, No.143, Zhuzhou Road, Laoshan District",
+        )
+
+    assert len(_drop_ocr_blocks_already_covered([_b("o1"), _b("o2")], [])) == 1

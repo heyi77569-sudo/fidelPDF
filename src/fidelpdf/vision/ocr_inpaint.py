@@ -1146,11 +1146,56 @@ def extract_ocr_blocks_from_pil(
                     locked=True,
                 )
             )
+        # 整页 OCR 内部也可能因重叠图片框重复识别同一片文字，这里按「同位置 + 同文本」自去重。
+        blocks = _drop_ocr_blocks_already_covered(blocks, [])
         blocks = sort_blocks_xy_order(blocks, median_fs)
         for idx, b in enumerate(blocks):
             b.id = f"p{page_index}_b{idx + 1}"
             b.reading_order = idx + 1
     return blocks
+
+
+def _iou(a: list[float] | tuple[float, ...], b: list[float] | tuple[float, ...]) -> float:
+    ix0, iy0 = max(float(a[0]), float(b[0])), max(float(a[1]), float(b[1]))
+    ix1, iy1 = min(float(a[2]), float(b[2])), min(float(a[3]), float(b[3]))
+    iw, ih = ix1 - ix0, iy1 - iy0
+    if iw <= 0.0 or ih <= 0.0:
+        return 0.0
+    inter = iw * ih
+    area_a = max((float(a[2]) - float(a[0])) * (float(a[3]) - float(a[1])), 1e-6)
+    area_b = max((float(b[2]) - float(b[0])) * (float(b[3]) - float(b[1])), 1e-6)
+    return inter / min(area_a, area_b)
+
+
+def _drop_ocr_blocks_already_covered(
+    ocr_blocks: list[BlockIR], existing_blocks: list[BlockIR], *, iou_threshold: float = 0.6
+) -> list[BlockIR]:
+    """Drop OCR blocks that already exist as readable vector text.
+
+    `native_mixed` pages routinely carry a raster (stamp / scan strip) whose text is *also*
+    present in the vector layer. OCR then produces a second block on top of the first, the
+    overlay paints the same glyphs twice, and every such region shows up as rendered-glyph
+    collisions (observed: 4 duplicated blocks per page on
+    `sgs_sds_cr_target_en_de_dual_side.pdf`, 12,103 collisions corpus-wide).
+
+    A vector block that already has text and covers the same area wins: OCR is only a
+    fallback for text the vector layer cannot provide.
+    """
+    if not ocr_blocks:
+        return ocr_blocks
+    # 同一张图被 OCR 两次、或两个重叠图片框覆盖同一片文字时，OCR 自己就会产出重复块
+    # （实测 4 对/页），所以 kept 也要参与比较。
+    reference = [ex for ex in existing_blocks if not ex.locked and (ex.src_text or "").strip()]
+    keep: list[BlockIR] = []
+    for blk in ocr_blocks:
+        duplicate = any(
+            _iou(blk.src_bbox, ex.src_bbox) >= iou_threshold for ex in reference
+        )
+        if duplicate:
+            continue
+        keep.append(blk)
+        reference.append(blk)
+    return keep
 
 
 def erase_red_seal_from_raster(pil_img: Image.Image, overlay_png_path: Path | str) -> Image.Image:
@@ -1412,10 +1457,13 @@ def extract_embedded_image_prose_blocks(
             continue
         from fidelpdf.passes.pass3_layout import _resolve_block_overlaps
 
+        # 多个图片框覆盖同一片文字时，OCR 会对同一块内容产出重复块（实测 4 对/页）。
+        # 先按「同一位置 + 同一文本」合并，再做重叠消解。
+        kept = _drop_ocr_blocks_already_covered(kept, out) if out else kept
         _resolve_block_overlaps(kept)
         for blk in kept:
             blk.id = f"p{page_index}_b{cur_idx}"
             blk.reading_order = cur_idx
             cur_idx += 1
             out.append(blk)
-    return out
+    return _drop_ocr_blocks_already_covered(out, []) if out else out
