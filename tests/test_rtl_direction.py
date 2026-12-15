@@ -468,3 +468,70 @@ def test_stacked_rows_and_side_by_side_are_not_merged() -> None:
     left = BlockIR(id="b3", src_bbox=[50, 200, 200, 260], layout_bbox=[50, 200, 200, 260], src_text="left col", style={"font_size": 9.0})  # type: ignore[arg-type]
     right = BlockIR(id="b4", src_bbox=[210, 200, 360, 260], layout_bbox=[210, 200, 360, 260], src_text="right col", style={"font_size": 9.0})  # type: ignore[arg-type]
     assert len(_merge_intertwined_fragments([left, right])) == 2
+
+
+# --- 未对齐流字形的兜底吸收（重影 P） -----------------------------------------
+
+
+def test_unmatched_stream_glyph_with_different_code_is_absorbed() -> None:
+    """同位置、**不同码位**的残余流字形必须纳入删除集，否则 clean base 留重影。
+
+    真实案例：powder_metallurgy 画册的同一个位置上有两条绘制记录 —— 一条码位是 `1`
+    （code 49），另一条是 `P`（code 80）。PDFium 只报 `P`，对齐阶段把 `P` 配走，
+    码位 `1` 那条永远不进删除集 -> clean base 留下 `P` 重影（该档 14 处）。
+    """
+    from fidelpdf.passes.pass2_parser import StreamGlyph, _align_chars, _PdfiumChar
+
+    pdfium_char = _PdfiumChar(
+        char="P",
+        src_bbox=(133.52, 341.86, 137.4, 348.8),
+        baseline_y=347.33,
+        font_size=7.0,
+        font_name="Arial",
+        font_family="sans",
+        is_bold=False,
+        is_italic=False,
+        tr=0,
+        fill_rgb=(0, 0, 0),
+    )
+
+    def _glyph(code: int, code_index: int, vx: float) -> StreamGlyph:
+        return StreamGlyph(
+            stream_id="main",
+            op_index=384,
+            elem_index=0,
+            code_index=code_index,
+            bytes_per_char=2,
+            code=code,
+            unicode_guess=chr(code) if 32 <= code <= 126 else "",
+            vx=vx,
+            vy=347.33,
+            advance_pt=4.6,
+            width_raw=500.0,
+            em_scale=1000.0,
+            font_key="/F1",
+            font_name="Arial",
+            font_size=7.0,
+            tr=0,
+            fill_rgb=(0, 0, 0),
+            fill_cmyk=None,
+        )
+
+    # 同一位置两条记录：code 49（'1'）与 code 80（'P'）
+    aligned = _align_chars([pdfium_char], [_glyph(49, 0, 132.98), _glyph(80, 1, 133.52)])
+
+    covered = set()
+    for cm in aligned:
+        for op_idx in ([cm.op_index] if cm.op_index >= 0 else []):
+            covered.add(op_idx)
+        for ref in cm.extra_op_refs or []:
+            covered.update(ref.op_indices)
+    # 两条记录的 op 是同一个 384，但 code_index 必须都被登记
+    code_indices = set()
+    for cm in aligned:
+        if cm.op_index >= 0:
+            code_indices.add(cm.code_index)
+        for ref in cm.extra_op_refs or []:
+            code_indices.update(it.code_index for it in ref.tj_slice)
+    assert 0 in code_indices and 1 in code_indices, (code_indices, aligned)
+    assert 384 in covered

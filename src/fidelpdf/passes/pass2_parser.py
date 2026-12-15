@@ -826,6 +826,46 @@ def _align_chars(
         if cm.op_index >= 0 and not cm.is_ligature_extra:
             aligned_buckets.setdefault(int(cm.baseline_y // 6.0), []).append(cm)
 
+    # 兜底：凡是**与已对齐字符位置重合、码位不同**的残余流字形，也一并纳入删除范围。
+    # 真实案例：`powder_metallurgy_oil_bearing_catalog_cn_en.pdf` 的 TJ 字符串第 0 个
+    # code 是 "1"，而 pdfium 在该位置读到的是 "P"（PDF 里存在两套渲染层）。对齐阶段
+    # 因 unicode 不同不匹配，于是 code_index 0 永远不进删除集，clean base 里每块都
+    # 留下一个 `P` 重影（该档 14 处）。
+    # 判断依据只看几何：位置几乎重合、字号一致，就是同一处画面的另一份副本。
+    for s_idx, sg in enumerate(sglyphs):
+        if used[s_idx] or sg.tr == 3:
+            continue
+        bk = int(sg.vy // 6.0)
+        for yk in (bk - 1, bk, bk + 1):
+            for cm in aligned_buckets.get(yk, ()):
+                tol = max(cm.font_size * 0.45, 2.5)
+                if abs(sg.vx - cm.src_bbox[0]) > tol or abs(sg.vy - cm.baseline_y) > tol:
+                    continue
+                # **必须换码位**才兜底：同码位的重合副本是「双 strike 假粗」，要留给下面的
+                # faux-bold 检测去标 is_bold，否则会被这里提前吃掉、粗体丢失。
+                if sg.code == cm.code:
+                    continue
+                used[s_idx] = True
+                cm.extra_op_refs.append(
+                    StreamOpRef(
+                        stream_id=sg.stream_id,
+                        op_indices=[sg.op_index],
+                        tj_slice=[
+                            TJSliceItem(
+                                elem_index=sg.elem_index,
+                                code_index=sg.code_index,
+                                bytes_per_char=sg.bytes_per_char,
+                                code=sg.code,
+                                width_raw=sg.width_raw,
+                                em_scale=sg.em_scale,
+                            )
+                        ],
+                    )
+                )
+                break
+            if used[s_idx]:
+                break
+
     for s_idx, sg in enumerate(sglyphs):
         if used[s_idx] or sg.tr == 3:
             continue
