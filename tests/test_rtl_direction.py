@@ -420,3 +420,51 @@ def test_ocr_internal_duplicates_are_dropped() -> None:
         )
 
     assert len(_drop_ocr_blocks_already_covered([_b("o1"), _b("o2")], [])) == 1
+
+
+# --- 交错碎片合并（双栏参考文献列表） -----------------------------------------
+
+
+def test_intertwined_fragments_are_merged() -> None:
+    """同一行被拆成两块、且纵向互相穿插时必须合并。
+
+    alkaline 第 13 页：`[7] D. Lin, …` 报 y 55.0-61.2，其余部分报 y 56.6-76.8，
+    两者纵向穿插。Pass 3 出两个块，`_resolve_block_overlaps` 只能压上块的底边，
+    但上块仍需要一整行高度，画出来就是 `[7[]]Dr.eLdiunc,ed…` 逐字交错（119 处碰撞）。
+    """
+    from fidelpdf.ir.schema import BlockIR
+    from fidelpdf.passes.pass3_layout import _merge_intertwined_fragments
+
+    first = BlockIR(
+        id="b1",
+        src_bbox=[310.9, 55.0, 555.5, 61.2],
+        layout_bbox=[310.9, 55.0, 555.5, 61.0],
+        src_text="[7] D. Lin, Y. Li",
+        style={"font_size": 6.38},  # type: ignore[arg-type]
+    )
+    rest = BlockIR(
+        id="b2",
+        src_bbox=[323.1, 56.6, 555.5, 76.8],
+        layout_bbox=[323.1, 56.6, 555.5, 71.0],
+        src_text="reduced graphene oxide with nanoscale",
+        style={"font_size": 6.38},  # type: ignore[arg-type]
+    )
+    merged = _merge_intertwined_fragments([first, rest])
+    assert len(merged) == 1
+    assert "D. Lin" in merged[0].src_text and "graphene oxide" in merged[0].src_text
+    # union box 覆盖两者
+    assert merged[0].src_bbox[1] == 55.0 and merged[0].src_bbox[3] == 76.8
+
+
+def test_stacked_rows_and_side_by_side_are_not_merged() -> None:
+    """普通上下两行（纵向重叠≈0）与左右两栏（横向重叠≈0）都不能合并。"""
+    from fidelpdf.ir.schema import BlockIR
+    from fidelpdf.passes.pass3_layout import _merge_intertwined_fragments
+
+    row1 = BlockIR(id="b1", src_bbox=[50, 100, 200, 110], layout_bbox=[50, 100, 200, 110], src_text="row one", style={"font_size": 9.0})  # type: ignore[arg-type]
+    row2 = BlockIR(id="b2", src_bbox=[50, 112, 200, 122], layout_bbox=[50, 112, 200, 122], src_text="row two", style={"font_size": 9.0})  # type: ignore[arg-type]
+    assert len(_merge_intertwined_fragments([row1, row2])) == 2
+
+    left = BlockIR(id="b3", src_bbox=[50, 200, 200, 260], layout_bbox=[50, 200, 200, 260], src_text="left col", style={"font_size": 9.0})  # type: ignore[arg-type]
+    right = BlockIR(id="b4", src_bbox=[210, 200, 360, 260], layout_bbox=[210, 200, 360, 260], src_text="right col", style={"font_size": 9.0})  # type: ignore[arg-type]
+    assert len(_merge_intertwined_fragments([left, right])) == 2

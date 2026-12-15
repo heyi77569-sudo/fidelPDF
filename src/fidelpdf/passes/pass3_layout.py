@@ -1648,10 +1648,75 @@ def rebuild_page_blocks(
     blocks = _absorb_fragment_blocks(page_index, blocks, line_map, median_fs)
     _detect_and_expand_right_aligned_columns(blocks)
     blocks = _merge_duplicate_blocks(blocks)
+    blocks = _merge_intertwined_fragments(blocks)
     _resolve_block_overlaps(blocks)
     if vert_chars:
         blocks.extend(_build_vertical_blocks(page_index, len(blocks) + 1, vert_chars))
     return grids, blocks
+
+
+def _merge_intertwined_fragments(blocks: list[BlockIR]) -> list[BlockIR]:
+    """Merge two blocks whose boxes interleave in **both** axes -- they are one line.
+
+    Two-column reference lists are the common case: PDFium reports the first line of an entry
+    spanning y 55.0-61.2 and the rest spanning y 56.6-76.8, i.e. they interpenetrate. Pass 3
+    then emits them as two blocks; `_resolve_block_overlaps` clamps the upper one's bottom,
+    but the upper one still needs a full line of height, so on painting the two runs
+    interleave glyph-by-glyph (`[7[]]Dr.eLdiunc,ed.gLria,…` -- 119 collisions on
+    `alkaline_effluent_..._fenton_en.pdf` page 13).
+
+    Merging is the correct repair: the fragments are one paragraph. Conditions are strict
+    enough that stacked rows (y overlap ~0) and side-by-side columns (x overlap ~0) are never
+    touched.
+    """
+    if len(blocks) < 2:
+        return blocks
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(blocks)):
+            for j in range(i + 1, len(blocks)):
+                a, b = blocks[i], blocks[j]
+                if a.locked or b.locked:
+                    continue
+                if a.table_cell_ref != b.table_cell_ref:
+                    continue
+                ax0, ay0, ax1, ay1 = (float(v) for v in a.src_bbox[:4])
+                bx0, by0, bx1, by1 = (float(v) for v in b.src_bbox[:4])
+                aw, ah = max(ax1 - ax0, 1.0), max(ay1 - ay0, 1.0)
+                bw, bh = max(bx1 - bx0, 1.0), max(by1 - by0, 1.0)
+                ov_x = min(ax1, bx1) - max(ax0, bx0)
+                ov_y = min(ay1, by1) - max(ay0, by0)
+                if ov_x < 0.5 * min(aw, bw):
+                    continue
+                # 真正的「交错」：纵向重叠超过较矮者的一半（普通相邻行重叠≈0）
+                if ov_y < 0.5 * min(ah, bh):
+                    continue
+                if abs(float(a.style.font_size) - float(b.style.font_size)) > 0.2 * max(
+                    float(a.style.font_size), float(b.style.font_size), 1.0
+                ):
+                    continue
+                # 上块在前：按 y0 排序拼接文本，保持阅读顺序
+                upper, lower = (a, b) if ay0 <= by0 else (b, a)
+                upper.src_text = f"{upper.src_text} {lower.src_text}".strip()
+                upper.raw_src_text = f"{upper.raw_src_text} {lower.raw_src_text}".strip()
+                upper.src_bbox = [
+                    round(min(ax0, bx0), 2),
+                    round(min(ay0, by0), 2),
+                    round(max(ax1, bx1), 2),
+                    round(max(ay1, by1), 2),
+                ]
+                upper.layout_bbox = list(upper.src_bbox)
+                upper.stream_op_refs.extend(lower.stream_op_refs)
+                for warn in lower.warnings or []:
+                    if warn not in upper.warnings:
+                        upper.warnings.append(warn)
+                blocks.pop(blocks.index(lower))
+                changed = True
+                break
+            if changed:
+                break
+    return blocks
 
 
 def _merge_duplicate_blocks(blocks: list[BlockIR]) -> list[BlockIR]:
