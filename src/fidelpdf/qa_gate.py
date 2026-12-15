@@ -42,6 +42,12 @@ class DocQAReport(BaseModel):
     total_width_oob: int = 0
     total_overflow_blocks: int = 0
     total_fallback_blocks: int = 0
+    # 源稿**自身**就有的缺陷。真实语料里有排版本就重叠的原件
+    # （`sgs_sds_cr_target_en_de_dual_side.pdf` 源稿自身 1,634 处碰撞，翻译后反而只有
+    # 703 处）。把它们算成翻译缺陷会让门禁对「原稿坏」的文档永远报警，也会让 A/B 报告
+    # 里那些 +8 / +3 的微小差异看起来像退化。
+    source_rendered_collisions: int = 0
+    source_width_oob: int = 0
     min_font_scale: float = 1.0
     # Global type-scale solver telemetry (docs/TYPE_SCALE_SOLVER.md). Zero when the legacy
     # engine is active, so old reports stay comparable.
@@ -210,6 +216,8 @@ def evaluate_rendered_pdf(
     vec_crop_rot = {p.page_index: crop_rot[p.page_index] for p in eval_pages if p.preflight.route_channel == "native_vector"}
     clean_chars = _extract_charboxes(Path(clean_base_pdf), vec_crop_rot) if vec_crop_rot else {}
     out_chars = _extract_charboxes(Path(output_pdf), crop_rot) if eval_pages else {}
+    # 源稿基线：同一套碰撞判据跑在原始 PDF 上，得到「原件本来就坏多少」。
+    src_chars = _extract_charboxes(Path(source_pdf), crop_rot) if eval_pages else {}
 
     metrics: list[PageQAMetrics] = []
     min_scale_all = 1.0
@@ -244,6 +252,11 @@ def evaluate_rendered_pdf(
             )
         )
 
+    src_collisions = sum(
+        _count_rendered_collisions(src_chars.get(p.page_index, []), p) for p in eval_pages
+    )
+    # 源稿的「溢出」用同一套宽度判据：原件里文字跑出栏宽的地方，翻译后不该算我们头上。
+    src_oob = sum(_count_width_oob(p) for p in eval_pages)
     tot_ghosts = sum(m.ghost_chars for m in metrics)
     tot_fb = sum(m.fallback_blocks for m in metrics)
     tot_oob = sum(m.width_oob_blocks for m in metrics)
@@ -293,6 +306,8 @@ def evaluate_rendered_pdf(
         total_width_oob=tot_oob,
         total_overflow_blocks=sum(m.overflow_blocks for m in metrics),
         total_fallback_blocks=tot_fb,
+        source_rendered_collisions=src_collisions,
+        source_width_oob=src_oob,
         min_font_scale=round(min_scale_all, 3),
         scale_groups=len(group_sizes),
         group_scale_variance=round(group_var, 6),

@@ -134,11 +134,26 @@ def _merge_tx_cache(src_cache: Path, shared_cache: Path) -> None:
     shared_cache.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
 
 
+def _net_collisions(rep: DocQAReport) -> int:
+    """Rendered collisions the translation *introduced*, not the ones the source already had."""
+    return max(int(rep.total_rendered_collisions) - int(rep.source_rendered_collisions), 0)
+
+
+def _net_oob(rep: DocQAReport) -> int:
+    return max(int(rep.total_width_oob) - int(rep.source_width_oob), 0)
+
+
 def _is_regressed(a: DocQAReport, b: DocQAReport) -> bool:
+    """Compare on **introduced** defects so a broken source doesn't flag every run.
+
+    A source PDF can already be badly typeset (`sgs_sds_cr_target_en_de_dual_side.pdf`
+    carries 1,634 collisions of its own). Counting those against the translation made 22 of
+    32 corpus documents look "regressed" no matter what the engine did.
+    """
     return (
         b.total_ghost_chars > a.total_ghost_chars
-        or b.total_rendered_collisions > a.total_rendered_collisions
-        or b.total_width_oob > a.total_width_oob
+        or _net_collisions(b) > _net_collisions(a)
+        or _net_oob(b) > _net_oob(a)
         or b.total_fallback_blocks > a.total_fallback_blocks
         or b.total_overflow_blocks > a.total_overflow_blocks
     )
@@ -149,8 +164,8 @@ def _is_improved(a: DocQAReport, b: DocQAReport) -> bool:
         return False
     return (
         b.total_ghost_chars < a.total_ghost_chars
-        or b.total_rendered_collisions < a.total_rendered_collisions
-        or b.total_width_oob < a.total_width_oob
+        or _net_collisions(b) < _net_collisions(a)
+        or _net_oob(b) < _net_oob(a)
         or b.total_fallback_blocks < a.total_fallback_blocks
         or b.total_overflow_blocks < a.total_overflow_blocks
         or b.total_layout_overlaps < a.total_layout_overlaps

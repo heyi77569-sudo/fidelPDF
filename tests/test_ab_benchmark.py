@@ -113,3 +113,47 @@ def test_debug_overlay_draws_png(tmp_path: Path) -> None:
     out_png = tmp_path / "overlay.png"
     render_debug_overlay(src_png, page_ir, out_png)
     assert out_png.is_file() and out_png.stat().st_size > 100
+
+
+def test_regression_uses_introduced_defects_not_source_defects() -> None:
+    """源稿自身就坏（SGS 双语 SDS 源稿 1,634 处碰撞）不能算翻译退化。
+
+    否则 32 份语料里 22 份永远判退化，门禁失去意义。
+    """
+    from fidelpdf.qa_gate import DocQAReport
+    from scripts.ab_benchmark import _is_improved, _is_regressed
+
+    def _rep(col: int, src_col: int, oob: int = 0, src_oob: int = 0) -> DocQAReport:
+        return DocQAReport(
+            pdf_name="x.pdf",
+            lang="zh",
+            total_rendered_collisions=col,
+            source_rendered_collisions=src_col,
+            total_width_oob=oob,
+            source_width_oob=src_oob,
+        )
+
+    # B 的绝对碰撞更高，但净增为 0（源稿更高）-> 不算退化
+    a = _rep(col=600, src_col=600)
+    b = _rep(col=700, src_col=1634)
+    assert not _is_regressed(a, b)
+    assert _is_improved(a, b) is False  # 净增都是 0，也没有改善
+
+    # 真正的净增才判退化
+    a2 = _rep(col=600, src_col=0)
+    b2 = _rep(col=700, src_col=0)
+    assert _is_regressed(a2, b2)
+
+    # 越界同理
+    a3 = _rep(col=0, src_col=0, oob=5, src_oob=40)
+    b3 = _rep(col=0, src_col=0, oob=10, src_oob=40)
+    assert not _is_regressed(a3, b3)
+
+
+def test_source_baseline_is_recorded_in_report() -> None:
+    """DocQAReport 必须携带源稿基线，A/B 才能算净增。"""
+    from fidelpdf.qa_gate import DocQAReport
+
+    rep = DocQAReport(pdf_name="x.pdf", lang="zh")
+    assert hasattr(rep, "source_rendered_collisions")
+    assert hasattr(rep, "source_width_oob")

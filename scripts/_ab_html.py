@@ -324,8 +324,14 @@ def build_ab_html_report(
             f'<td class="num">{a.get("pages_evaluated", 0)}</td>'
             + _fmt_diff(a.get("total_ghost_chars", 0), b.get("total_ghost_chars", 0))
             + _fmt_diff(a.get("total_layout_overlaps", 0), b.get("total_layout_overlaps", 0))
-            + _fmt_diff(a.get("total_rendered_collisions", 0), b.get("total_rendered_collisions", 0))
-            + _fmt_diff(a.get("total_width_oob", 0), b.get("total_width_oob", 0))
+            + _fmt_diff(
+                max(int(a.get("total_rendered_collisions", 0)) - int(a.get("source_rendered_collisions", 0)), 0),
+                max(int(b.get("total_rendered_collisions", 0)) - int(b.get("source_rendered_collisions", 0)), 0),
+            )
+            + _fmt_diff(
+                max(int(a.get("total_width_oob", 0)) - int(a.get("source_width_oob", 0)), 0),
+                max(int(b.get("total_width_oob", 0)) - int(b.get("source_width_oob", 0)), 0),
+            )
             + _fmt_diff(a.get("total_overflow_blocks", 0), b.get("total_overflow_blocks", 0))
             + _fmt_diff(a.get("total_fallback_blocks", 0), b.get("total_fallback_blocks", 0))
             + _fmt_diff(a.get("min_font_scale", 1.0), b.get("min_font_scale", 1.0), lower_is_better=False, prec=2)
@@ -363,9 +369,10 @@ def build_ab_html_report(
         + '<h2>文档级指标（A → B）</h2>'
         '<div class="tbl-wrap"><table><thead><tr>'
         "<th>样本</th><th>语种</th><th>通道</th><th>页数</th><th>Ghosts</th><th>BoxOv</th><th>RenCol</th>"
-        "<th>WidthOOB</th><th>Overflow</th><th>Fallback</th><th>MinScale</th>"
+        "<th>WidthOOB*</th><th>Overflow</th><th>Fallback</th><th>MinScale</th>"
         "<th>Groups</th><th>GrpVar</th><th>EscComp</th><th>SizeRatio</th><th>Render耗时</th><th>结论</th>"
         f'</tr></thead><tbody>{"".join(rows_html)}</tbody></table></div>'
+        '<div class="sub" style="margin:-12px 0 18px">* RenCol / WidthOOB 为**净增**值（已扣除源稿自身缺陷）：源稿本身排版已重叠的文档，不会因为我们重译而重复计分。</div>'
         '<div class="toolbar"><h2 style="margin:0">逐页视觉对比</h2>'
         '<button class="btn active" id="btnAll" onclick="filterPages(\'all\')">全部页面</button>'
         '<button class="btn" id="btnIss" onclick="filterPages(\'issue\')">仅看异常页</button>'
