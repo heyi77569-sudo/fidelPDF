@@ -1,0 +1,243 @@
+"""语料回归门禁：新增 PDF 后自动发现并定位排版问题。
+
+设计目标（对齐 docs/TEST_REPORT_20261215.md 的排查流程）：
+
+1. **增量友好**：`corpus/` 下丢进新 PDF 就能跑，不需要改代码、不需要改配置。
+   每个新文档自动产出页级/块级明细，失败项带「哪一页、哪个块、为什么」。
+2. **只看净增**：源稿自身排版已坏的文档（SGS 双语 SDS 源稿 1,634 处碰撞）
+   不会因为「绝对量高」被判失败 —— 门禁衡量我们**引入**了多少新问题。
+3. **可回归**：`--baseline <summary.json>` 与历史轮次对比，任何指标恶化都会点名。
+4. **可分级**：`--max-net-collisions` / `--max-overflow` 等阈值可调，默认按当前
+   语料实测设成「不倒退」的水平；`--strict` 用零容忍（适合作发布门禁）。
+
+用法：
+    # 快速自检（mock 翻译，零 API 费用，每份文档前 3 页）
+    .venv/bin/python scripts/corpus_gate.py --max-pages 3
+
+    # 全量（整本，慢）
+    .venv/bin/python scripts/corpus_gate.py --max-pages 0
+
+    # 与上一轮对比（任何指标恶化即失败）
+    .venv/bin/python scripts/corpus_gate.py --baseline corpus/_reports/<ts>/summary.json
+
+    # 发布门禁：零容忍
+    .venv/bin/python scripts/corpus_gate.py --strict --max-pages 0
+
+退出码：0 通过；1 有失败项；2 无 PDF 可跑。
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "src"))
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from rich.console import Console  # noqa: E402
+from rich.table import Table  # noqa: E402
+
+try:
+    from scripts.ab_benchmark import _net_collisions, _net_oob, run_ab
+except ImportError:
+    from ab_benchmark import _net_collisions, _net_oob, run_ab  # type: ignore
+
+# 默认阈值：按当前 32 份语料实测值留出余量，做到「不倒退」而非「零缺陷」。
+DEFAULT_MAX_NET_COLLISIONS = 60
+DEFAULT_MAX_NET_OOB = 12
+DEFAULT_MAX_OVERFLOW = 220
+
+
+def _num(row: dict[str, Any], key: str) -> int:
+    return int(row.get(key) or 0)
+
+
+def _doc_defects(row: dict[str, Any]) -> dict[str, int]:
+    """Per-document defect counts, in the same units the gate compares on."""
+    b = row["b"]
+    return {
+        "net_collisions": _net_collisions_key(b),
+        "net_oob": _net_oob_key(b),
+        "overflow": _num(b, "total_overflow_blocks"),
+        "ghost": _num(b, "total_ghost_chars"),
+        "fallback": _num(b, "total_fallback_blocks"),
+    }
+
+
+def _net_collisions_key(rep: dict[str, Any]) -> int:
+    return max(_num(rep, "total_rendered_collisions") - _num(rep, "source_rendered_collisions"), 0)
+
+
+def _net_oob_key(rep: dict[str, Any]) -> int:
+    return max(_num(rep, "total_width_oob") - _num(rep, "source_width_oob"), 0)
+
+
+def _compare_baseline(
+    current: list[dict[str, Any]], baseline: dict[str, dict[str, Any]]
+) -> list[str]:
+    """Return one message per metric that got worse than the recorded baseline."""
+    problems: list[str] = []
+    for row in current:
+        rel = row["rel_path"]
+        prev = baseline.get(rel)
+        if prev is None:
+            continue
+        cur_d = _doc_defects(row)
+        prev_b = prev["b"]
+        prev_d = {
+            "net_collisions": _net_collisions_key(prev_b),
+            "net_oob": _net_oob_key(prev_b),
+            "overflow": _num(prev_b, "total_overflow_blocks"),
+            "ghost": _num(prev_b, "total_ghost_chars"),
+        }
+        for key, label in (
+            ("net_collisions", "净增碰撞"),
+            ("net_oob", "净增越界"),
+            ("overflow", "溢出块"),
+            ("ghost", "重影字符"),
+        ):
+            if cur_d[key] > prev_d[key]:
+                problems.append(f"{rel}: {label} {prev_d[key]} -> {cur_d[key]}")
+    return problems
+
+
+def _threshold_failures(
+    results: list[dict[str, Any]], args: argparse.Namespace
+) -> list[str]:
+    fails: list[str] = []
+    for row in results:
+        d = _doc_defects(row)
+        rel = row["rel_path"]
+        if d["net_collisions"] > args.max_net_collisions:
+            fails.append(f"{rel}: 净增碰撞 {d['net_collisions']} > {args.max_net_collisions}")
+        if d["net_oob"] > args.max_net_oob:
+            fails.append(f"{rel}: 净增越界 {d['net_oob']} > {args.max_net_oob}")
+        if d["overflow"] > args.max_overflow:
+            fails.append(f"{rel}: 溢出块 {d['overflow']} > {args.max_overflow}")
+        if d["ghost"] > 0:
+            fails.append(f"{rel}: 重影字符 {d['ghost']}（clean base 残留源文字）")
+        if d["fallback"] > 0:
+            fails.append(f"{rel}: 翻译回退 {d['fallback']} 块（未取到译文）")
+    return fails
+
+
+def _worst_pages(row: dict[str, Any], top: int = 3) -> str:
+    """Point the operator at the worst pages of a failing document."""
+    pages = row["b"].get("pages") or []
+    ranked = sorted(
+        pages,
+        key=lambda m: (
+            -_num(m, "rendered_glyph_collisions"),
+            -_num(m, "overflow_blocks"),
+            -_num(m, "width_oob_blocks"),
+        ),
+    )
+    picked = [m for m in ranked if _num(m, "rendered_glyph_collisions") or _num(m, "overflow_blocks") or _num(m, "width_oob_blocks")][:top]
+    if not picked:
+        return "-"
+    return ", ".join(
+        f"p{_num(m, 'page_index') + 1}(col{_num(m, 'rendered_glyph_collisions')}"
+        f"/ov{_num(m, 'overflow_blocks')}/oob{_num(m, 'width_oob_blocks')})"
+        for m in picked
+    )
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description="FidelPDF 语料回归门禁（增量友好）")
+    ap.add_argument("--corpus", type=Path, default=Path("corpus"))
+    ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--max-pages", type=int, default=3, help="0 = 整本（慢，发布门禁用）")
+    ap.add_argument("--provider", choices=("mock", "openai"), default="mock")
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--lang", default="zh")
+    ap.add_argument("--only", default=None, help="只跑匹配的样本（子串或 glob）")
+    ap.add_argument("--baseline", type=Path, default=None, help="历史 summary.json，用于对比")
+    ap.add_argument("--max-net-collisions", type=int, default=DEFAULT_MAX_NET_COLLISIONS)
+    ap.add_argument("--max-net-oob", type=int, default=DEFAULT_MAX_NET_OOB)
+    ap.add_argument("--max-overflow", type=int, default=DEFAULT_MAX_OVERFLOW)
+    ap.add_argument("--strict", action="store_true", help="零容忍：任何净增缺陷或重影都失败")
+    args = ap.parse_args(argv)
+
+    if args.strict:
+        args.max_net_collisions = 0
+        args.max_net_oob = 0
+        args.max_overflow = 0
+
+    console = Console()
+    console.print(f"[bold]FidelPDF 语料回归门禁[/bold]  corpus={args.corpus}  pages={args.max_pages or 'all'}  provider={args.provider}")
+
+    summary = run_ab(
+        args.corpus,
+        args.out,
+        lang=args.lang,
+        max_pages=args.max_pages,
+        provider=args.provider,
+        model=args.model,
+        images="none",
+        dump_ir="none",
+        only=args.only,
+    )
+    results = summary.get("results") or []
+    errors = summary.get("errors") or []
+    if not results and not errors:
+        console.print("[red]没有找到任何 PDF[/red] —— 把待测文档放进 corpus/01_*..05_* 再跑。")
+        return 2
+
+    tbl = Table(title="逐文档净增缺陷")
+    for col, just in (("样本", "left"), ("页", "right"), ("净增碰撞", "right"), ("净增越界", "right"), ("溢出块", "right"), ("重影", "right"), ("最差页", "left")):
+        tbl.add_column(col, justify=just)  # type: ignore[arg-type]
+    for row in results:
+        d = _doc_defects(row)
+        tbl.add_row(
+            row["rel_path"][:46],
+            str(_num(row["b"], "pages_evaluated")),
+            str(d["net_collisions"]),
+            str(d["net_oob"]),
+            str(d["overflow"]),
+            str(d["ghost"]),
+            _worst_pages(row),
+        )
+    console.print(tbl)
+
+    fails = _threshold_failures(results, args)
+    if args.baseline and args.baseline.is_file():
+        base = json.loads(args.baseline.read_text(encoding="utf-8"))
+        prev = {r["rel_path"]: r for r in base.get("results") or []}
+        regressions = _compare_baseline(results, prev)
+        if regressions:
+            console.print("\n[yellow]相对基线恶化：[/yellow]")
+            for msg in regressions:
+                console.print(f"  [yellow]{msg}[/yellow]")
+            fails.extend(regressions)
+
+    if errors:
+        console.print("\n[red]解析/渲染失败的样本（必须先修掉才能出结论）：[/red]")
+        for e in errors:
+            console.print(f"  [red]{e['rel_path']}[/red] @ {e['stage']}: {e['error_type']}: {e['message'][:140]}")
+            fails.append(f"{e['rel_path']}: {e['error_type']} @ {e['stage']}")
+
+    if fails:
+        console.print(f"\n[red]门禁未通过：{len(fails)} 项[/red]")
+        for f in fails[:40]:
+            console.print(f"  [red]✗[/red] {f}")
+        console.print(
+            "\n定位工具：\n"
+            "  .venv/bin/python scripts/diagnose_pdf.py <pdf> --pages <起-止> --top 10\n"
+            f"  完整报告：{(Path(summary.get('out_dir', '')) / 'report.html')}"
+        )
+        return 1
+
+    console.print(f"\n[green]门禁通过：{len(results)} 份文档，无净增缺陷超标[/green]")
+    console.print(f"报告：{Path(summary.get('out_dir', '')) / 'report.html'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
