@@ -160,3 +160,23 @@ def test_table_cells_are_never_treated_as_inline_labels() -> None:
 
     label = _block("b2", [54.0, 332.0, 143.0, 338.0], ["Received"], 9.0)
     assert _is_inline_label(label, 6.0)
+
+
+def test_fit_guard_clears_false_overflow_warning() -> None:
+    """复核放得下时必须撤掉 fitter 的误报溢出告警。
+
+    jike 检验报告第 3 页 315 个 11pt 单元格里 63 个被 fitter 标了 WARN_OVERFLOW，
+    但真实绘制高度 9.5pt < 10.6pt 盒高；QA 同时读 block.warnings 与
+    typeset_result.warning，两处都必须清掉。
+    """
+    block = _block("b1", [300.0, 500.0, 340.0, 510.6], ["mg/kg"], 9.0)
+    block.table_cell_ref = "tbl1_r0_c2"  # 单元格不享受行内标签豁免
+    block.warnings = [WARN_OVERFLOW]
+    assert block.typeset_result is not None
+    block.typeset_result.warning = WARN_OVERFLOW
+    page = _page(block)
+
+    _enforce_fit(page, LayoutConfig(engine="global", font_scale_sync="doc"))
+
+    assert WARN_OVERFLOW not in block.warnings
+    assert block.typeset_result is not None and block.typeset_result.warning != WARN_OVERFLOW

@@ -223,16 +223,17 @@ def _enforce_fit(
     """
     shrunk = 0
     still_overflow = 0
+    cleared = [0]
     for block in page.blocks:
         if not _eligible(block):
             continue
         tr = block.typeset_result
         if tr is None or not tr.lines:
             continue
-        # 逃逸块（escape=compress/overflow）由 Tier-4 压缩阶段接管：压缩成功后会重新
-        # typeset 并再次进入本函数。这里重排会把逃逸标记抹掉，让「先压缩再求解」的契约失效。
-        if tr.escape is not None:
-            continue
+        # 逃逸块（escape=compress/overflow）由 Tier-4 压缩阶段接管：重排会把逃逸标记
+        # 抹掉，让「先压缩再求解」的契约失效。所以这里只做**复核**——放得下就撤掉
+        # 溢出告警（fitter 的启发式常误报），确实放不下则原样留给压缩阶段。
+        escaped = tr.escape is not None
         # 必须用 **layout_bbox**（真正画进去的盒子）而不是 _boxes() 的 intent 盒：
         # 表格单元格的 intent 高度是整行高（14pt），而实际渲染盒只有一行（9pt），
         # 用 intent 判断会把「两行塞进一行高的格子」判成放得下。
@@ -250,6 +251,23 @@ def _enforce_fit(
         # （337pt 的盒子放出 16.9pt），多行段落的下半部分就会压到下一个块上
         # （实测 oxazine 第 6 页 p5_b5 越界 17.2pt，压住 p5_b6 的首行）。
         if _drawn_height(len(tr.lines), tr.fitted_font_size, tr.fitted_line_height) <= box_h + 0.75:
+            # 本函数已用**真实绘制高度**复核过，比 fitter 的启发式更准；复核通过就撤掉
+            # fitter 留下的溢出告警，否则 QA 会把「已经放下」的块继续计入溢出
+            # （实测 jike 检验报告第 3 页 63/315 个 11pt 单元格被误计）。
+            # QA 同时读 `block.warnings` 和 `typeset_result.warning`，两处都要撤。
+            dirty = False
+            if WARN_OVERFLOW in block.warnings:
+                block.warnings = [w for w in block.warnings if w != WARN_OVERFLOW]
+                dirty = True
+            if tr.warning == WARN_OVERFLOW:
+                tr.warning = None
+                dirty = True
+            if dirty:
+                cleared[0] += 1
+            continue
+        if escaped:
+            # 确实放不下且已被判为逃逸：交给压缩阶段，这里不重排。
+            still_overflow += 1
             continue
         base = max(float(block.style.font_size), 1e-6)
         current = tr.fitted_font_size / base
