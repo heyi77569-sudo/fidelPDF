@@ -114,3 +114,33 @@ def test_locked_and_math_blocks_are_never_rewrapped() -> None:
     page = _page(locked, math)
     shrunk, still = _enforce_fit(page, LayoutConfig(engine="global", font_scale_sync="doc"))
     assert (shrunk, still) == (0, 0)
+
+
+def test_drawn_height_matches_pass9_paint_extent() -> None:
+    """判定必须用真实绘制高度，而不是盒高的百分比容差。
+
+    32 行 8.73pt 段落放进 337.7pt 的盒子：`_fits_height` 的 5% 容差放出 16.9pt，实测
+    Pass 9 绘制高度 361.0pt，越界 23pt 压住下一块（oxazine 第 6 页 p5_b5）。
+    """
+    from fidelpdf.layout.engine import _drawn_height
+
+    assert round(_drawn_height(32, 8.73, 1.3), 1) == 361.0
+    assert round(_drawn_height(1, 9.0, 1.2), 2) == 9.45
+    # 该块在 337.7pt 的盒子里放不下
+    assert _drawn_height(32, 8.73, 1.3) > 337.7
+
+
+def test_enforce_fit_shrinks_block_that_passes_legacy_tolerance() -> None:
+    """即使 fitter 认为「在 5% 容差内放得下」，只要真实绘制高度越界就必须缩。"""
+    from fidelpdf.layout.engine import _enforce_fit
+
+    lines = [f"line {i}" for i in range(32)]
+    block = _block("b1", [53.1, 75.7, 302.2, 413.4], lines, 8.73, lh=1.3)
+    page = _page(block)
+    shrunk, still = _enforce_fit(page, LayoutConfig(engine="global", font_scale_sync="doc"))
+    tr = block.typeset_result
+    assert tr is not None
+    assert shrunk == 1 and still == 0
+    # 缩完后真实绘制高度必须落在 337.7pt 盒子内（0.75pt 为取整余量）
+    painted = 1.05 * tr.fitted_font_size + (len(tr.lines) - 1) * tr.fitted_font_size * tr.fitted_line_height
+    assert painted <= 337.7 + 0.75

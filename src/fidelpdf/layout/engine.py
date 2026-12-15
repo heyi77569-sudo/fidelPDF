@@ -174,6 +174,20 @@ def _apply_page(page: PageIR, gm, plans, curves, boxes, cfg: LayoutConfig) -> tu
     return normalized, escapes
 
 
+def _drawn_height(n_lines: int, fs: float, lh: float) -> float:
+    """Vertical extent Pass 9 actually paints for `n_lines` at `fs`.
+
+    One line spans `ascent + descent` (Pass 9 anchors on the real hhea ascent and lets the
+    descent hang below the baseline), so the painted height is
+    `fs*(ascent+descent) + (n-1)*fs*lh`; with the 0.85/0.20 metrics Pass 9 uses that is
+    `1.05*fs + (n-1)*fs*lh`. Line count and size are discrete, so this is the only honest
+    "does it fit" measure -- a percentage tolerance on the box silently grows with the box.
+    """
+    if n_lines <= 0:
+        return 0.0
+    return 1.05 * fs + (n_lines - 1) * fs * lh
+
+
 def _is_inline_label(block: BlockIR, box_h: float) -> bool:
     """True for a single-line block whose box is shorter than two lines of its own text.
 
@@ -224,22 +238,27 @@ def _enforce_fit(
         # `box_h_raw < orig_fs * 1.18` 分支同源，不能按 em 高度判溢出。
         if _is_inline_label(block, box_h):
             continue
-        # 与 fitter 使用同一套容差（5%）判断，避免把「已按文档化容差放下」的块误判为溢出。
-        if _fits_height(len(tr.lines), tr.fitted_font_size, tr.fitted_line_height, box_h):
+        # 用**真实绘制高度**判断，而不是 fitter 的 5% 相对容差。
+        # Pass 9 一行实际占 fs*(ascent+descent) = 1.05*fs，最后一行还要算 descent：
+        #   drawn = fs*1.05 + (n-1)*fs*lh
+        # 而 `_fits_height` 用 `fs + (n-1)*fs*lh <= box_h*1.05`，容差随盒高线性放大
+        # （337pt 的盒子放出 16.9pt），多行段落的下半部分就会压到下一个块上
+        # （实测 oxazine 第 6 页 p5_b5 越界 17.2pt，压住 p5_b6 的首行）。
+        if _drawn_height(len(tr.lines), tr.fitted_font_size, tr.fitted_line_height) <= box_h + 0.75:
             continue
         base = max(float(block.style.font_size), 1e-6)
         current = tr.fitted_font_size / base
 
         def _search(lo: float, hi: float) -> Optional[TypesetResult]:
             best: Optional[TypesetResult] = None
-            for _ in range(12):
-                if hi - lo <= 1e-3:
+            for _ in range(14):
+                if hi - lo <= 5e-4:
                     break
                 mid = (lo + hi) * 0.5
                 cand = _rewrap(block, mid, cfg, box_w, box_h)
-                if cand.warning == WARN_OVERFLOW or not _fits_height(
-                    len(cand.lines), cand.fitted_font_size, cand.fitted_line_height, box_h
-                ):
+                if _drawn_height(
+                    len(cand.lines), cand.fitted_font_size, cand.fitted_line_height
+                ) > box_h + 0.75:
                     hi = mid
                 else:
                     best = cand
