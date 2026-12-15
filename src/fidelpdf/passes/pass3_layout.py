@@ -105,7 +105,7 @@ def _merge_superscript_bands(ybands: list[tuple[float, list[CharMap]]]) -> list[
 
 # 同一 y 带内允许的最大字号比。超过即视为不同排版元素（巨型序号 / 图注 / 脚注），
 # 必须分带，否则按 x 排序会把两段文字交错。
-_MAX_BAND_SIZE_RATIO = 1.6
+_MAX_BAND_SIZE_RATIO = 1.35
 
 # 双绘制（假粗 / 阴影 / 叠印）的位移上限，单位 pt。远小于 4pt 字号下的最小字距（>=2pt）。
 _DOUBLE_DRAW_PT = 1.5
@@ -1644,10 +1644,70 @@ def rebuild_page_blocks(
 
     blocks = _absorb_fragment_blocks(page_index, blocks, line_map, median_fs)
     _detect_and_expand_right_aligned_columns(blocks)
+    blocks = _merge_duplicate_blocks(blocks)
     _resolve_block_overlaps(blocks)
     if vert_chars:
         blocks.extend(_build_vertical_blocks(page_index, len(blocks) + 1, vert_chars))
     return grids, blocks
+
+
+def _merge_duplicate_blocks(blocks: list[BlockIR]) -> list[BlockIR]:
+    """Merge blocks that occupy the same box with the same source text.
+
+    Some producers paint a text run twice (dual-layer SDS forms, overprint layers, or a
+    Form XObject placed twice). PDFium reports both copies, and any copy our stream parser
+    could not bind to a glyph lands in the "leftover PDFium char" branch with
+    `op_index = -1` -- producing a second block on top of the first. The overlay then paints
+    the same glyphs twice, which is the single largest source of rendered-glyph collisions
+    in the corpus (observed: 12,103 on `sgs_sds_cr_target_en_de_dual_side.pdf`, i.e. 4
+    duplicated blocks per page).
+
+    Keep the copy that carries `stream_op_refs` (Pass 5 needs them to delete the source
+    text) and fold every other copy's refs into it.
+    """
+    if len(blocks) < 2:
+        return blocks
+    buckets: dict[tuple[Any, ...], list[BlockIR]] = {}
+    order: list[tuple[Any, ...]] = []
+    for blk in blocks:
+        key = (
+            round(float(blk.src_bbox[0]), 0),
+            round(float(blk.src_bbox[1]), 0),
+            round(float(blk.src_bbox[2]), 0),
+            round(float(blk.src_bbox[3]), 0),
+            (blk.src_text or "").strip(),
+        )
+        if not key[4]:
+            key = (id(blk),)  # 空文本块按自身唯一，避免整页空块被合并
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append(blk)
+
+    if len(order) == len(blocks):
+        return blocks
+
+    merged: list[BlockIR] = []
+    for key in order:
+        group = buckets[key]
+        keeper = max(group, key=lambda b: (len(b.stream_op_refs or []), -group.index(b)))
+        for other in group:
+            if other is keeper:
+                continue
+            existing = {
+                (ref.stream_id, tuple(ref.op_indices)) for ref in (keeper.stream_op_refs or [])
+            }
+            for ref in other.stream_op_refs or []:
+                if (ref.stream_id, tuple(ref.op_indices)) not in existing:
+                    keeper.stream_op_refs.append(ref)
+                    existing.add((ref.stream_id, tuple(ref.op_indices)))
+            for warn in other.warnings or []:
+                if warn not in keeper.warnings:
+                    keeper.warnings.append(warn)
+        merged.append(keeper)
+    # 保持原有阅读顺序
+    merged.sort(key=lambda b: blocks.index(b))
+    return merged
 
 
 def finalize_cross_page_layout(pages: list[PageIR]) -> None:
