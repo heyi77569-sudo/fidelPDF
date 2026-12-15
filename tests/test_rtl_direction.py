@@ -535,3 +535,51 @@ def test_unmatched_stream_glyph_with_different_code_is_absorbed() -> None:
             code_indices.update(it.code_index for it in ref.tj_slice)
     assert 0 in code_indices and 1 in code_indices, (code_indices, aligned)
     assert 384 in covered
+
+
+# --- 窄单元格里的不可断 token -----------------------------------------------
+
+
+def test_overwide_short_token_is_broken_in_narrow_cell() -> None:
+    """窄表格单元格里的短 token（`2025<a`/`mm3`）必须能断开。
+
+    organoids 第 31 页 19.2pt 宽的格子里放 `[译] 2025<a`（30pt 宽），原来的断词阈值
+    要求 token 长度 ≥8 才断，于是整块横向溢出 8pt。现在 token 本身超宽就断。
+    """
+    from fidelpdf.fonts.resolver import resolve_font
+    from fidelpdf.ir.schema import BlockIR, BlockStyle
+    from fidelpdf.passes.pass7_typesetter import _wrap_and_measure
+
+    block = BlockIR(
+        id="x",
+        src_bbox=[90.6, 87.6, 109.8, 130.7],
+        layout_bbox=[90.6, 87.6, 109.8, 130.7],
+        src_text="2025<a",
+        dst_text="[译] 2025<a",
+        style=BlockStyle(font_size=9.95),
+    )
+    spec = resolve_font("sans", False, False, "[译] 2025<a")
+    lines, _toks, widest = _wrap_and_measure(
+        block, spec, "[译] 2025<a", 9.005, 0.0, 19.2, allow_word_break=True
+    )
+    assert len(lines) >= 2, lines
+    assert widest <= 19.2 * 1.03 + 2.0, (lines, widest)
+
+
+def test_short_word_not_broken_when_it_fits() -> None:
+    """放得下就不该硬断（避免正常短词被切开）。"""
+    from fidelpdf.fonts.resolver import resolve_font
+    from fidelpdf.ir.schema import BlockIR, BlockStyle
+    from fidelpdf.passes.pass7_typesetter import _wrap_and_measure
+
+    block = BlockIR(
+        id="x",
+        src_bbox=[0.0, 0.0, 200.0, 20.0],
+        layout_bbox=[0.0, 0.0, 200.0, 20.0],
+        src_text="mm3",
+        dst_text="mm3",
+        style=BlockStyle(font_size=9.0),
+    )
+    spec = resolve_font("sans", False, False, "mm3")
+    lines, _t, _w = _wrap_and_measure(block, spec, "mm3", 9.0, 0.0, 200.0, allow_word_break=True)
+    assert lines == ["mm3"], lines

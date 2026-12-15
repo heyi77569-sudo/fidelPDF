@@ -213,7 +213,12 @@ def _soft_break_word(
     max_w: float,
 ) -> list[str]:
     """Break an over-wide Latin/German compound word at separators or syllable boundaries."""
-    if _measure_atom_width(spec, blk, "text", word, font_size, letter_spacing_em) <= max_w * 1.01 or len(word) < 8:
+    if _measure_atom_width(spec, blk, "text", word, font_size, letter_spacing_em) <= max_w * 1.01:
+        return [word]
+    # 短的不可断 token（`2025<a`、`mm3`、`USA`）在窄表格单元格里也必须能断开，
+    # 否则整块横向溢出（organoids 第 31 页 19.2pt 宽的格子放 `[译] 2025<a` 超 8pt）。
+    # 只有 1-2 个字符的原子不拆（拆了没有意义、且会把单位切碎）。
+    if len(word) < 3:
         return [word]
 
     # 1. Split cleanly after existing hyphen/slash separators first
@@ -250,6 +255,14 @@ def _soft_break_word(
             break
         out.append(rem[:best_cut] + "-")
         rem = rem[best_cut:]
+    if len(rem) >= 3:
+        # 收尾：剩下的部分仍超宽时按字符硬断（窄表格单元格里 `2025<a` / `mm3` 这类
+        # 不可断 token 必须切开，否则整块横向溢出）。至少保留 2 字符，避免出现孤字。
+        while len(rem) > 2 and _measure_atom_width(
+            spec, blk, "text", rem, font_size, letter_spacing_em
+        ) > max_w:
+            out.append(rem[:2])
+            rem = rem[2:]
     out.append(rem)
     return out
 
@@ -278,7 +291,21 @@ def _wrap_and_measure(
     if allow_word_break:
         atoms: list[tuple[str, str]] = []
         for kind, val in raw_atoms:
-            if kind == "text" and val != " " and len(val) >= 8:
+            # 长的拉丁复合词一律尝试断开（原有行为）；**本身已超宽**的短 token
+            # （`2025<a`、`mm3`、长度 3-7）在窄表格单元格里也必须断，否则整块横向溢出
+            # （organoids 第 31 页 19.2pt 宽的格子放 `2025<a` 超 8pt）。
+            needs_break = (
+                kind == "text"
+                and val != " "
+                and (
+                    len(val) >= 8
+                    or (
+                        len(val) >= 3
+                        and _measure_atom_width(spec, blk, "text", val, font_size, letter_spacing_em) > max_w
+                    )
+                )
+            )
+            if needs_break:
                 for piece in _soft_break_word(spec, blk, val, font_size, letter_spacing_em, max_w):
                     atoms.append(("text", piece))
             else:
