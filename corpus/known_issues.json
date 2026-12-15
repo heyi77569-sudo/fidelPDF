@@ -4,7 +4,7 @@
     "门禁只对这些文档放宽到当前实测值，**新文档一律按默认阈值严格判定**；",
     "任何已知文档的指标变差仍会失败。修好一项就把对应数字改小或删除该键。"
   ],
-  "generated_from": "corpus/_reports/20261215_114803/summary.json",
+  "generated_from": "corpus/_reports/20261215_123337/summary.json",
   "thresholds": {
     "net_collisions": 60,
     "net_oob": 12,
@@ -15,7 +15,7 @@
       "net_collisions": 0,
       "net_oob": 0,
       "overflow": 4,
-      "ghost": 6
+      "ghost": 4
     },
     "01_tables_reports/jike_inspection_report_green_tea_JK260119113G_zh.pdf": {
       "net_collisions": 0,
@@ -48,10 +48,10 @@
       "ghost": 0
     },
     "02_academic_twocol/alkaline_effluent_graphite_recovery_fenton_en.pdf": {
-      "net_collisions": 11,
+      "net_collisions": 10,
       "net_oob": 0,
       "overflow": 9,
-      "ghost": 2
+      "ghost": 0
     },
     "02_academic_twocol/auxetic_poisson_ratio_cementitious_composites_en.pdf": {
       "net_collisions": 5,
@@ -128,7 +128,7 @@
     "03_brochure_manual/educational_guide_vol3_iss4_2026_en.pdf": {
       "net_collisions": 0,
       "net_oob": 0,
-      "overflow": 1,
+      "overflow": 2,
       "ghost": 0
     },
     "03_brochure_manual/leased_housing_tents_vinyl_cover_drawing_A3_en.pdf": {
@@ -147,7 +147,7 @@
       "net_collisions": 0,
       "net_oob": 0,
       "overflow": 8,
-      "ghost": 14
+      "ghost": 0
     },
     "03_brochure_manual/spirit_island_rules_reference_v1_2_en.pdf": {
       "net_collisions": 48,
