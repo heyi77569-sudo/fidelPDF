@@ -59,16 +59,23 @@ DEFAULT_MAX_OVERFLOW = 220
 KNOWN_ISSUES_NAME = "known_issues.json"
 
 
-def _load_known_issues(corpus_dir: Path) -> dict[str, dict[str, int]]:
+def _load_known_issues(corpus_dir: Path) -> tuple[dict[str, dict[str, int]], Optional[int]]:
+    """Return `(documents, max_pages_at_generation)`.
+
+    基线是用某个 `--max-pages` 跑出来的实测值，换一个页数范围就不可比（3 页样本的
+    缺陷数远小于整本）。所以基线自带 `max_pages`，页数不匹配时**不启用**，避免用
+    「3 页的宽松阈值」放行「整本的严重问题」。
+    """
     path = corpus_dir / KNOWN_ISSUES_NAME
     if not path.is_file():
-        return {}
+        return {}, None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return {}
+        return {}, None
     docs = data.get("documents")
-    return docs if isinstance(docs, dict) else {}
+    scope = data.get("max_pages")
+    return (docs if isinstance(docs, dict) else {}), (int(scope) if isinstance(scope, int) else None)
 
 
 def _num(row: dict[str, Any], key: str) -> int:
@@ -235,7 +242,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
     console.print(tbl)
 
-    known = _load_known_issues(args.corpus)
+    known, known_scope = _load_known_issues(args.corpus)
+    if known and known_scope is not None and known_scope != args.max_pages:
+        console.print(
+            f"[yellow]注意：{KNOWN_ISSUES_NAME} 是基于 --max-pages {known_scope} 实测的，"
+            f"本次是 {args.max_pages}，页数不匹配 -> 不启用已知缺陷基线（按默认阈值判定）[/yellow]"
+        )
+        known = {}
     fails = _threshold_failures(results, args, known)
     if args.baseline and args.baseline.is_file():
         base = json.loads(args.baseline.read_text(encoding="utf-8"))

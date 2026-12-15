@@ -134,8 +134,18 @@ def test_known_issues_file_is_loaded_from_corpus_dir(tmp_path) -> None:
 
     from scripts.corpus_gate import _load_known_issues
 
-    assert _load_known_issues(tmp_path) == {}
+    assert _load_known_issues(tmp_path) == ({}, None)
     (tmp_path / "known_issues.json").write_text(
-        _json.dumps({"documents": {"a.pdf": {"net_collisions": 9}}}), encoding="utf-8"
+        _json.dumps({"documents": {"a.pdf": {"net_collisions": 9}}, "max_pages": 3}), encoding="utf-8"
     )
-    assert _load_known_issues(tmp_path)["a.pdf"]["net_collisions"] == 9
+    docs, scope = _load_known_issues(tmp_path)
+    assert docs["a.pdf"]["net_collisions"] == 9
+    assert scope == 3
+
+
+def test_known_issues_scope_must_match_page_range() -> None:
+    """基线是用 3 页样本实测的，整本跑时必须忽略它（否则用宽松阈值放行严重问题）。"""
+    known = {"old.pdf": {"net_collisions": 170}}
+    # 页数不匹配时调用方会传空 dict，此时按默认阈值严格判
+    fresh_run = _threshold_failures([_row(rel="old.pdf", col=170)], _args(), {})
+    assert any("净增碰撞 170 > 60" in f for f in fresh_run)
