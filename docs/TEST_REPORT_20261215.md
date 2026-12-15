@@ -199,7 +199,39 @@ FIDELPDF_MOCK_TAG=0 .venv/bin/python scripts/ab_benchmark.py --corpus corpus \
 
 ---
 
-## 六、增量回归门禁（新增 PDF 后怎么用）
+## 六、第四轮（门禁交付）
+
+第四轮的目标从「修缺陷」转向「把排查能力交付出去」，让后续新增 PDF 时能自动发现并定位问题。
+
+### 新增两个工具
+
+| 工具 | 作用 |
+| :--- | :--- |
+| [`scripts/corpus_gate.py`](../scripts/corpus_gate.py) | 语料回归门禁：自动发现语料、只看净增缺陷、点名最差页、可与历史基线对比 |
+| [`corpus/known_issues.json`](../corpus/known_issues.json) | 已知缺陷基线：老文档停在原地可放行，变差立刻失败；新文档走默认阈值从严 |
+
+### 第四轮修的缺陷
+
+| 编号 | 问题 | 根因 | 落点 |
+| :--- | :--- | :--- | :--- |
+| D1 | A/B 判定把「源稿自身排版坏」算成翻译退化（22/32 文档永远判退化） | 只比绝对量，没扣源稿基线 | `DocQAReport` 新增 `source_rendered_collisions` / `source_width_oob`，判定改用净增 |
+| D2 | 双栏参考文献逐字交错（alkaline 第 13 页 119 处） | PDFium 把同一条目报成两块且**纵向穿插**，Pass 3 出两块后 `_resolve_block_overlaps` 只能压底边，仍各需一整行 | `pass3_layout._merge_intertwined_fragments` 合并交错碎片 |
+
+### 整本口径现状（`corpus/_reports/20261215_114803`，32 份 / ~1000 页）
+
+| 指标 | 数值 |
+| :--- | ---: |
+| 崩溃文档 | **0** |
+| 净增碰撞合计 | **281**（30/32 文档为 0） |
+| 溢出块合计 | **1,128** |
+| 重影合计 | **27** |
+| 净增越界合计 | **0** |
+| 判改善 / 判退化 | **24 / 3** |
+| 单测 | **212 passed** |
+
+---
+
+## 七、增量回归门禁（新增 PDF 后怎么用）
 
 `scripts/corpus_gate.py` 是面向「后续不断添加文档」的入口。它把 A/B、净增判定、最差页定位
 和基线对比合成一条命令：
