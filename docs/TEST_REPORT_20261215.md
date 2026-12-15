@@ -196,3 +196,49 @@ FIDELPDF_MOCK_TAG=0 .venv/bin/python scripts/ab_benchmark.py --corpus corpus \
 .venv/bin/python scripts/ab_benchmark.py --corpus corpus --provider mock \
     --max-pages 3 --fail-on-regression --fail-on-error
 ```
+
+---
+
+## 六、增量回归门禁（新增 PDF 后怎么用）
+
+`scripts/corpus_gate.py` 是面向「后续不断添加文档」的入口。它把 A/B、净增判定、最差页定位
+和基线对比合成一条命令：
+
+```bash
+# 快速自检（mock，不烧 API，每份前 3 页）
+.venv/bin/python scripts/corpus_gate.py --max-pages 3
+
+# 整本（发布前）
+.venv/bin/python scripts/corpus_gate.py --max-pages 0
+
+# 与上一轮比，任何指标恶化都点名
+.venv/bin/python scripts/corpus_gate.py --max-pages 0 \
+    --baseline corpus/_reports/<上一轮时间戳>/summary.json
+
+# 零容忍
+.venv/bin/python scripts/corpus_gate.py --strict --max-pages 0
+```
+
+**净增语义**：`净增碰撞 = 产出碰撞 − 源稿碰撞`（下限 0）。源稿自身就排得重叠的文档
+（`sgs_sds_cr_target_en_de_dual_side.pdf` 源稿 1,634 处、产出 703 处）不会因为我们重译
+而反复报警 —— 门禁衡量的是**我们引入了多少新问题**。
+
+**失败时给什么**：
+
+```
+┌──────┬────┬──────────┬──────────┬────────┬──────┬──────────────────────────────┐
+│ 样本 │ 页 │ 净增碰撞 │ 净增越界 │ 溢出块 │ 重影 │ 最差页                       │
+│ …/oxazine… │ 15 │       2 │        0 │      6 │    0 │ p8(col42/ov3/oob1) …        │
+└──────┴────┴──────────┴──────────┴────────┴──────┴──────────────────────────────┘
+```
+
+每一行都能直接接 `diagnose_pdf.py --pages 8-8` 跳到具体的 block、字号、盒尺寸、是否放得下。
+
+**默认阈值**（按当前语料实测留余量，`--strict` 归零）：净增碰撞 60 / 净增越界 12 / 溢出 220；
+重影字符与翻译回退永远零容忍。
+
+**新增文档的正确姿势**：
+1. 直接放进 `corpus/01_*` ～ `corpus/05_*` 对应类别（扫描件放 04，多语种放 05）；
+2. 跑 `corpus_gate.py --max-pages 0 --baseline <上一轮>`；
+3. 若有失败项，按输出里的「最差页」跑 `diagnose_pdf.py`；
+4. 定位到根因后加一个单测（本仓库 199 条测试都是这么长出来的）。

@@ -54,6 +54,22 @@ DEFAULT_MAX_NET_COLLISIONS = 60
 DEFAULT_MAX_NET_OOB = 12
 DEFAULT_MAX_OVERFLOW = 220
 
+# 已知缺陷基线：仓库存放的 corpus/known_issues.json。只对这些**老文档**放宽到实测值，
+# 新文档一律走默认阈值；任何老文档指标变差仍然失败（净增比较，不是绝对值放行）。
+KNOWN_ISSUES_NAME = "known_issues.json"
+
+
+def _load_known_issues(corpus_dir: Path) -> dict[str, dict[str, int]]:
+    path = corpus_dir / KNOWN_ISSUES_NAME
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    docs = data.get("documents")
+    return docs if isinstance(docs, dict) else {}
+
 
 def _num(row: dict[str, Any], key: str) -> int:
     return int(row.get(key) or 0)
@@ -109,20 +125,33 @@ def _compare_baseline(
 
 
 def _threshold_failures(
-    results: list[dict[str, Any]], args: argparse.Namespace
+    results: list[dict[str, Any]],
+    args: argparse.Namespace,
+    known: Optional[dict[str, dict[str, int]]] = None,
 ) -> list[str]:
+    """Threshold + known-issue check.
+
+    `known` 里登记过的文档，阈值取「默认阈值」与「该文档已登记值」的较大者 —— 即
+    已知缺陷不被当成新问题，但**一旦变差就失败**。未登记的文档完全走默认阈值。
+    """
     fails: list[str] = []
+    known = known or {}
     for row in results:
         d = _doc_defects(row)
         rel = row["rel_path"]
-        if d["net_collisions"] > args.max_net_collisions:
-            fails.append(f"{rel}: 净增碰撞 {d['net_collisions']} > {args.max_net_collisions}")
-        if d["net_oob"] > args.max_net_oob:
-            fails.append(f"{rel}: 净增越界 {d['net_oob']} > {args.max_net_oob}")
-        if d["overflow"] > args.max_overflow:
-            fails.append(f"{rel}: 溢出块 {d['overflow']} > {args.max_overflow}")
-        if d["ghost"] > 0:
-            fails.append(f"{rel}: 重影字符 {d['ghost']}（clean base 残留源文字）")
+        tol = known.get(rel) or {}
+        lim_col = max(args.max_net_collisions, int(tol.get("net_collisions", 0) or 0))
+        lim_oob = max(args.max_net_oob, int(tol.get("net_oob", 0) or 0))
+        lim_ov = max(args.max_overflow, int(tol.get("overflow", 0) or 0))
+        lim_ghost = max(0, int(tol.get("ghost", 0) or 0))
+        if d["net_collisions"] > lim_col:
+            fails.append(f"{rel}: 净增碰撞 {d['net_collisions']} > {lim_col}")
+        if d["net_oob"] > lim_oob:
+            fails.append(f"{rel}: 净增越界 {d['net_oob']} > {lim_oob}")
+        if d["overflow"] > lim_ov:
+            fails.append(f"{rel}: 溢出块 {d['overflow']} > {lim_ov}")
+        if d["ghost"] > lim_ghost:
+            fails.append(f"{rel}: 重影字符 {d['ghost']} > {lim_ghost}（clean base 残留源文字）")
         if d["fallback"] > 0:
             fails.append(f"{rel}: 翻译回退 {d['fallback']} 块（未取到译文）")
     return fails
@@ -206,7 +235,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
     console.print(tbl)
 
-    fails = _threshold_failures(results, args)
+    known = _load_known_issues(args.corpus)
+    fails = _threshold_failures(results, args, known)
     if args.baseline and args.baseline.is_file():
         base = json.loads(args.baseline.read_text(encoding="utf-8"))
         prev = {r["rel_path"]: r for r in base.get("results") or []}

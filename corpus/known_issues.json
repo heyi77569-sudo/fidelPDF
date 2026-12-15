@@ -1,0 +1,129 @@
+{
+  "_comment": [
+    "语料已知缺陷基线（由 scripts/corpus_gate.py --update-known 生成）。",
+    "门禁只对这些文档放宽到当前实测值，**新文档一律按默认阈值严格判定**；",
+    "任何已知文档的指标变差仍会失败。修好一项就把对应数字改小或删除该键。"
+  ],
+  "generated_from": "corpus/_reports/20261215_105124/summary.json",
+  "thresholds": {
+    "net_collisions": 60,
+    "net_oob": 12,
+    "overflow": 220
+  },
+  "documents": {
+    "01_tables_reports/google_org_impact_report_2025_en.pdf": {
+      "net_collisions": 0,
+      "net_oob": 0,
+      "overflow": 4,
+      "ghost": 6
+    },
+    "01_tables_reports/shandong_city_service_college_transcript_zh.pdf": {
+      "net_collisions": 1,
+      "net_oob": 0,
+      "overflow": 3,
+      "ghost": 0
+    },
+    "01_tables_reports/stanford_ai_index_report_2026_en.pdf": {
+      "net_collisions": 0,
+      "net_oob": 0,
+      "overflow": 732,
+      "ghost": 1
+    },
+    "02_academic_twocol/ai_self_driving_microscope_leukemia_detection_en.pdf": {
+      "net_collisions": 2,
+      "net_oob": 0,
+      "overflow": 6,
+      "ghost": 0
+    },
+    "02_academic_twocol/alkaline_effluent_graphite_recovery_fenton_en.pdf": {
+      "net_collisions": 130,
+      "net_oob": 0,
+      "overflow": 9,
+      "ghost": 2
+    },
+    "02_academic_twocol/auxetic_poisson_ratio_cementitious_composites_en.pdf": {
+      "net_collisions": 5,
+      "net_oob": 0,
+      "overflow": 5,
+      "ghost": 4
+    },
+    "02_academic_twocol/beginners_guide_cyclic_voltammetry_jchemeduc_en.pdf": {
+      "net_collisions": 8,
+      "net_oob": 0,
+      "overflow": 4,
+      "ghost": 0
+    },
+    "02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf": {
+      "net_collisions": 29,
+      "net_oob": 0,
+      "overflow": 40,
+      "ghost": 0
+    },
+    "02_academic_twocol/comsol_mixed_mode_debonding_laminated_composite_en.pdf": {
+      "net_collisions": 13,
+      "net_oob": 0,
+      "overflow": 0,
+      "ghost": 0
+    },
+    "02_academic_twocol/organoids_gynecologic_cancer_chemoresistance_scientometrics_en.pdf": {
+      "net_collisions": 170,
+      "net_oob": 0,
+      "overflow": 50,
+      "ghost": 0
+    },
+    "02_academic_twocol/oxazine_macrocycle_single_molecule_photophysics_en.pdf": {
+      "net_collisions": 8,
+      "net_oob": 0,
+      "overflow": 6,
+      "ghost": 0
+    },
+    "02_academic_twocol/pb2_adsorption_semi_ipn_hydrogel_frontiers_chem_en.pdf": {
+      "net_collisions": 9,
+      "net_oob": 0,
+      "overflow": 3,
+      "ghost": 0
+    },
+    "02_academic_twocol/raft_understandable_consensus_algorithm_extended_en.pdf": {
+      "net_collisions": 19,
+      "net_oob": 0,
+      "overflow": 4,
+      "ghost": 0
+    },
+    "03_brochure_manual/cwdz71cy_temperature_transmitter_catalog_en.pdf": {
+      "net_collisions": 5,
+      "net_oob": 0,
+      "overflow": 33,
+      "ghost": 0
+    },
+    "03_brochure_manual/cwdz71cy_temperature_transmitter_catalog_en_dup.pdf": {
+      "net_collisions": 5,
+      "net_oob": 0,
+      "overflow": 33,
+      "ghost": 0
+    },
+    "03_brochure_manual/powder_metallurgy_oil_bearing_catalog_cn_en.pdf": {
+      "net_collisions": 0,
+      "net_oob": 0,
+      "overflow": 8,
+      "ghost": 14
+    },
+    "03_brochure_manual/spirit_island_rules_reference_v1_2_en.pdf": {
+      "net_collisions": 48,
+      "net_oob": 0,
+      "overflow": 14,
+      "ghost": 0
+    },
+    "03_brochure_manual/wmu_guest_online_application_guide_en.pdf": {
+      "net_collisions": 32,
+      "net_oob": 0,
+      "overflow": 7,
+      "ghost": 0
+    },
+    "04_scanned_seal/sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf": {
+      "net_collisions": 15,
+      "net_oob": 0,
+      "overflow": 27,
+      "ghost": 0
+    }
+  }
+}

@@ -111,3 +111,31 @@ def test_baseline_comparison_names_every_regressed_metric() -> None:
 
 def test_baseline_missing_document_is_not_a_regression() -> None:
     assert _compare_baseline([_row(rel="new.pdf", col=999)], {}) == []
+
+
+def test_known_issues_relax_only_registered_documents() -> None:
+    """已知缺陷基线：登记过的文档放宽到实测值，新文档仍走默认阈值。"""
+    known = {"old.pdf": {"net_collisions": 170, "overflow": 732, "ghost": 14}}
+
+    # 老文档处在已登记水平 -> 通过
+    assert _threshold_failures([_row(rel="old.pdf", col=170, overflow=732, ghost=14)], _args(), known) == []
+
+    # 老文档变差 -> 失败
+    worse = _threshold_failures([_row(rel="old.pdf", col=200, overflow=732, ghost=14)], _args(), known)
+    assert any("净增碰撞 200 > 170" in f for f in worse)
+
+    # 新文档即使比老文档的登记值低，也必须过默认阈值
+    fresh = _threshold_failures([_row(rel="new.pdf", col=100)], _args(), known)
+    assert any("new.pdf" in f for f in fresh)
+
+
+def test_known_issues_file_is_loaded_from_corpus_dir(tmp_path) -> None:
+    import json as _json
+
+    from scripts.corpus_gate import _load_known_issues
+
+    assert _load_known_issues(tmp_path) == {}
+    (tmp_path / "known_issues.json").write_text(
+        _json.dumps({"documents": {"a.pdf": {"net_collisions": 9}}}), encoding="utf-8"
+    )
+    assert _load_known_issues(tmp_path)["a.pdf"]["net_collisions"] == 9

@@ -16,3 +16,6 @@ corpus/*.pdf
 corpus/**/*.pdf
 corpus/_reports/
 corpus/_cache/
+
+# 语料已知缺陷基线是**代码资产**（需要入库，让门禁可复现）
+!corpus/known_issues.json
