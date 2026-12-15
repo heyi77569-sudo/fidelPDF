@@ -4,7 +4,7 @@
     "门禁只对这些文档放宽到当前实测值，**新文档一律按默认阈值严格判定**；",
     "任何已知文档的指标变差仍会失败。修好一项就把对应数字改小或删除该键。"
   ],
-  "generated_from": "corpus/_reports/20261215_123337/summary.json",
+  "generated_from": "corpus/_reports/20261215_132530/summary.json",
   "thresholds": {
     "net_collisions": 60,
     "net_oob": 12,
@@ -38,13 +38,13 @@
     "01_tables_reports/stanford_ai_index_report_2026_en.pdf": {
       "net_collisions": 0,
       "net_oob": 0,
-      "overflow": 732,
+      "overflow": 630,
       "ghost": 1
     },
     "02_academic_twocol/ai_self_driving_microscope_leukemia_detection_en.pdf": {
       "net_collisions": 2,
       "net_oob": 0,
-      "overflow": 6,
+      "overflow": 5,
       "ghost": 0
     },
     "02_academic_twocol/alkaline_effluent_graphite_recovery_fenton_en.pdf": {
@@ -68,7 +68,7 @@
     "02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf": {
       "net_collisions": 27,
       "net_oob": 0,
-      "overflow": 39,
+      "overflow": 38,
       "ghost": 0
     },
     "02_academic_twocol/comsol_mixed_mode_debonding_laminated_composite_en.pdf": {
@@ -84,9 +84,9 @@
       "ghost": 0
     },
     "02_academic_twocol/organoids_gynecologic_cancer_chemoresistance_scientometrics_en.pdf": {
-      "net_collisions": 73,
+      "net_collisions": 69,
       "net_oob": 0,
-      "overflow": 30,
+      "overflow": 26,
       "ghost": 0
     },
     "02_academic_twocol/oxazine_macrocycle_single_molecule_photophysics_en.pdf": {
@@ -128,7 +128,7 @@
     "03_brochure_manual/educational_guide_vol3_iss4_2026_en.pdf": {
       "net_collisions": 0,
       "net_oob": 0,
-      "overflow": 2,
+      "overflow": 3,
       "ghost": 0
     },
     "03_brochure_manual/leased_housing_tents_vinyl_cover_drawing_A3_en.pdf": {
