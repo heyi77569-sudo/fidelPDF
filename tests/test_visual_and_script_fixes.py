@@ -226,3 +226,11 @@ def test_index_html_binds_scroll_sync_to_pane_bodies() -> None:
     assert 'rightBody.addEventListener("scroll"' in html
     assert "leftPane.onscroll" not in html
     assert "rightPane.onscroll" not in html
+
+
+def test_index_html_wraps_flow_paragraph_in_single_block_child() -> None:
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    assert "if (flow) {" in html
+    assert 'wrap.style.width = "100%";' in html
+    assert "pushStyled(wrap," in html
+    assert "pushStyled(holder," not in html

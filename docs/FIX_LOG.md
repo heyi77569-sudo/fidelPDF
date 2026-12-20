@@ -48,7 +48,7 @@
 
 7. **`src/fidelpdf/server/static/index.html`（前端画布）**
    - 切换任务/新建任务/清空时必须调 `resetSourceDoc()` 并校验 `jobId` 与 `wrap.isConnected`，防止残留上一篇 PDF 的 P1。
-   - `spanRuns()` 须通过 `expandWithSpanMap()` 映射 `{{KEEP_n}}` 偏移；普通段落连续流式渲染不硬插 `\n`；非段落逐行 `white-space: pre`；无预警块保持 `overflow: visible`。
+   - `spanRuns()` 须通过 `expandWithSpanMap()` 映射 `{{KEEP_n}}` 偏移；普通段落连续流式渲染不硬插 `\n`，**且必须包进单个 `<div>` 容器**（否则单行块开启 `display:flex; flex-direction:column` 时内联 `<span>`/`<sup>` 会竖向堆叠压住下段）；非段落逐行 `white-space: pre`；无预警块保持 `overflow: visible`。
    - 顶栏 `#chkTranslateImages` 默认不勾选（`translate_images=false`）。
    - 左右同步滚动**必须**绑定在真正滚动容器 `#leftBody`/`#rightBody`（`.pane-body`），禁止绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`。
 
@@ -80,6 +80,7 @@
 | `FIX-017` | 12-20 | 前端拖动滚动条无法左右对照同步滑动 | 改版后 `onscroll` 仍绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`，真正滚动容器是 `#leftBody`/`#rightBody` | `index.html` | 左右同步滚动必须绑在 `#leftBody`/`#rightBody` 并用 `requestAnimationFrame` 防回弹 | `test_index_html_binds_scroll_sync_to_pane_bodies` |
 | `FIX-018` | 12-20 | 扫描书 P22 人像照片仍过曝偏色且裁切（`job_b17de53e6b`） | 右侧书脊暗边使 `dewarp_photo_quad` 误判梯形，设 `did_dewarp=True` 后跳过保护并触发 `_normalized_luma` 漂白 | `ocr_inpaint.py` | 透视矫正须有内侧角点（`>=2`）与三边暗背景（`>=25%`）；平整无倾斜去阴影阈值 `border_std>22` 或 `border_spr>35` | `test_dewarp_skips_full_bleed_portrait_with_one_dark_edge` |
 | `FIX-019` | 12-20 | 学术论文作者编号悬空撞字、邮编错抬、`Ctsk^{Spp1}/Spp1^{f/f}` 与 `0.5%^{47}` 错位（*Cancer Cell* `job_3597bae4d2`） | `_merge_superscript_bands` 整行拒绝多上标带；Pass 4 未重排字符且 `_char_positions` 无界跳飞，缺数字中间保护与自嵌套防护 | `pass3_layout.py`, `pass4_guard.py`, `index.html` | 上标逐簇折叠；`_block_chars_from_page` 重排；`_char_positions` 限窗；禁拆邮编/纯数块；前端 `<sup>` 渲染 | `test_superscript_folding.py` |
+| `FIX-020` | 12-20 | 前端单行带内联样式/上标块竖向堆叠并压住下段（`bone_metastases` P12 `p11_b23`） | `FIX-012` 与 `FIX-019` 叠加：`.dst-text-preview` 为 `flex-direction:column`，而 `if (flow)` 将 `<span>`/`<sup>`/文本直接挂到根节点导致竖排 | `index.html` | `if (flow)` 必须先包进单个 `<div style="width:100%">` 再调用 `pushStyled` | `test_index_html_wraps_flow_paragraph_in_single_block_child` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

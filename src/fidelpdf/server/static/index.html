@@ -740,7 +740,10 @@ function buildStyledPreview(b) {
     }
   };
   if (flow) {
-    pushStyled(holder, lines.join(""), 0);
+    const wrap = document.createElement("div");
+    wrap.style.width = "100%";
+    pushStyled(wrap, lines.join(""), 0);
+    holder.appendChild(wrap);
     return holder;
   }
   let cursor = 0;
