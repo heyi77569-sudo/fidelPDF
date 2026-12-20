@@ -192,7 +192,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
         <select id="zoomSelect"><option value="fit">适应</option><option value="1.0">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2.0">200%</option></select>
         <button onclick="adjustZoom(0.2)" title="放大">+</button>
       </div>
-      <label class="chk"><input type="checkbox" id="chkVectorLeft" checked />原稿矢量渲染</label>
+      <label class="chk" title="改用浏览器 PDF.js 矢量重绘左栏原稿；默认关闭，使用与右侧一致的后端 PDFium 渲染，避免罕见东亚字体在左栏静默消失"><input type="checkbox" id="chkVectorLeft" />原稿矢量渲染</label>
       <label class="chk" title="右侧直接渲染真实导出 PDF（100% 所见即所得）；取消勾选可切换 DOM 文本模式"><input type="checkbox" id="chkTruePdfRight" checked />真实 PDF 预览</label>
       <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
       <label class="chk" title="识别并翻译 PDF 嵌入图片/插画内的文字（耗时略增）"><input type="checkbox" id="chkTranslateImages" />翻译图片内文字</label>
@@ -304,7 +304,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 <script>const IMG_SCALE = 2.0;
 let viewScale = 1.0, zoomMode = "fit", pagesMetaCache = [];
 let jobId = null, dstLang = "zh", irDoc = null, selectedBlock = null, warnCursor = 0, activeES = null;
-let srcPdfDoc = null, srcPdfDocJobId = null, srcPdfDocPromise = null, pdfjsLib = null, pdfjsTried = false, totalPagesForProgress = 0, donePagesCount = 0;
+let srcPdfDoc = null, srcPdfDocJobId = null, srcPdfDocPromise = null, pdfjsLib = null, pdfjsTried = false, pdfjsBaseUrl = "", totalPagesForProgress = 0, donePagesCount = 0;
 let lastRightScale = IMG_SCALE;
 const rightImgTokens = new Map();
 const leftPane = document.getElementById("leftPane");
@@ -484,6 +484,7 @@ async function loadPdfJs() {
       const mod = await withTimeout(import(/* webpackIgnore: true */ url), 3500);
       if (mod && typeof mod.getDocument === "function") {
         pdfjsLib = mod;
+        pdfjsBaseUrl = url.replace(/(?:build\/)?pdf\.mjs.*$/, "");
         if (mod.GlobalWorkerOptions) {
           try {
             mod.GlobalWorkerOptions.workerSrc = url.replace(/pdf\.mjs.*$/, "pdf.worker.mjs");
@@ -514,11 +515,17 @@ async function ensureSourceDoc() {
   const lib = await loadPdfJs();
   if (!lib || jobId !== targetJobId) return null;
   srcPdfDocJobId = targetJobId;
-  srcPdfDocPromise = lib.getDocument({
+  const docOpts = {
     url: `/api/v1/jobs/${targetJobId}/source-pdf`,
     disableAutoFetch: false,
     withCredentials: false,
-  }).promise.then((doc) => {
+  };
+  if (pdfjsBaseUrl) {
+    docOpts.cMapUrl = `${pdfjsBaseUrl}cmaps/`;
+    docOpts.cMapPacked = true;
+    docOpts.standardFontDataUrl = `${pdfjsBaseUrl}standard_fonts/`;
+  }
+  srcPdfDocPromise = lib.getDocument(docOpts).promise.then((doc) => {
     if (jobId !== targetJobId) {
       try { doc.destroy(); } catch (err) { /* ignore */ }
       return null;

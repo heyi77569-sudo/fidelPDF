@@ -114,3 +114,13 @@ def test_index_html_hides_handles_unless_selected_and_clears_default_boxes() -> 
     assert ".show-boxes .src-box{" in html
     assert "if (selectedBlock && selectedBlock.id === b.id && !b.locked)" in html
     assert 'e.key === "Escape" && selectedBlock' in html
+
+
+def test_index_html_defaults_left_pane_to_pdfium_and_configures_pdfjs_cmaps() -> None:
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    assert 'id="chkVectorLeft"' in html
+    assert 'id="chkVectorLeft" checked' not in html
+    assert "pdfjsBaseUrl" in html
+    assert "cMapUrl" in html
+    assert "cMapPacked = true" in html or "cMapPacked: true" in html
+    assert "standardFontDataUrl" in html
