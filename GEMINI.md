@@ -17,4 +17,5 @@
 - **改前必查**：每次修复 Bug 或调整核心 Pass / 视觉 / 前端逻辑前，必须先查阅 `docs/FIX_LOG.md` 第一节「高频冲突红线」，确认新改动不会破坏既有不变量（如跨通道缩放一致、span 子集收集顺序、`bg_is_flat` 快路径、`_NON_LATIN_SCRIPT_RE` 等）。
 - **改后必记**：每次修复完成后，必须在 `docs/FIX_LOG.md` 第二节追加一条 `FIX-NNN` 记录（包含：日期、现象/样例、根因、修改文件、防冲突要点、回归测试名）；如引入新的全局不变量或踩坑规则，同步补充到第一节「高频冲突红线」。
 - **修完即提交（ID 绑定）**：每次修复验证通过并更新 `docs/FIX_LOG.md` 后，必须立即执行一次本地 `git commit`（仅 `git add` 本次修复涉及的代码、测试与 `docs/FIX_LOG.md`，严禁暂存 `.env*` 或无关改动；不主动 `git push`）。提交信息首行严格以台账 ID 开头，格式为 `FIX-NNN: <一句话摘要>`（或批量 `FIX-AAA~BBB: <摘要>`），后续可直接通过 `git log --oneline --grep="FIX-NNN"` 或 `git revert` 精确回溯。
+- **问题样卷必入回归门禁**：每次用户反馈新的 PDF 排版、渲染或翻译问题，在修复验证后，**必须**将该 PDF 及对应问题页码、目标语言（必要时含 `translate_images`）加入 `corpus/golden_manifest.json`（若 `corpus/` 尚无此原件，先归档至对应分类目录），刷新 `corpus/golden_baseline.json` 并跑通 `./scripts/gate.sh l2-only`；如问题涉及前端/接口/单测，同步补齐对应单元测试。
 - **测试隔离**：凡断言 mock LLM 调用次数的用例，必须隔离 `FIDELPDF_TM_PATH` 与 `load_dotenv_file`，避免本地 `.env` 的 SQLite 缓存掩盖测试结果。

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "FidelPDF Golden Set covering FIX-001..FIX-036 layout, visual, OCR, bilingual, 2-page spread, and 90-deg rotated chart regressions.",
+  "description": "FidelPDF Golden Set covering FIX-001..FIX-039 layout, visual, OCR, bilingual, 2-page spread, 90-deg rotated chart, duplicate block ID, and CN/EN->KO catalog regressions.",
   "documents": [
     {
       "path": "corpus/02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf",
@@ -69,6 +69,19 @@
       "lang": "zh",
       "translate_images": true,
       "tags": ["four_col", "spans", "smask_shadow", "rotated_chart"]
+    },
+    {
+      "path": "corpus/01_tables_reports/sgs_sds_cr_target_en_2026.pdf",
+      "pages": "4",
+      "lang": "ru",
+      "translate_images": true,
+      "tags": ["sds_table", "embedded_footer_ocr", "duplicate_block_id", "en2ru"]
+    },
+    {
+      "path": "corpus/03_brochure_manual/powder_metallurgy_oil_bearing_catalog_cn_en.pdf",
+      "pages": "2,9",
+      "lang": "ko",
+      "tags": ["bilingual_catalog", "adobe_gb1_cff", "zh_en2ko"]
     }
   ]
 }
