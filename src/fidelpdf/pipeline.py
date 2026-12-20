@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -20,7 +21,7 @@ from fidelpdf.errors import (
     WARN_TRANSLATE_FALLBACK,
     FidelPDFError,
 )
-from fidelpdf.geometry import visual_dimensions
+from fidelpdf.geometry import bbox_ioa, visual_dimensions
 from fidelpdf.ir.schema import DocMeta, IRDocument, ImageBlock, PageIR
 from fidelpdf.ir.workspace import JobWorkspace
 from fidelpdf.langs import resolve_source_lang
@@ -56,6 +57,44 @@ from fidelpdf.vision.ocr_inpaint import (
     preprocess_photo_image,
     vision_ocr_available,
 )
+
+
+_PARTIAL_OCR_NON_LATIN_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+    r"\u0400-\u04ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f\u0900-\u097f\u0370-\u03ff]"
+)
+_PARTIAL_OCR_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+
+
+def _should_upgrade_partial_ocr_page(
+    ocr_blocks: list[Any],
+    vector_blocks: list[Any],
+    visible_non_ws_chars: int,
+) -> bool:
+    """True when a full-bleed page has sparse vector text but substantial uncovered image text."""
+    uncovered_cnt = 0
+    uncovered_chars = 0
+    uncovered_non_latin = 0
+    for ob in ocr_blocks:
+        if getattr(ob, "locked", False):
+            continue
+        ob_box = getattr(ob, "src_bbox", None)
+        if not ob_box or any(bbox_ioa(ob_box, vb.src_bbox) >= 0.25 for vb in vector_blocks):
+            continue
+        txt = re.sub(r"\s+", "", str(getattr(ob, "src_text", "") or ""))
+        if len(txt) < 2:
+            continue
+        nl_cnt = len(_PARTIAL_OCR_NON_LATIN_RE.findall(txt))
+        has_word = bool(_PARTIAL_OCR_WORD_RE.search(str(getattr(ob, "src_text", "") or "")))
+        if nl_cnt == 0 and not has_word:
+            continue
+        uncovered_cnt += 1
+        uncovered_chars += len(txt)
+        uncovered_non_latin += nl_cnt
+    return uncovered_cnt >= 3 and (
+        uncovered_non_latin >= 12
+        or (uncovered_chars >= 40 and uncovered_chars >= visible_non_ws_chars * 0.40)
+    )
 
 
 def parse_page_range(spec: Optional[str], page_count: int) -> Optional[set[int]]:
@@ -235,28 +274,84 @@ class FidelPDFEngine:
                                             image_blocks,
                                             blocks,
                                             start_block_idx=len(blocks) + 1,
+                                            allow_short_titles=bool(translate_images),
                                         )
                                         blocks.extend(ocr_extra)
-                                    p_ir = PageIR(
-                                        page_index=idx,
-                                        width=round(vw, 2),
-                                        height=round(vh, 2),
-                                        media_box=mbox,
-                                        crop_box=cbox,
-                                        page_rotation=rot,
-                                        preflight=preflight,
-                                        image_blocks=image_blocks,
-                                        table_grids=grids,
-                                        blocks=blocks,
-                                    )
-                                    apply_pass4_guard(p_ir, chars, custom_patterns=custom_guard_patterns)
-                                    p_ir.h_dividers = [
-                                        [round(v.x0, 2), round((v.y0 + v.y1) * 0.5, 2), round(v.x1, 2)]
-                                        for v in vectors
-                                        if v.orientation == "H"
-                                        and (v.x1 - v.x0) >= vw * 0.18
-                                        and not is_inline_underline_rect((v.x0, v.y0, v.x1, v.y1), p_ir, use_base_locked=True)
-                                    ]
+                                    upgraded_to_ocr = False
+                                    if (
+                                        ocr_on
+                                        and preflight.metrics.max_image_coverage >= 0.85
+                                        and preflight.metrics.visible_non_ws_chars < 220
+                                    ):
+                                        bmp_p = p_page.render(scale=ocr_render_scale(vw, vh))
+                                        try:
+                                            raw_p = bmp_p.to_pil().convert("RGB")
+                                        finally:
+                                            bmp_p.close()
+                                        photo_img, _skew_p = preprocess_photo_image(raw_p)
+                                        vis_probe = detect_layout_pil(photo_img, vw, vh) if vision_on else None
+                                        ocr_probe = extract_ocr_blocks_from_pil(
+                                            photo_img,
+                                            idx,
+                                            vw,
+                                            vh,
+                                            visual_regions=vis_probe,
+                                            source_layer="ocr_image",
+                                            include_bg=True,
+                                        )
+                                        if _should_upgrade_partial_ocr_page(
+                                            ocr_probe, blocks, preflight.metrics.visible_non_ws_chars
+                                        ):
+                                            upgraded_to_ocr = True
+                                            preflight.page_type = "scan_or_image"
+                                            preflight.route_channel = "ocr_inpainted"
+                                            norm_box = [0.0, 0.0, round(vw, 2), round(vh, 2)]
+                                            p_ir = PageIR(
+                                                page_index=idx,
+                                                width=round(vw, 2),
+                                                height=round(vh, 2),
+                                                media_box=list(norm_box),
+                                                crop_box=list(norm_box),
+                                                page_rotation=0,
+                                                preflight=preflight,
+                                                image_blocks=image_blocks,
+                                                blocks=ocr_probe,
+                                            )
+                                            apply_pass4_guard(p_ir, [], custom_patterns=custom_guard_patterns)
+                                            seal_rel = f"overlays/p{idx}_seal.png"
+                                            if extract_red_seal_overlay(
+                                                photo_img,
+                                                vw,
+                                                vh,
+                                                ws.root / "overlays" / f"p{idx}_seal.png",
+                                            ):
+                                                p_ir.foreground_overlays.append(seal_rel)
+                                        raw_p = None
+                                        photo_img = None
+                                        vis_probe = None
+                                    if not upgraded_to_ocr:
+                                        p_ir = PageIR(
+                                            page_index=idx,
+                                            width=round(vw, 2),
+                                            height=round(vh, 2),
+                                            media_box=mbox,
+                                            crop_box=cbox,
+                                            page_rotation=rot,
+                                            preflight=preflight,
+                                            image_blocks=image_blocks,
+                                            table_grids=grids,
+                                            blocks=blocks,
+                                        )
+                                        apply_pass4_guard(p_ir, chars, custom_patterns=custom_guard_patterns)
+                                        p_ir.h_dividers = [
+                                            [round(v.x0, 2), round((v.y0 + v.y1) * 0.5, 2), round(v.x1, 2)]
+                                            for v in vectors
+                                            if v.orientation == "H"
+                                            and (v.x1 - v.x0) >= vw * 0.18
+                                            and not is_inline_underline_rect(
+                                                (v.x0, v.y0, v.x1, v.y1), p_ir, use_base_locked=True
+                                            )
+                                        ]
                                 elif preflight.route_channel == "bypass_visual" and ocr_on:
                                     bmp = p_page.render(scale=ocr_render_scale(vw, vh))
                                     try:

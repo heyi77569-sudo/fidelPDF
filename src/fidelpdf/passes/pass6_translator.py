@@ -62,7 +62,39 @@ _NON_LATIN_SCRIPT_RE = re.compile(
     r"\u0400-\u04ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f"
     r"\u0900-\u097f\u0370-\u03ff\u1100-\u11ff\uf900-\ufaff\uff66-\uff9f]"
 )
+_CJK_KANA_HANGUL_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_OTHER_NON_CJK_SCRIPT_RE = re.compile(
+    r"[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f\u0900-\u097f\u0370-\u03ff]"
+)
+_ACCENTED_LATIN_RE = re.compile(r"[À-ÖØ-öø-ÿ]")
+_NON_LATIN_LANG_BASES = frozenset({"zh", "ja", "ko", "ru", "ar", "he", "th", "hi", "el"})
 _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+
+
+def is_already_target_language(
+    src_text: str,
+    src_lang: Optional[str],
+    target_lang: Optional[str],
+) -> bool:
+    """True when a block is already written exclusively in the target language script."""
+    text = _KEEP_ANY_RE.sub(" ", src_text or "").strip()
+    if not text:
+        return False
+    src_base = (src_lang or "").split("-")[0].strip().lower()
+    tgt_base = (target_lang or "").split("-")[0].strip().lower()
+    if tgt_base == "en" and src_base in _NON_LATIN_LANG_BASES:
+        return (
+            not _NON_LATIN_SCRIPT_RE.search(text)
+            and not _ACCENTED_LATIN_RE.search(text)
+            and bool(_LATIN_WORD_RE.search(text))
+        )
+    if tgt_base == "zh" and src_base and src_base not in ("zh", "ja", "auto"):
+        return (
+            bool(_CJK_RE.search(text))
+            and not any(len(w) >= 3 for w in _LATIN_WORD_RE.findall(text))
+            and not _OTHER_NON_CJK_SCRIPT_RE.search(text)
+        )
+    return False
 
 
 def _target_name(ir: IRDocument) -> str:
@@ -484,6 +516,7 @@ def validate_translation_detail(
     dst_text: str,
     protected_tokens: Optional[dict[str, Any]] = None,
     glossary: Optional[dict[str, str]] = None,
+    target_lang: Optional[str] = None,
 ) -> tuple[bool, str, str]:
     """Validate & self-heal {{KEEP_n}} preservation and numeric/CJK-magnitude equivalence."""
     norm_dst = normalize_keep_tokens(dst_text)
@@ -513,6 +546,15 @@ def validate_translation_detail(
     missing = [k for k in req_keeps if k not in norm_dst]
     if missing:
         return False, norm_dst, f"missing placeholders {', '.join(missing)}"
+
+    if target_lang and not is_cjk_target(target_lang):
+        clean_dst = _KEEP_ANY_RE.sub(" ", norm_dst)
+        if _CJK_KANA_HANGUL_RE.search(clean_dst):
+            return (
+                False,
+                norm_dst,
+                f"wrong target script: contains untranslated CJK characters for target {target_lang}",
+            )
 
     # An echo is a *legal* placeholder/number match but not a translation. Checked after the
     # mechanical rules so a genuine placeholder error keeps its more specific reason, and
@@ -1054,7 +1096,7 @@ async def shorten_text_with_llm(
         if isinstance(cached, dict) and isinstance(cached.get("text"), str):
             cand_c = strip_unknown_keep_tokens(cached["text"], src_text)
             ok_c, norm_c, _ = validate_translation_detail(
-                src_text, cand_c, protected_tokens=protected_tokens, glossary=glossary
+                src_text, cand_c, protected_tokens=protected_tokens, glossary=glossary, target_lang=target_lang
             )
             if ok_c and norm_c and len(norm_c) < len(dst_text):
                 if stats is not None:
@@ -1089,7 +1131,7 @@ async def shorten_text_with_llm(
         cand = await _call_stage_with_backoff(provider, "shorten", sys_p, usr_p, retries=2)
         cand = strip_unknown_keep_tokens(cand.strip().strip('"'), src_text)
         ok, norm, _ = validate_translation_detail(
-            src_text, cand, protected_tokens=protected_tokens, glossary=glossary
+            src_text, cand, protected_tokens=protected_tokens, glossary=glossary, target_lang=target_lang
         )
         if ok and norm and len(norm) < len(dst_text):
             if tm_store is not None:
@@ -1193,6 +1235,7 @@ async def retranslate_page_blocks(
                 strip_inline_span_tags(cand)[0],
                 blk.protected_tokens,
                 glossary=ir.doc_meta.glossary,
+                target_lang=ir.doc_meta.target_lang,
             )
             if cand is not None
             else (False, "", "missing block ID in JSON output")
@@ -1266,7 +1309,9 @@ def _lookup_cached_translation(
         if cand is None:
             return None
         cleaned = strip_unknown_keep_tokens(cand, src_text)
-        ok, _, _ = validate_translation_detail(src_text, cleaned, protected_tokens, glossary=glossary)
+        ok, _, _ = validate_translation_detail(
+            src_text, cleaned, protected_tokens, glossary=glossary, target_lang=dst_lang
+        )
         return cleaned if ok else None
 
     if tm_store is not None:
@@ -1354,6 +1399,12 @@ def _build_retry_system_prompt(
             f"The response must contain that exact key with its {target_name} translation; "
             "do not leave any requested key out."
         )
+    if reason.startswith("wrong target script"):
+        return (
+            f"{base} The previous response was rejected ({reason}). "
+            f"Write the entire translation strictly in {target_name} with no CJK or source-language "
+            "characters, and keep every {{KEEP_n}} placeholder and numeric value exactly as given."
+        )
     if reason.startswith("missing glossary term"):
         return (
             f"{base} The previous response was rejected ({reason}). "
@@ -1424,9 +1475,13 @@ async def run_pass6_translate(
 
     flow_results: dict[str, list[str]] = {}
     pending_flows: list[tuple[str, list[tuple[int, Any]], str, list[float], str, str, str]] = []
+    mock_provider = is_mock_model(model_name)
     for gid, members in flow_groups.items():
         members.sort(key=lambda t: t[1].flow_link.part_index)
         merged_src = " ".join(m[1].src_text for m in members)
+        if not mock_provider and is_already_target_language(merged_src, src_lang, dst_lang):
+            flow_results[gid] = [m[1].src_text for m in members]
+            continue
         ratios = [m[1].flow_link.char_ratio for m in members]
         fg_hash = block_glossary_hash(merged_src, ir.doc_meta.glossary, matcher=_contains_term)
         f_exact = TranslationMemoryStore.make_exact_key(
@@ -1464,7 +1519,6 @@ async def run_pass6_translate(
     blk_meta: dict[str, tuple[int, Any, Optional[int], str, bool, str, str, str]] = {}
     flow_blocks: list[tuple[Any, Any]] = []
     all_pending: list[Any] = []
-    mock_provider = is_mock_model(model_name)
 
     for page in ir.pages:
         if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
@@ -1478,7 +1532,10 @@ async def run_pass6_translate(
             if blk.flow_link is not None:
                 flow_blocks.append((page, blk))
                 continue
-            if not mock_provider and not _looks_translatable(blk.src_text):
+            if not mock_provider and (
+                not _looks_translatable(blk.src_text)
+                or is_already_target_language(blk.src_text, src_lang, dst_lang)
+            ):
                 blk.dst_text = blk.src_text
                 run_stats.passthrough_skipped += 1
                 continue
@@ -1563,7 +1620,11 @@ async def run_pass6_translate(
                     )
                     cand = _extract_json_object(raw).get("flow", "")
                     ok, norm, reason = validate_translation_detail(
-                        merged_src, cand, protected_tokens=merged_tokens, glossary=ir.doc_meta.glossary
+                        merged_src,
+                        cand,
+                        protected_tokens=merged_tokens,
+                        glossary=ir.doc_meta.glossary,
+                        target_lang=dst_lang,
                     )
                     has_all_keeps = all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", merged_src))
                     soft_numeric_ok = (
@@ -1714,6 +1775,7 @@ async def run_pass6_translate(
                     strip_inline_span_tags(cand)[0],
                     b.protected_tokens,
                     glossary=ir.doc_meta.glossary,
+                    target_lang=dst_lang,
                 )
                 if cand is not None
                 else (False, "", "missing block ID in JSON output")
@@ -1748,6 +1810,7 @@ async def run_pass6_translate(
                             strip_inline_span_tags(r_cand)[0],
                             b.protected_tokens,
                             glossary=ir.doc_meta.glossary,
+                            target_lang=dst_lang,
                         )
                         if ok and norm:
                             cand = r_cand

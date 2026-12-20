@@ -21,6 +21,7 @@
 
 3. **`pass6_translator.py`（翻译、术语表与本地模型）**
    - `_looks_translatable()` **必须**使用 `_NON_LATIN_SCRIPT_RE`（覆盖假名/谚文/西里尔/阿拉伯/泰文等），**不得**退回仅查汉字的 `_CJK_RE`（`_CJK_RE` 仅用于汉字专属检查）。
+   - `is_already_target_language()` 对纯目标语块直接透传（仅限非拉丁源→`en` 且纯 ASCII，或非 CJK/非 `ja` 源→`zh` 且含汉字无长拉丁词，禁止误跳过 `fr->en` 或 `ja->zh`）；`validate_translation_detail(..., target_lang=...)` 须拒绝非 CJK 目标语混入 CJK/假名/谚文，防反向翻译污染 TM 缓存。
    - `_sanitize_extracted_glossary()` 双向清洗：非 CJK 目标语言必须丢弃含汉字的译名。
    - `flow_link` 3 次失败必须降级成员块回 `all_pending` 单独重译，禁止静默回显原文。
    - 本地 Qwen3 请求保留 `chat_template_kwargs: {"enable_thinking": False}`（400 时回退剥离）。
@@ -42,6 +43,7 @@
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
    - `pipeline.py`（OCR 解析）与 `pass5_clean_base.py`（底板擦除）**必须**使用**完全相同**的 `ocr_render_scale(w, h)` 和 `preprocess_photo_image()`，否则框与底图错位。
+   - 满幅底图且可见字符稀疏的混合页（`max_image_coverage>=0.85` 且 `visible_non_ws_chars<220`），若全页 OCR 扫出 `>=3` 个未覆盖有意义块，须按同一 `ocr_render_scale` + `preprocess_photo_image` 升级为 `ocr_inpainted`；`extract_embedded_image_prose_blocks()` 仅在用户显式勾选 `translate_images`（`allow_short_titles=True`）时放行短标题/图注。
    - 平整无倾斜的彩色图文扫描页（`border_std <= 22` 且 `border_spr <= 35` 或 `sat_frac >= 0.12`）**禁止**跑 `_normalized_luma` 去阴影，避免照片过曝偏色。
    - `dewarp_photo_quad()` 须满足至少 2 个角点位于画幅内侧且至少 3 条外边含暗背景（`>=25%`），防止全出血人像/插画页被误裁切并连锁触发去阴影漂白。
    - `inpaint_page_image()` 在 `bg_is_flat`（`std <= 1.5`）或 `stroke_cov >= 0.78` 时保持零模型纯色填充（保护 `test_lama_inpainter_plugin_invocation_and_telea_fallback`）；有渐变/颗粒纸面仅用 `dist > 16` 笔画掩码做局部 TELEA，配合外圈 `3px` 纸色 `ring_med`。
@@ -85,6 +87,8 @@
 | `FIX-020` | 12-20 | 前端单行带内联样式/上标块竖向堆叠并压住下段（`bone_metastases` P12 `p11_b23`） | `FIX-012` 与 `FIX-019` 叠加：`.dst-text-preview` 为 `flex-direction:column`，而 `if (flow)` 将 `<span>`/`<sup>`/文本直接挂到根节点导致竖排 | `index.html` | `if (flow)` 必须先包进单个 `<div style="width:100%">` 再调用 `pushStyled` | `test_index_html_wraps_flow_paragraph_in_single_block_child` |
 | `FIX-021` | 12-20 | 双栏论文大量行间重叠（`pb2_adsorption` P2 碎成 35 块） | 行颜色取首字符而非众数，灰色引用开头/长引用行把整段切成黑灰交替单行块；前端单行段落走 `flow` 折成 2 行叠加 `overflow:visible` 压住下段 | `pass3_layout.py`, `index.html` | 行/块取众数 RGB；异色续行共享 `>=2` 字符允许合并；`isFlowParagraph` 限 `nLines>=2` | `test_citation_paragraph_merge.py` |
 | `FIX-022` | 12-20 | 视觉模型已框出整段但两端对齐碎片/纯色引用行/缩进两行段仍被 Pass 3 切碎乱序（`pb2_adsorption` P2 16块、P3 27块） | `merge_same_row_lines` 仅用于碎片回收，未在 `_VISION_PROSE_LABELS` 框内先行缝合；`_should_merge_lines` 对视觉框内与裸行套用同样严苛的颜色/缩进阈值 | `pass3_vision_fusion.py`, `pass3_layout.py` | `merge_same_row_lines` 新增 `max_gap_mult=2.2`（取众数 RGB，禁用在 `table`）；框内放宽样式切分但保留小标题/列表/段尾硬切分 | `test_milestone2_vision_fusion.py` |
+| `FIX-023` | 12-20 | `zh->en` 双语画册把英文标题 `CEMENTED CARBIDE` 反向翻成「硬质合金」（`job_9d4136bdf0` P1/P4，且触发 85 次无谓重试） | 缺单块目标语透传，强制回声校验逼模型反向翻译；`validate_translation_detail` 未拦截非 CJK 目标语输出汉字，脏结果写入 TM | `pass6_translator.py`, `corpus/_cache/tm.sqlite`（清理 3 条脏缓存） | `is_already_target_language` 限非拉丁→`en`（纯 ASCII）与非 `ja`/非 `zh`→`zh`；校验拒绝非 CJK 目标含 CJK/假名/谚文并透传 `target_lang` | `test_bilingual_and_partial_scan_fixes.py` |
+| `FIX-024` | 12-20 | 扫描画册 P2 残缺英文文字层骗过预检，`工厂全貌`/设备中文名全漏翻（`job_9d4136bdf0` P2） | `max_img_cov=1.00` 但残留 121 字符使预检判 `native_mixed`；嵌入图片 OCR 过滤 `<14` 汉字且忽略整页底图 | `pipeline.py`, `ocr_inpaint.py` | 满幅稀疏页（`cov>=0.85`, `chars<220`）用同尺预处理 OCR 探测升级 `ocr_inpainted`；`allow_short_titles=bool(translate_images)` 放行短标题 | `test_bilingual_and_partial_scan_fixes.py` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

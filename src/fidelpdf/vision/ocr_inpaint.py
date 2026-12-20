@@ -1474,6 +1474,12 @@ def replace_page_with_raster_image(
     page.Contents = pdf.make_stream(cmd)
 
 
+_NON_LATIN_EMBED_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+    r"\u0400-\u04ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f\u0900-\u097f]"
+)
+
+
 def extract_embedded_image_prose_blocks(
     pil_img: Image.Image,
     page_index: int,
@@ -1482,6 +1488,7 @@ def extract_embedded_image_prose_blocks(
     image_blocks: list[Any],
     existing_blocks: list[BlockIR],
     start_block_idx: int = 1,
+    allow_short_titles: bool = False,
 ) -> list[BlockIR]:
     """Extract translatable prose/callout paragraphs inside embedded raster boxes on native_vector pages."""
     if not image_blocks or _get_ocr_engine() is None or page_w <= 0 or page_h <= 0:
@@ -1535,7 +1542,14 @@ def extract_embedded_image_prose_blocks(
                 continue
             txt = blk.src_text.strip()
             cjk_cnt = sum(1 for c in txt if "\u4e00" <= c <= "\u9fff")
-            is_prose = (len(txt) >= 32 and len(txt.split()) >= 5) or cjk_cnt >= 14
+            if allow_short_titles:
+                is_prose = (
+                    (len(txt) >= 32 and len(txt.split()) >= 5)
+                    or len(_NON_LATIN_EMBED_RE.findall(txt)) >= 2
+                    or (len(txt) >= 8 and len(txt.split()) >= 2)
+                )
+            else:
+                is_prose = (len(txt) >= 32 and len(txt.split()) >= 5) or cjk_cnt >= 14
             if not is_prose:
                 continue
             bx = [
@@ -1560,7 +1574,8 @@ def extract_embedded_image_prose_blocks(
                 ]
             kept.append(blk)
 
-        if sum(len(b.src_text.strip()) for b in kept) < 40:
+        min_total = 4 if allow_short_titles else 40
+        if sum(len(b.src_text.strip()) for b in kept) < min_total:
             continue
         from fidelpdf.passes.pass3_layout import _resolve_block_overlaps
 
