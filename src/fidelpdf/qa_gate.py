@@ -15,6 +15,7 @@ from fidelpdf.errors import WARN_OVERFLOW, WARN_TRANSLATE_FALLBACK
 from fidelpdf.fonts.resolver import resolve_font
 from fidelpdf.geometry import pdf_to_visual_bbox
 from fidelpdf.ir.schema import IRDocument, PageIR
+from fidelpdf.langs import is_cjk_target
 from fidelpdf.passes.outlined_ink import ink_erase_gate_pages
 from fidelpdf.passes.pass7_typesetter import _wrap_and_measure, expand_display_tokens
 from fidelpdf.pdfium_guard import PDFIUM_LOCK
@@ -37,6 +38,12 @@ class PageQAMetrics(BaseModel):
     ink_blocks_checked: int = 0
     # Missing-glyph (.notdef / <0000>) count emitted by /FidelF* overlay runs.
     tofu_glyphs: int = 0
+    # Extended fidelity detectors (FIX-028).
+    inverted_layout_boxes: int = 0
+    wrong_script_blocks: int = 0
+    ghost_underscore_blocks: int = 0
+    erased_rule_ratio: float = 0.0
+    scan_luma_drift: float = 0.0
 
 
 class DocQAReport(BaseModel):
@@ -55,6 +62,11 @@ class DocQAReport(BaseModel):
     total_ink_stalled_blocks: int = 0
     ink_stalled_pages: int = 0
     total_tofu_glyphs: int = 0
+    total_inverted_boxes: int = 0
+    total_wrong_script_blocks: int = 0
+    total_ghost_underscore_blocks: int = 0
+    max_erased_rule_ratio: float = 0.0
+    max_scan_luma_drift: float = 0.0
     # 源稿**自身**就有的缺陷。真实语料里有排版本就重叠的原件
     # （`sgs_sds_cr_target_en_de_dual_side.pdf` 源稿自身 1,634 处碰撞，翻译后反而只有
     # 703 处）。把它们算成翻译缺陷会让门禁对「原稿坏」的文档永远报警，也会让 A/B 报告
@@ -218,6 +230,139 @@ def _count_width_oob(page: PageIR) -> int:
 
 
 _FIDEL_TOFU_RUN_RE = re.compile(rb"/FidelF\d+\s+1\s+Tf\b.*?\[(.*?)\]\s*TJ", re.S)
+_KEEP_RE = re.compile(r"\{\{KEEP_\d+\}\}")
+_CJK_KANA_HANGUL_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+_KANA_HANGUL_RE = re.compile(r"[\u3040-\u30ff\uac00-\ud7af]")
+_GHOST_UNDERSCORE_RE = re.compile(r"_{6,}")
+
+
+def _count_inverted_layout_boxes(page: PageIR) -> int:
+    """Count unlocked blocks with collapsed or inverted layout_bbox (x1 <= x0 or y1 <= y0)."""
+    cnt = 0
+    for blk in page.blocks:
+        if blk.locked or len(blk.layout_bbox) < 4:
+            continue
+        if blk.layout_bbox[2] <= blk.layout_bbox[0] or blk.layout_bbox[3] <= blk.layout_bbox[1]:
+            cnt += 1
+    return cnt
+
+
+def _count_wrong_script_blocks(page: PageIR, target_lang: Optional[str]) -> int:
+    """Count unlocked translated blocks containing source-script contamination."""
+    if not target_lang:
+        return 0
+    tgt = target_lang.lower()
+    non_cjk = not is_cjk_target(tgt)
+    is_zh = tgt.startswith("zh")
+    if not non_cjk and not is_zh:
+        return 0
+    cnt = 0
+    for blk in page.blocks:
+        if blk.locked:
+            continue
+        dst = (blk.dst_text or "").strip()
+        if not dst or dst.startswith("[") or WARN_TRANSLATE_FALLBACK in blk.warnings or dst == (blk.src_text or "").strip():
+            continue
+        cleaned = _KEEP_RE.sub(" ", dst)
+        if non_cjk and _CJK_KANA_HANGUL_RE.search(cleaned):
+            cnt += 1
+        elif is_zh and _KANA_HANGUL_RE.search(cleaned):
+            cnt += 1
+    return cnt
+
+
+def _count_ghost_underscore_blocks(page: PageIR) -> int:
+    """Count unlocked OCR blocks containing synthetic fill-blank underscores (`______`)."""
+    cnt = 0
+    for blk in page.blocks:
+        if blk.locked or blk.source_layer not in ("ocr_image", "ocr_outlined"):
+            continue
+        raw = blk.raw_src_text or ""
+        dst = blk.dst_text or ""
+        if _GHOST_UNDERSCORE_RE.search(raw) or _GHOST_UNDERSCORE_RE.search(dst):
+            cnt += 1
+    return cnt
+
+
+def _evaluate_ocr_pixel_fidelity(
+    source_pdf: Path | str,
+    clean_base_pdf: Path | str,
+    pages: list[PageIR],
+    scale: Optional[float] = None,
+) -> dict[int, tuple[float, float]]:
+    """Measure `(erased_rule_ratio, scan_luma_drift)` between source and clean_base on OCR pages."""
+    ocr_pages = [p for p in pages if p.preflight.route_channel == "ocr_inpainted"]
+    if not ocr_pages:
+        return {}
+    import cv2
+    import numpy as np
+
+    from fidelpdf.vision.ocr_inpaint import _build_external_rule_preserve_mask, ocr_render_scale
+
+    out: dict[int, tuple[float, float]] = {}
+    with PDFIUM_LOCK:
+        src_doc = pdfium.PdfDocument(str(source_pdf))
+        cln_doc = pdfium.PdfDocument(str(clean_base_pdf))
+        try:
+            for p in ocr_pages:
+                if p.page_index < 0 or p.page_index >= len(src_doc) or p.page_index >= len(cln_doc):
+                    continue
+                p_scale = scale if scale is not None else ocr_render_scale(p.width, p.height)
+                sb = src_doc[p.page_index].render(scale=p_scale)
+                cb = cln_doc[p.page_index].render(scale=p_scale)
+                try:
+                    src_rgb = np.asarray(sb.to_pil().convert("RGB"))
+                    cln_rgb = np.asarray(cb.to_pil().convert("RGB"))
+                finally:
+                    sb.close()
+                    cb.close()
+                if cln_rgb.shape[:2] != src_rgb.shape[:2]:
+                    cln_rgb = cv2.resize(cln_rgb, (src_rgb.shape[1], src_rgb.shape[0]), interpolation=cv2.INTER_LINEAR)
+                ih, iw = src_rgb.shape[:2]
+                sx = float(iw) / max(float(p.width), 1.0)
+                sy = float(ih) / max(float(p.height), 1.0)
+                boxes_px: list[tuple[int, int, int, int, bool]] = []
+                for blk in p.blocks:
+                    if blk.locked:
+                        continue
+                    is_tbl = blk.block_type == "table_cell"
+                    for lb in blk.ocr_line_bboxes or [blk.src_bbox]:
+                        if len(lb) < 4:
+                            continue
+                        x0 = max(0, int(lb[0] * sx))
+                        y0 = max(0, int(lb[1] * sy))
+                        x1 = min(iw, int(round(lb[2] * sx)))
+                        y1 = min(ih, int(round(lb[3] * sy)))
+                        if x1 > x0 and y1 > y0:
+                            boxes_px.append((x0, y0, x1, y1, is_tbl))
+                src_bgr = cv2.cvtColor(src_rgb, cv2.COLOR_RGB2BGR)
+                ext_rule_mask = _build_external_rule_preserve_mask(src_bgr, boxes_px, sx, sy)
+                total_rule_px = int(np.sum(ext_rule_mask > 0))
+                if total_rule_px >= 80:
+                    diff = np.max(np.abs(cln_rgb.astype(np.int16) - src_rgb.astype(np.int16)), axis=2)
+                    erased_ratio = round(int(np.sum((ext_rule_mask > 0) & (diff > 45))) / total_rule_px, 4)
+                else:
+                    erased_ratio = 0.0
+                bg_mask = np.ones((ih, iw), dtype=bool)
+                for blk in p.blocks:
+                    if blk.locked or len(blk.src_bbox) < 4:
+                        continue
+                    x0 = max(0, int(blk.src_bbox[0] * sx) - 4)
+                    y0 = max(0, int(blk.src_bbox[1] * sy) - 4)
+                    x1 = min(iw, int(round(blk.src_bbox[2] * sx)) + 4)
+                    y1 = min(ih, int(round(blk.src_bbox[3] * sy)) + 4)
+                    bg_mask[y0:y1, x0:x1] = False
+                if int(np.sum(bg_mask)) >= 200:
+                    src_luma = cv2.cvtColor(src_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                    cln_luma = cv2.cvtColor(cln_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+                    drift = round(abs(float(np.mean(cln_luma[bg_mask])) - float(np.mean(src_luma[bg_mask]))), 2)
+                else:
+                    drift = 0.0
+                out[p.page_index] = (erased_ratio, drift)
+        finally:
+            src_doc.close()
+            cln_doc.close()
+    return out
 
 
 def _count_tofu_glyphs_per_page(output_pdf: Path | str, page_indices: list[int]) -> dict[int, int]:
@@ -292,6 +437,7 @@ def evaluate_rendered_pdf(
     vec_pages = [p for p in eval_pages if p.preflight.route_channel == "native_vector" and p.outlined_ink is not None]
     ink_gates = ink_erase_gate_pages(source_pdf, clean_base_pdf, vec_pages) if vec_pages else {}
     tofu_counts = _count_tofu_glyphs_per_page(output_pdf, [p.page_index for p in eval_pages]) if eval_pages else {}
+    ocr_fidelity = _evaluate_ocr_pixel_fidelity(source_pdf, clean_base_pdf, eval_pages) if eval_pages else {}
 
     metrics: list[PageQAMetrics] = []
     min_scale_all = 1.0
@@ -313,6 +459,10 @@ def evaluate_rendered_pdf(
         ]
         p_min_scale = round(min(scales), 3) if scales else 1.0
         min_scale_all = min(min_scale_all, p_min_scale)
+        inv_cnt = _count_inverted_layout_boxes(p)
+        ws_cnt = _count_wrong_script_blocks(p, ir.doc_meta.target_lang)
+        gu_cnt = _count_ghost_underscore_blocks(p)
+        er_ratio, l_drift = ocr_fidelity.get(p.page_index, (0.0, 0.0))
         metrics.append(
             PageQAMetrics(
                 page_index=p.page_index,
@@ -329,6 +479,11 @@ def evaluate_rendered_pdf(
                 ink_stalled_blocks=ink_stalled,
                 ink_blocks_checked=ink_checked,
                 tofu_glyphs=tofu_counts.get(p.page_index, 0),
+                inverted_layout_boxes=inv_cnt,
+                wrong_script_blocks=ws_cnt,
+                ghost_underscore_blocks=gu_cnt,
+                erased_rule_ratio=er_ratio,
+                scan_luma_drift=l_drift,
             )
         )
 
@@ -342,6 +497,11 @@ def evaluate_rendered_pdf(
     tot_oob = sum(m.width_oob_blocks for m in metrics)
     tot_ren = sum(m.rendered_glyph_collisions for m in metrics)
     tot_tofu = sum(m.tofu_glyphs for m in metrics)
+    tot_inv = sum(m.inverted_layout_boxes for m in metrics)
+    tot_ws = sum(m.wrong_script_blocks for m in metrics)
+    tot_gu = sum(m.ghost_underscore_blocks for m in metrics)
+    max_er = max((m.erased_rule_ratio for m in metrics), default=0.0)
+    max_ld = max((m.scan_luma_drift for m in metrics), default=0.0)
 
     # Global type-scale telemetry: within-group size variance must be 0 by construction.
     group_sizes: dict[str, list[float]] = {}
@@ -390,6 +550,11 @@ def evaluate_rendered_pdf(
         total_ink_stalled_blocks=sum(m.ink_stalled_blocks for m in metrics),
         ink_stalled_pages=sum(1 for m in metrics if m.ink_stalled_blocks > 0),
         total_tofu_glyphs=tot_tofu,
+        total_inverted_boxes=tot_inv,
+        total_wrong_script_blocks=tot_ws,
+        total_ghost_underscore_blocks=tot_gu,
+        max_erased_rule_ratio=round(max_er, 4),
+        max_scan_luma_drift=round(max_ld, 2),
         source_rendered_collisions=src_collisions,
         source_width_oob=src_oob,
         min_font_scale=round(min_scale_all, 3),
@@ -406,6 +571,7 @@ def evaluate_rendered_pdf(
             and tot_oob == 0
             and tot_ren == 0
             and tot_tofu == 0
+            and tot_inv == 0
             and all(m.ink_stalled_blocks == 0 for m in metrics)
         ),
         pages=metrics,

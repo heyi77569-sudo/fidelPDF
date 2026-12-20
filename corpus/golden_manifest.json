@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "description": "FidelPDF Golden Set covering FIX-001..FIX-027 layout, visual, OCR, and bilingual regressions.",
+  "documents": [
+    {
+      "path": "corpus/02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf",
+      "pages": "2,11,12",
+      "lang": "zh",
+      "tags": ["academic", "superscript", "flow_preview"]
+    },
+    {
+      "path": "corpus/02_academic_twocol/pb2_adsorption_semi_ipn_hydrogel_frontiers_chem_en.pdf",
+      "pages": "2,3",
+      "lang": "zh",
+      "tags": ["academic", "citation", "justified"]
+    },
+    {
+      "path": "corpus/01_tables_reports/shandong_city_service_college_transcript_zh.pdf",
+      "pages": "1",
+      "lang": "en",
+      "tags": ["narrow_table", "zh2en"]
+    },
+    {
+      "path": "corpus/03_brochure_manual/apc_mge_rack_enclosure_engineering_drawing_A3_en.pdf",
+      "pages": "1,6",
+      "lang": "zh",
+      "tags": ["cad_a3", "notes", "canvas_cell"]
+    },
+    {
+      "path": "corpus/03_brochure_manual/nanlite_forza_150_spec_sheet_en.pdf",
+      "pages": "2",
+      "lang": "zh",
+      "tags": ["outlined_table", "rules"]
+    },
+    {
+      "path": "corpus/04_scanned_seal/sanrio_hello_kitty_design_sheet_ja_scan_19p_excerpt.pdf",
+      "pages": "1,4,15",
+      "lang": "zh",
+      "tags": ["color_scan", "kana"]
+    },
+    {
+      "path": "corpus/ostrelle-bag-en.pdf",
+      "pages": "1",
+      "lang": "zh",
+      "tags": ["packaging", "spans"]
+    },
+    {
+      "path": "corpus/05_multilang_misc/everdell_rulebook_es.pdf",
+      "pages": "1,2,9",
+      "lang": "zh",
+      "tags": ["cover_center", "callout"]
+    },
+    {
+      "path": "corpus/03_brochure_manual/mim_equipment_tianyue_catalog_en.pdf",
+      "pages": "1,2",
+      "lang": "en",
+      "tags": ["bilingual", "partial_scan"]
+    }
+  ]
+}

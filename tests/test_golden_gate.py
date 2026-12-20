@@ -1,0 +1,126 @@
+"""Unit tests for FIX-028: extended QA fidelity detectors and 0-token golden gate comparison."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+from fidelpdf.ir.schema import BlockIR, PageIR, PagePreflight
+from fidelpdf.qa_gate import (
+    _count_ghost_underscore_blocks,
+    _count_inverted_layout_boxes,
+    _count_wrong_script_blocks,
+    _evaluate_ocr_pixel_fidelity,
+)
+from scripts.golden_gate import _compare_golden_baseline
+
+
+def _mk_page(blocks: list[BlockIR], route: str = "native_vector") -> PageIR:
+    return PageIR(
+        page_index=0,
+        width=600.0,
+        height=400.0,
+        media_box=[0.0, 0.0, 600.0, 400.0],
+        crop_box=[0.0, 0.0, 600.0, 400.0],
+        preflight=PagePreflight(
+            page_type="scan_or_image" if route == "ocr_inpainted" else "native",
+            route_channel=route,
+        ),
+        blocks=blocks,
+    )
+
+
+def _mk_blk(
+    bid: str,
+    src: str,
+    dst: str,
+    layout_bbox: list[float] | None = None,
+    layer: str = "vector_text",
+) -> BlockIR:
+    lb = layout_bbox or [20.0, 20.0, 120.0, 40.0]
+    return BlockIR(
+        id=bid,
+        source_layer=layer,
+        src_bbox=[20.0, 20.0, 120.0, 40.0],
+        layout_bbox=lb,
+        raw_src_text=src,
+        src_text=src,
+        dst_text=dst,
+    )
+
+
+def test_qa_gate_inverted_wrong_script_and_ghost_underscore() -> None:
+    p_en = _mk_page(
+        [
+            _mk_blk("b1", "OK", "Valid English", [10.0, 50.0, 100.0, 40.0]),
+            _mk_blk("b2", "CEMENTED", "硬质合金"),
+            _mk_blk("b3", "Foo", "[en] Foo"),
+            _mk_blk("b4", "______ CRI", "______ CRI", layer="ocr_outlined"),
+        ]
+    )
+    assert _count_inverted_layout_boxes(p_en) == 1
+    assert _count_wrong_script_blocks(p_en, "en") == 1
+    assert _count_ghost_underscore_blocks(p_en) == 1
+
+    p_zh = _mk_page([_mk_blk("b5", "キティ", "キティ包"), _mk_blk("b6", "Bag", "包包")])
+    assert _count_wrong_script_blocks(p_zh, "zh") == 1
+    assert _count_wrong_script_blocks(p_zh, "ja") == 0
+
+
+def test_evaluate_ocr_pixel_fidelity_rules_and_luma_drift(tmp_path: Path) -> None:
+    src_img = Image.new("RGB", (600, 400), (240, 236, 228))
+    dr = ImageDraw.Draw(src_img)
+    for y in (80, 180, 280):
+        dr.line([(40, y), (560, y)], fill=(150, 150, 150), width=1)
+    for x in (40, 300, 560):
+        dr.line([(x, 80), (x, 280)], fill=(150, 150, 150), width=1)
+
+    cln_good = src_img.copy()
+    cln_bad = Image.new("RGB", (600, 400), (255, 255, 255))  # rules wiped + luma bleached
+
+    src_pdf = tmp_path / "src.pdf"
+    good_pdf = tmp_path / "good.pdf"
+    bad_pdf = tmp_path / "bad.pdf"
+    src_img.save(src_pdf, "PDF", resolution=72.0)
+    cln_good.save(good_pdf, "PDF", resolution=72.0)
+    cln_bad.save(bad_pdf, "PDF", resolution=72.0)
+
+    page = _mk_page([_mk_blk("t1", "Model", "型号", layer="ocr_image")], route="ocr_inpainted")
+    page.blocks[0].src_bbox = [120.0, 65.0, 260.0, 95.0]
+    page.blocks[0].layout_bbox = [120.0, 65.0, 260.0, 95.0]
+    er_good, ld_good = _evaluate_ocr_pixel_fidelity(src_pdf, good_pdf, [page], scale=1.5)[0]
+    er_bad, ld_bad = _evaluate_ocr_pixel_fidelity(src_pdf, bad_pdf, [page], scale=1.5)[0]
+    assert er_good == 0.0 and ld_good < 1.0
+    assert er_bad > 0.50 and ld_bad > 10.0
+
+
+def test_compare_golden_baseline_redlines_and_ratchet() -> None:
+    base = {
+        "a.pdf": {
+            "net_collisions": 1, "net_oob": 0, "layout_overlaps": 0, "inverted_boxes": 0,
+            "overflow": 2, "ghost": 0, "ink_stalled": 0, "tofu": 0, "wrong_script": 0,
+            "ghost_underscores": 0, "erased_rule_ratio": 0.0, "scan_luma_drift": 1.0,
+        }
+    }
+    assert _compare_golden_baseline(base, base, mode="tm") == []
+
+    better = {"a.pdf": {**base["a.pdf"], "net_collisions": 0, "overflow": 1}}
+    assert _compare_golden_baseline(better, base, mode="tm") == []
+
+    worse = {
+        "a.pdf": {
+            **base["a.pdf"],
+            "layout_overlaps": 1,
+            "inverted_boxes": 1,
+            "wrong_script": 2,
+            "erased_rule_ratio": 0.20,
+            "scan_luma_drift": 9.5,
+        }
+    }
+    fails = _compare_golden_baseline(worse, base, mode="tm")
+    assert any("框重叠" in f for f in fails)
+    assert any("反转框" in f for f in fails)
+    assert any("目标语混字" in f for f in fails)
+    assert any("表格线擦断率" in f for f in fails)
+    assert any("扫描页亮度漂移" in f for f in fails)
