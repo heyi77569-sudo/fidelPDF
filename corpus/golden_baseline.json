@@ -1,7 +1,7 @@
 {
   "version": 1,
   "mode": "tm",
-  "updated_at": "2026-12-20T15:36:57+00:00",
+  "updated_at": "2026-12-20T16:29:13+00:00",
   "documents": {
     "corpus/02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf": {
       "pages_evaluated": 3,
@@ -16,6 +16,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.0
     },
@@ -32,6 +33,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.0
     },
@@ -41,13 +43,14 @@
       "net_oob": 0,
       "layout_overlaps": 0,
       "inverted_boxes": 0,
-      "overflow": 27,
+      "overflow": 40,
       "ghost": 0,
       "ink_stalled": 0,
       "tofu": 0,
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.0
     },
@@ -64,6 +67,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.0
     },
@@ -80,6 +84,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.01
     },
@@ -96,6 +101,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 1,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.01
     },
@@ -112,6 +118,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.0
     },
@@ -128,6 +135,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.01
     },
@@ -144,6 +152,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.01
     },
@@ -160,6 +169,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 5,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.03
     },
@@ -176,6 +186,7 @@
       "wrong_script": 0,
       "ghost_underscores": 0,
       "locked_translatable": 0,
+      "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.0
     }

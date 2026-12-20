@@ -109,6 +109,7 @@ def _extract_doc_metrics(rep: DocQAReport) -> dict[str, Any]:
         "wrong_script": int(rep.total_wrong_script_blocks),
         "ghost_underscores": int(rep.total_ghost_underscore_blocks),
         "locked_translatable": int(rep.total_locked_translatable_blocks),
+        "duplicate_block_ids": int(rep.total_duplicate_block_ids),
         "erased_rule_ratio": round(float(rep.max_erased_rule_ratio), 4),
         "scan_luma_drift": round(float(rep.max_scan_luma_drift), 2),
     }
@@ -132,8 +133,11 @@ def _compare_golden_baseline(
         ("tofu", "缺字豆腐块"),
         ("ghost_underscores", "假下划线"),
         ("locked_translatable", "误锁可译块"),
+        ("duplicate_block_ids", "重复块ID"),
     )
     for rel, cur in current_docs.items():
+        if cur.get("duplicate_block_ids", 0) > 0:
+            fails.append(f"{rel}: [REDLINE] 重复块ID {cur['duplicate_block_ids']} > 0")
         if cur.get("inverted_boxes", 0) > 0:
             fails.append(f"{rel}: [REDLINE] 反转框 {cur['inverted_boxes']} > 0")
         if cur.get("tofu", 0) > 0:

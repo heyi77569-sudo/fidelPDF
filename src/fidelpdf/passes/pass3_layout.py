@@ -2012,6 +2012,9 @@ def rebuild_page_blocks(
     _resolve_block_overlaps(blocks)
     if vert_chars:
         blocks.extend(_build_vertical_blocks(page_index, len(blocks) + 1, vert_chars))
+    for idx, b in enumerate(blocks):
+        b.id = f"p{page_index}_b{idx + 1}"
+        b.reading_order = idx + 1
     return grids, blocks
 
 

@@ -6,8 +6,11 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from fidelpdf.ir.schema import BlockIR, PageIR, PagePreflight
+from fidelpdf.ir.schema import BlockIR, CharMap, PageIR, PagePreflight
+from fidelpdf.passes.pass3_layout import rebuild_page_blocks
+from fidelpdf.pipeline import _next_block_idx
 from fidelpdf.qa_gate import (
+    _count_duplicate_block_ids,
     _count_ghost_underscore_blocks,
     _count_inverted_layout_boxes,
     _count_locked_translatable_blocks,
@@ -164,3 +167,58 @@ def test_compare_golden_baseline_flags_locked_translatable_regression() -> None:
     worse = {"m.pdf": {**base["m.pdf"], "locked_translatable": 3}}
     fails = _compare_golden_baseline(worse, base, mode="tm")
     assert any("误锁可译块" in f for f in fails)
+
+
+def test_duplicate_block_ids_detector_and_redline() -> None:
+    page_ok = _mk_page([_mk_blk("p0_b1", "A", "甲"), _mk_blk("p0_b2", "B", "乙")])
+    page_dup = _mk_page([_mk_blk("p0_b1", "A", "甲"), _mk_blk("p0_b2", "B", "乙"), _mk_blk("p0_b1", "C", "丙")])
+    assert _count_duplicate_block_ids(page_ok) == 0
+    assert _count_duplicate_block_ids(page_dup) == 1
+
+    base = {
+        "d.pdf": {
+            "net_collisions": 0, "net_oob": 0, "layout_overlaps": 0, "inverted_boxes": 0,
+            "overflow": 0, "ghost": 0, "ink_stalled": 0, "tofu": 0, "wrong_script": 0,
+            "ghost_underscores": 0, "locked_translatable": 0, "duplicate_block_ids": 0,
+            "erased_rule_ratio": 0.0, "scan_luma_drift": 0.0,
+        }
+    }
+    worse = {"d.pdf": {**base["d.pdf"], "duplicate_block_ids": 1}}
+    fails = _compare_golden_baseline(worse, base, mode="tm")
+    assert any("[REDLINE] 重复块ID" in f for f in fails)
+
+
+def _mk_charmap(ch: str, x0: float, y0: float, x1: float, y1: float, op_idx: int, is_vertical: bool = False) -> CharMap:
+    return CharMap(
+        char=ch,
+        src_bbox=(x0, y0, x1, y1),
+        stream_id="s0",
+        op_index=op_idx,
+        elem_index=0,
+        code=ord(ch),
+        advance_pt=max(x1 - x0, 4.0),
+        font_size=10.0,
+        is_vertical=is_vertical,
+    )
+
+
+def test_rebuild_page_blocks_renumbers_after_dedup_and_vertical() -> None:
+    chars: list[CharMap] = []
+    # Two identical overlapping text runs (merged by _merge_duplicate_blocks) + a trailing block
+    for op_base, text, y0 in ((0, "Duplicate", 40.0), (1, "Duplicate", 40.0), (2, "NotAvailable", 100.0)):
+        for i, ch in enumerate(text):
+            chars.append(_mk_charmap(ch, 50.0 + i * 6.0, y0, 56.0 + i * 6.0, y0 + 10.0, op_base * 100 + i))
+    # Vertical margin chars appended after dedup
+    for i, ch in enumerate("VERT"):
+        chars.append(_mk_charmap(ch, 20.0, 200.0 + i * 8.0, 28.0, 208.0 + i * 8.0, 500 + i, is_vertical=True))
+
+    _grids, blocks = rebuild_page_blocks(3, chars, [], page_size=(600.0, 800.0))
+    ids = [b.id for b in blocks]
+    assert len(ids) == len(set(ids))
+    assert ids == [f"p3_b{i + 1}" for i in range(len(blocks))]
+    assert [b.reading_order for b in blocks] == list(range(1, len(blocks) + 1))
+
+
+def test_next_block_idx_handles_gapped_ids() -> None:
+    assert _next_block_idx([]) == 1
+    assert _next_block_idx([_mk_blk("p3_b1", "A", ""), _mk_blk("p3_b116", "B", "")]) == 117

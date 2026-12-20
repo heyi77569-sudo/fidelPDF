@@ -64,6 +64,16 @@ _PARTIAL_OCR_NON_LATIN_RE = re.compile(
     r"\u0400-\u04ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f\u0900-\u097f\u0370-\u03ff]"
 )
 _PARTIAL_OCR_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+_BLOCK_ID_SUFFIX_RE = re.compile(r"_b(\d+)$")
+
+
+def _next_block_idx(blocks: list[Any]) -> int:
+    max_idx = len(blocks)
+    for blk in blocks:
+        m = _BLOCK_ID_SUFFIX_RE.search(getattr(blk, "id", "") or "")
+        if m:
+            max_idx = max(max_idx, int(m.group(1)))
+    return max_idx + 1
 
 
 def _should_upgrade_partial_ocr_page(
@@ -273,7 +283,7 @@ class FidelPDFEngine:
                                             vh,
                                             image_blocks,
                                             blocks,
-                                            start_block_idx=len(blocks) + 1,
+                                            start_block_idx=_next_block_idx(blocks),
                                             allow_short_titles=bool(translate_images),
                                         )
                                         blocks.extend(ocr_extra)

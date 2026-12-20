@@ -151,6 +151,9 @@ class TranslateJobLangRequest(BaseModel):
     force: bool = False
 
 
+_PARSE_CACHE_VERSION = "v2"
+
+
 def _compute_parse_key(
     pdf_bytes: bytes,
     src_lang: str,
@@ -162,7 +165,7 @@ def _compute_parse_key(
     h = hashlib.sha256()
     h.update(pdf_bytes)
     meta = json.dumps(
-        [src_lang or "auto", preset or "general", pages or "", bool(translate_images)],
+        [_PARSE_CACHE_VERSION, src_lang or "auto", preset or "general", pages or "", bool(translate_images)],
         separators=(",", ":"),
     ).encode("utf-8")
     h.update(b"\x00")

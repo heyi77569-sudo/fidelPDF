@@ -43,6 +43,7 @@ class PageQAMetrics(BaseModel):
     wrong_script_blocks: int = 0
     ghost_underscore_blocks: int = 0
     locked_translatable_blocks: int = 0
+    duplicate_block_ids: int = 0
     erased_rule_ratio: float = 0.0
     scan_luma_drift: float = 0.0
 
@@ -67,6 +68,7 @@ class DocQAReport(BaseModel):
     total_wrong_script_blocks: int = 0
     total_ghost_underscore_blocks: int = 0
     total_locked_translatable_blocks: int = 0
+    total_duplicate_block_ids: int = 0
     max_erased_rule_ratio: float = 0.0
     max_scan_luma_drift: float = 0.0
     # 源稿**自身**就有的缺陷。真实语料里有排版本就重叠的原件
@@ -309,6 +311,11 @@ def _count_locked_translatable_blocks(page: PageIR) -> int:
     return cnt
 
 
+def _count_duplicate_block_ids(page: PageIR) -> int:
+    """Count duplicate block IDs within a single page (must always be 0)."""
+    return len(page.blocks) - len({b.id for b in page.blocks})
+
+
 def _evaluate_ocr_pixel_fidelity(
     source_pdf: Path | str,
     clean_base_pdf: Path | str,
@@ -488,6 +495,7 @@ def evaluate_rendered_pdf(
         ws_cnt = _count_wrong_script_blocks(p, ir.doc_meta.target_lang)
         gu_cnt = _count_ghost_underscore_blocks(p)
         lt_cnt = _count_locked_translatable_blocks(p)
+        dup_cnt = _count_duplicate_block_ids(p)
         er_ratio, l_drift = ocr_fidelity.get(p.page_index, (0.0, 0.0))
         metrics.append(
             PageQAMetrics(
@@ -509,6 +517,7 @@ def evaluate_rendered_pdf(
                 wrong_script_blocks=ws_cnt,
                 ghost_underscore_blocks=gu_cnt,
                 locked_translatable_blocks=lt_cnt,
+                duplicate_block_ids=dup_cnt,
                 erased_rule_ratio=er_ratio,
                 scan_luma_drift=l_drift,
             )
@@ -528,6 +537,7 @@ def evaluate_rendered_pdf(
     tot_ws = sum(m.wrong_script_blocks for m in metrics)
     tot_gu = sum(m.ghost_underscore_blocks for m in metrics)
     tot_lt = sum(m.locked_translatable_blocks for m in metrics)
+    tot_dup = sum(m.duplicate_block_ids for m in metrics)
     max_er = max((m.erased_rule_ratio for m in metrics), default=0.0)
     max_ld = max((m.scan_luma_drift for m in metrics), default=0.0)
 
@@ -582,6 +592,7 @@ def evaluate_rendered_pdf(
         total_wrong_script_blocks=tot_ws,
         total_ghost_underscore_blocks=tot_gu,
         total_locked_translatable_blocks=tot_lt,
+        total_duplicate_block_ids=tot_dup,
         max_erased_rule_ratio=round(max_er, 4),
         max_scan_luma_drift=round(max_ld, 2),
         source_rendered_collisions=src_collisions,
@@ -601,6 +612,7 @@ def evaluate_rendered_pdf(
             and tot_ren == 0
             and tot_tofu == 0
             and tot_inv == 0
+            and tot_dup == 0
             and all(m.ink_stalled_blocks == 0 for m in metrics)
         ),
         pages=metrics,
