@@ -202,6 +202,7 @@ def partition_lines_with_vision(
     page_w: float,
     page_h: float,
     median_fs: float,
+    lock_figure_text: bool = True,
 ) -> tuple[list[tuple[Any, list[Any]]], list[tuple[Any, list[Any]]], list[Any]]:
     """Partition vector text lines into (locked_groups, semantic_groups, unassigned_lines)."""
     if not free_lines or not visual_regions:
@@ -217,10 +218,26 @@ def partition_lines_with_vision(
         sc = float(getattr(vr, "score", 0.0))
         if lbl in _HARD_LOCK_LABELS and sc >= 0.50 and allow_hard_lock:
             lock_cands.append((idx, vr))
-        elif lbl in _FIGURE_LABELS and sc >= 0.65 and _vr_area(vr) < 0.45 * page_area:
+        elif lock_figure_text and lbl in _FIGURE_LABELS and sc >= 0.65 and _vr_area(vr) < 0.45 * page_area:
             lock_cands.append((idx, vr))
         elif lbl in _TRANSLATABLE_LABELS and sc >= 0.42:
             sem_cands.append((idx, vr))
+
+    def _find_best_sem(ln: Any) -> tuple[float, int, Any] | None:
+        lb = ln.bbox
+        lw = max(lb[2] - lb[0], 1.0)
+        cy = (lb[1] + lb[3]) * 0.5
+        best_s = None
+        for r_idx, vr in sem_cands:
+            if not (vr.bbox[1] - 3.0 <= cy <= vr.bbox[3] + 3.0):
+                continue
+            h_ov = min(lb[2], vr.bbox[2]) - max(lb[0], vr.bbox[0])
+            if h_ov < lw * 0.60:
+                continue
+            area = _vr_area(vr)
+            if best_s is None or area < best_s[0]:
+                best_s = (area, r_idx, vr)
+        return best_s
 
     locked_buckets: dict[int, tuple[Any, list[Any]]] = {}
     sem_buckets: dict[int, tuple[Any, list[Any]]] = {}
@@ -228,16 +245,17 @@ def partition_lines_with_vision(
 
     for ln in free_lines:
         lb = ln.bbox
-        lw = max(lb[2] - lb[0], 1.0)
-        cy = (lb[1] + lb[3]) * 0.5
+        best_sem = _find_best_sem(ln)
 
         best_lock = None
         for r_idx, vr in lock_cands:
             ioa = bbox_ioa(lb, vr.bbox)
             if vr.label in _FIGURE_LABELS:
+                area = _vr_area(vr)
+                if best_sem is not None and best_sem[0] < area * 0.60:
+                    continue
                 is_ann = len(ln.text.strip()) <= 45 or ln.font_size <= median_fs * 0.95
                 if ioa >= 0.70 and is_ann:
-                    area = _vr_area(vr)
                     if best_lock is None or area < best_lock[0]:
                         best_lock = (area, r_idx, vr)
             elif ioa >= 0.65:
@@ -249,17 +267,6 @@ def partition_lines_with_vision(
             _, r_idx, vr = best_lock
             locked_buckets.setdefault(r_idx, (vr, []))[1].append(ln)
             continue
-
-        best_sem = None
-        for r_idx, vr in sem_cands:
-            if not (vr.bbox[1] - 3.0 <= cy <= vr.bbox[3] + 3.0):
-                continue
-            h_ov = min(lb[2], vr.bbox[2]) - max(lb[0], vr.bbox[0])
-            if h_ov < lw * 0.60:
-                continue
-            area = _vr_area(vr)
-            if best_sem is None or area < best_sem[0]:
-                best_sem = (area, r_idx, vr)
 
         if best_sem is not None:
             _, r_idx, vr = best_sem
@@ -277,7 +284,13 @@ def partition_lines_with_vision(
         cjk_kana_count = len(_CJK_KANA_RE.findall(joined))
         if n_nws >= 55 and (word_count >= 8 or cjk_kana_count >= 20):
             locked_buckets.pop(r_idx)
-            unassigned.extend(llines)
+            for rel_ln in llines:
+                rel_sem = _find_best_sem(rel_ln)
+                if rel_sem is not None:
+                    _, s_idx, s_vr = rel_sem
+                    sem_buckets.setdefault(s_idx, (s_vr, []))[1].append(rel_ln)
+                else:
+                    unassigned.append(rel_ln)
 
     locked_groups = [locked_buckets[k] for k in sorted(locked_buckets)]
     semantic_groups = [sem_buckets[k] for k in sorted(sem_buckets)]

@@ -1646,7 +1646,12 @@ def cluster_lines_into_blocks(
 
     if visual_regions:
         locked_groups, semantic_groups, unassigned = partition_lines_with_vision(
-            lines, visual_regions, page_w, page_h, median_fs
+            lines,
+            visual_regions,
+            page_w,
+            page_h,
+            median_fs,
+            lock_figure_text=(source_layer == "vector_text"),
         )
         for vr, llines in locked_groups:
             llines.sort(key=lambda ln: (ln.bbox[1], ln.bbox[0]))

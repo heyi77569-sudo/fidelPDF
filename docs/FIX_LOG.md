@@ -33,6 +33,7 @@
    - 多行 `_fits_height()` 容差收紧为 `max_h * 1.01`；非表格 CJK/假名块留 `0.98` 宽度余量。
    - `_SPAN_STYLE_CACHE` 键必须包含脚本 `(fam, bold, italic, eff_script)`；`_wrap_spans()` 传入块级 `block_script`，并在 `cjk`/`rtl` 缺对应字符时补 `\u4e2d`/`\u0627` 探测，禁止首字符 ASCII 空格缓存西文字体导致中文宽度低估 ~36% 跨栏溢出。
    - `typeset_page()` 对 `abs(abs(rotation)-90)<=1` 走 `_fit_rotated_90_block()`（交换宽高且不改 `layout_bbox`）；`pass9_writer.py` 的 `-90°` 自下而上文本原点取 `(lx0+stack_pad+fs*ascent, ly1)`。
+   - `_horizontal_clearance()` 对横向双页跨页画册（`width >= height * 1.25` 且中缝两侧有块、无跨缝正文）禁止左页块越过 `mid - 12pt`；宽正文块（`cur_w >= 140pt`）右扩上限收紧为 `max(cur_w * 1.28, cur_w + 54pt)`，强制折行防横扫空白区。
 
 5. **`pass3_layout.py` & `pass3_vision_fusion.py`（版面与视觉融合）**
    - `_detect_table_grids(..., page_size=...)` 须将超大 `<=2x2` 刀线/包装框降级为 `frame_boxes`，不建 `TableGrid`。
@@ -43,7 +44,7 @@
    - `_VISION_PROSE_LABELS`（`text`/`abstract`/`figure_title`/`table_caption` 等）框内须先调 `merge_same_row_lines(..., max_gap_mult=2.2)` 缝合两端对齐同行碎片（禁止用于 `table` 无框表），并放宽同字号/字重的异色引用与首行缩进两行段尾判定；同时保留段间距、字号跳变、加粗/独立彩色小标题、列表项及段尾短行切分。
    - `rebuild_page_blocks()` 须将超大合并画布格（`colspan>=3` 且 `>=50% W × >=18% H`）降级为 `frame_boxes` 释放至自由排版，并禁止在释放画布框内的行回退 `±2pt` 容差吸附到邻格；`_emit_grid()` 对 `colspan>1` 单元格**禁止**无条件用 `merged_cell and same_baseline` 粘合，须先调 `merge_same_row_lines(..., max_gap_mult=3.0)` 仅缝合近距同字号碎字（如 `检|验`），且 `nxt_y0` 只取水平重叠的后续块。
    - `_make_block()` 在 `cell_multi=True` 时 `ly0` 必须保持 `y0`（严禁因 `cell.bbox[1]` 或顶边距把行向下推压邻行）并保证 `ly1 >= ly0 + max(y1 - y0, 4.0)` 防框反转；`_should_merge_lines()` 遇句末/列表后的 `A. `/`B. ` 须拆分（不误拆句中 `J. Smith`）。
-   - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框，避免误锁正文。
+   - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框（释放时优先回归匹配语义框，避免撕碎 `text` 段落）；大 `image` 框不得抢占更小语义框（`< 0.60 * fig_area`）的行；`cluster_lines_into_blocks()` 对 OCR 画册页传 `lock_figure_text=(source_layer == "vector_text")`，防止产品图/爆炸图内的标注被整片锁定漏译。
    - **视觉定骨架（`FIX-033`）**：`classify_page_archetype()` 按 `cad_drawing`/`table_form`/`academic_prose`/`brochure_poster`/`general` 隔离版式参数；有视觉结果时必须走 `_detect_tables_with_vision()`——先将矢量线段 `clip_vectors_to_bbox()` 裁进视觉 `table` 框内建表（根除 CAD/包装外框粘连），框外默认归 `frame_boxes`，仅放行 `>=3×3`、无巨型画布格、不撞 `image`/`chart` 区域的真表；视觉正文框内未结束句子的短行续行（小写或 CJK 开头）保持合并。
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
@@ -108,6 +109,8 @@
 | `FIX-032` | 12-20 | 前端 HTML 模拟排版与导出 PDF 存在字宽/断行/样式漂移（`FIX-012/020/021` 类根因） | 右栏用浏览器 CSS 字体重新排版，与后端 HarfBuzz + 嵌入子集字体双端不一致 | `pass9_writer.py`, `app.py`, `index.html` | 抽取 `_collect_texts_by_spec`/`_overlay_page_in_pdf` 并新增原子 `render_single_page_pdf`；API `variant=translated` 按页内容 SHA-1 缓存；右栏默认 `#chkTruePdfRight` + 透明 `.dst-box` 热区，保留 DOM 回退模式 | `test_true_pdf_preview.py`, 实测 P1 与导出 `max_diff=0` |
 | `FIX-033` | 12-20 | Pass 3 依赖全局启发式拼凑，CAD/包装外框反复粘连建表且各板式参数互打架 | `_detect_table_grids` 在整页矢量上无界聚类；无页型路由；视觉正文框内遇长 URL/单词前的短行仍过早断开 | `pass3_vision_fusion.py`, `pass3_layout.py` | 新增 `PageLayoutProfile`/`classify_page_archetype`/`clip_vectors_to_bbox` 与 `_detect_tables_with_vision`（无视觉自动回退）；框外仅放行 `>=3×3` 非图非画布真表 | `test_pass3_vision_skeleton.py`, `./scripts/gate.sh l2-only`（`apc_mge` 溢出 `7→3`） |
 | `FIX-034` | 12-20 | 前端满屏紫色圆点手柄完全遮挡译文（120 块 ≈ 960 个常驻 `.handle`）且左栏默认满屏虚线框 | `.handle` 未限定选中态且无条件创建 DOM；`.src-box`/`.dst-box.warn` 默认画框 | `index.html` | 手柄改为仅选中未锁块懒挂载并缩至 `7px`（`compact-h`/`compact-w` 隐藏中点）；左右默认纯净阅读态，预警改 `5px` 角标；支持点空白/`Esc` 取消选中 | `test_true_pdf_preview.py` |
+| `FIX-035` | 12-20 | 西语画册产品图/爆炸图内大量标注漏译（`job_31bede9ed6` P2 `工厂全貌`/`注射机`/`烧结炉`、P9 `手机摄像头模组`/`表扣`/`MIC底座` 全被锁成 `locked=True`），P3 段落被大 `image` 框截断 | `cluster_lines_into_blocks` 对 OCR 页也启用了 `image` 框锁定；重叠大 `image` 框抢走小 `text` 框内的行，释放时落入 `unassigned` 撕裂段落 | `pass3_vision_fusion.py`, `pass3_layout.py` | OCR 页传 `lock_figure_text=False`（保留公式/图表/印章硬锁）；小语义框优先于大 `image` 框；释放行优先回归 `sem_buckets` | `test_brochure_callout_and_spread_fixes.py`, 实测 P2 `locked 9→3`/P9 `9→2` |
+| `FIX-036` | 12-20 | 双页跨页画册左页长译文右扩横扫过中缝越界（P3 `p2_b6` `322→652pt`、`p2_b62` `525→632pt`，越过中缝 `595pt`） | `_horizontal_clearance` 缺双页中缝护栏，且对宽正文块无右扩上限，直接撑成单行长条 | `pass7_typesetter.py` | `width>=height*1.25` 双页画册左页上限 `mid-12pt`；`cur_w>=140pt` 正文/图注/页脚右扩上限 `max(cur_w*1.28, cur_w+54pt)` | `test_brochure_callout_and_spread_fixes.py`, `./scripts/gate.sh l2-only` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

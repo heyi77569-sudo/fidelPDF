@@ -999,6 +999,22 @@ def _horizontal_clearance(page: PageIR, blk: BlockIR) -> float:
     sym_right = page.width - min(bx0, page.width * 0.15)
     limit_x = max(bx1, min(page.width * 0.94, max(content_right, sym_right)))
 
+    # 2-page landscape spread spine guard: never let left-page blocks expand across the center fold.
+    if page.width >= page.height * 1.25:
+        mid = page.width * 0.5
+        has_left = any(b.src_bbox[2] <= mid + 8.0 for b in page.blocks)
+        has_right = any(b.src_bbox[0] >= mid - 8.0 for b in page.blocks)
+        spans_spine = any(
+            b.block_type != "title" and b.src_bbox[0] < mid - 12.0 and b.src_bbox[2] > mid + 12.0
+            for b in page.blocks
+        )
+        if has_left and has_right and not spans_spine and bx1 <= mid + 4.0:
+            limit_x = min(limit_x, mid - 12.0)
+
+    # Cap horizontal stretching on wide prose blocks so they wrap onto multiple lines cleanly.
+    if cur_w >= 140.0 and blk.block_type in ("paragraph", "caption", "footer"):
+        limit_x = min(limit_x, bx0 + max(cur_w * 1.28, cur_w + 54.0))
+
     for other in page.blocks:
         if other.id == blk.id:
             continue
