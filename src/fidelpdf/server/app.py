@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -18,7 +20,9 @@ from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from fidelpdf.errors import ERR_JOB_NOT_FOUND, FidelPDFError
+from fidelpdf.ir.schema import PageIR
 from fidelpdf.ir.workspace import JobWorkspace
+from fidelpdf.passes.pass9_writer import render_single_page_pdf
 from fidelpdf.pdfium_guard import render_page_png
 from fidelpdf.pipeline import FidelPDFEngine, build_provider, serialize_ir_for_ui
 
@@ -137,6 +141,62 @@ class ExportRequest(BaseModel):
     lang: str = "zh"
     mode: str = "mono"
     slice_only: bool = False
+
+
+def _page_preview_signature(page_ir: PageIR, clean_base_path: Path) -> str:
+    """Short content signature for caching a single-page true-PDF preview."""
+    try:
+        base_mtime = clean_base_path.stat().st_mtime_ns
+    except OSError:
+        base_mtime = 0
+    payload = {
+        "base_mtime": base_mtime,
+        "fg": list(page_ir.foreground_overlays or []),
+        "blocks": [
+            [
+                b.id,
+                bool(b.locked),
+                list(b.layout_bbox),
+                b.dst_text,
+                b.style.font_size,
+                b.style.line_height,
+                b.style.align,
+                list(b.style.color_rgb),
+                b.rotation,
+                b.typeset_result.fitted_font_size if b.typeset_result else None,
+                b.typeset_result.fitted_line_height if b.typeset_result else None,
+                b.typeset_result.horiz_scale if b.typeset_result else None,
+                b.typeset_result.use_condensed if b.typeset_result else None,
+                list(b.typeset_result.lines) if b.typeset_result else None,
+            ]
+            for b in page_ir.blocks
+        ],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()[:16]
+
+
+def _render_translated_preview_png(
+    ws: JobWorkspace,
+    clean_base_path: Path,
+    page_copy: PageIR,
+    lang: str,
+    sig: str,
+    scale: float,
+) -> bytes:
+    cache_dir = ws.root / "_render_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    safe_lang = re.sub(r"[^A-Za-z0-9_-]+", "_", lang or "zh")
+    preview_pdf = cache_dir / f"tr_{safe_lang}_p{page_copy.page_index}_{sig}.pdf"
+    if not preview_pdf.is_file():
+        render_single_page_pdf(clean_base_path, page_copy, preview_pdf)
+        for old in cache_dir.glob(f"tr_{safe_lang}_p{page_copy.page_index}_*.pdf"):
+            if old != preview_pdf:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+    return render_page_png(preview_pdf, 0, scale, cache_dir)
 
 
 def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
@@ -365,7 +425,45 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         scale: float = Query(1.5, ge=0.5, le=3.0),
     ) -> Response:
         ws = _get_ws(job_id)
-        if variant == "base":
+        if variant == "translated":
+            active_lang = lang or "zh"
+            ir = None
+            if (job_id, active_lang) in live_irs:
+                ir = live_irs[(job_id, active_lang)]
+            elif ws.lang_ir_path(active_lang).is_file():
+                ir = ws.load_lang_ir(active_lang)
+            if ir is None:
+                pdf_path = ws.shared_clean_base_path
+                if not pdf_path.is_file():
+                    raise HTTPException(status_code=404, detail="PDF file not found")
+            else:
+                page_ir = next((p for p in ir.pages if p.page_index == page_index), None)
+                if page_ir is None:
+                    raise HTTPException(status_code=404, detail="Page index out of range")
+                clean_base_path = ws.active_clean_base_path(ir)
+                if not clean_base_path.is_file():
+                    clean_base_path = ws.shared_clean_base_path
+                if not clean_base_path.is_file():
+                    raise HTTPException(status_code=404, detail="PDF file not found")
+                has_content = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks) or bool(page_ir.foreground_overlays)
+                if has_content and page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
+                    page_copy = page_ir.model_copy(deep=True)
+                    sig = _page_preview_signature(page_copy, clean_base_path)
+                    try:
+                        png_bytes = await asyncio.to_thread(
+                            _render_translated_preview_png,
+                            ws,
+                            clean_base_path,
+                            page_copy,
+                            active_lang,
+                            sig,
+                            scale,
+                        )
+                    except IndexError as exc:
+                        raise HTTPException(status_code=404, detail="Page index out of range") from exc
+                    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
+                pdf_path = clean_base_path
+        elif variant == "base":
             if lang and ws.lang_ir_path(lang).is_file():
                 ir = ws.load_lang_ir(lang)
                 pdf_path = ws.active_clean_base_path(ir)

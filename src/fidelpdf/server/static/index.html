@@ -96,6 +96,8 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .dst-box.warn{border-color:rgba(251,191,36,.75)}
 .dst-box.locked{cursor:default}
 .dst-text-preview{position:absolute;inset:0;white-space:pre-wrap;overflow:hidden;pointer-events:none;color:#0f172a}
+#workspaceMain.true-pdf-right .dst-text-preview{opacity:0;pointer-events:none}
+#workspaceMain.true-pdf-right .dst-box.dragging{border-color:#818cf8;background:rgba(99,102,241,.14)}
 .dst-text-preview .sp-b{font-weight:700}
 .dst-text-preview .sp-i{font-style:italic}
 .handle{position:absolute;width:9px;height:9px;border:2px solid #fff;border-radius: 50%;background:var(--brand);box-shadow:0 1px 4px rgba(2,6,23,.5);z-index:2}
@@ -185,6 +187,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
         <button onclick="adjustZoom(0.2)" title="放大">+</button>
       </div>
       <label class="chk"><input type="checkbox" id="chkVectorLeft" checked />原稿矢量渲染</label>
+      <label class="chk" title="右侧直接渲染真实导出 PDF（100% 所见即所得）；取消勾选可切换 DOM 文本模式"><input type="checkbox" id="chkTruePdfRight" checked />真实 PDF 预览</label>
       <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
       <label class="chk" title="识别并翻译 PDF 嵌入图片/插画内的文字（耗时略增）"><input type="checkbox" id="chkTranslateImages" />翻译图片内文字</label>
     </div>
@@ -296,6 +299,8 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 let viewScale = 1.0, zoomMode = "fit", pagesMetaCache = [];
 let jobId = null, dstLang = "zh", irDoc = null, selectedBlock = null, warnCursor = 0, activeES = null;
 let srcPdfDoc = null, srcPdfDocJobId = null, srcPdfDocPromise = null, pdfjsLib = null, pdfjsTried = false, totalPagesForProgress = 0, donePagesCount = 0;
+let lastRightScale = IMG_SCALE;
+const rightImgTokens = new Map();
 const leftPane = document.getElementById("leftPane");
 const rightPane = document.getElementById("rightPane");
 const leftBody = document.getElementById("leftBody");
@@ -317,6 +322,39 @@ document.getElementById("chkBoxes").onchange = (e) => {
   mainEl.classList.toggle("show-boxes", e.target.checked);
 };
 document.getElementById("chkVectorLeft").onchange = () => { syncVectorViews(); };
+function truePdfRightEnabled() {
+  const el = document.getElementById("chkTruePdfRight");
+  return !!(el && el.checked);
+}
+function rightImageVariant() {
+  return truePdfRightEnabled() ? "translated" : "base";
+}
+function desiredRightScale() {
+  return Math.min(3.0, Math.max(IMG_SCALE, Math.round(viewScale * (window.devicePixelRatio || 1) * 2) / 2));
+}
+function refreshRightPageImage(pageIndex) {
+  if (!jobId) return;
+  const img = document.getElementById(`right-img-${pageIndex}`);
+  if (!img) return;
+  const sc = desiredRightScale();
+  lastRightScale = sc;
+  const tok = (rightImgTokens.get(pageIndex) || 0) + 1;
+  rightImgTokens.set(pageIndex, tok);
+  const url = `/api/v1/jobs/${jobId}/pages/${pageIndex}/image?variant=${rightImageVariant()}&lang=${encodeURIComponent(dstLang)}&scale=${sc}&t=${Date.now()}`;
+  const probe = new Image();
+  probe.onload = () => {
+    if (rightImgTokens.get(pageIndex) === tok && img.isConnected) img.src = url;
+  };
+  probe.src = url;
+}
+function refreshAllRightPageImages() {
+  for (const pm of pagesMetaCache) refreshRightPageImage(pm.page_index);
+}
+mainEl.classList.toggle("true-pdf-right", truePdfRightEnabled());
+document.getElementById("chkTruePdfRight").onchange = () => {
+  mainEl.classList.toggle("true-pdf-right", truePdfRightEnabled());
+  refreshAllRightPageImages();
+};
 
 /* ---------------- status capsule + progress ---------------- */
 function setStatus(msg, mode) {
@@ -595,6 +633,9 @@ function applyZoom() {
   }
   drawAllOverlays();
   syncVectorViews();
+  if (truePdfRightEnabled() && desiredRightScale() !== lastRightScale) {
+    refreshAllRightPageImages();
+  }
 }
 
 document.getElementById("zoomSelect").onchange = (e) => { zoomMode = e.target.value; applyZoom(); };
@@ -780,7 +821,9 @@ function buildPageContainers(pagesMeta, container, role, variant) {
     img.className = "page-img";
     img.id = `${role}-img-${idx}`;
     img.loading = idx < 4 ? "eager" : "lazy";
-    img.src = `/api/v1/jobs/${jobId}/pages/${idx}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${IMG_SCALE}`;
+    const imgScale = role === "right" ? desiredRightScale() : IMG_SCALE;
+    if (role === "right") lastRightScale = imgScale;
+    img.src = `/api/v1/jobs/${jobId}/pages/${idx}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${imgScale}`;
     const badge = document.createElement("div");
     badge.className = "page-badge";
     badge.id = `${role}-badge-${idx}`;
@@ -984,7 +1027,7 @@ function startDragOrResize(ev, b, el, mode) {
   let moved = false;
   const onMove = (me) => {
     const dx = (me.clientX - sx) / viewScale, dy = (me.clientY - sy) / viewScale;
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) moved = true;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) { moved = true; el.classList.add("dragging"); }
     const nb = [...orig];
     if (mode === "move") { nb[0] += dx; nb[2] += dx; nb[1] += dy; nb[3] += dy; }
     if (mode.includes("e")) nb[2] = Math.max(nb[0] + 12, orig[2] + dx);
@@ -998,6 +1041,7 @@ function startDragOrResize(ev, b, el, mode) {
   const onUp = async () => {
     window.removeEventListener("mousemove", onMove);
     window.removeEventListener("mouseup", onUp);
+    el.classList.remove("dragging");
     if (moved) await sendPatch([{ id: b.id, layout_bbox: b.layout_bbox }]);
   };
   window.addEventListener("mousemove", onMove);
@@ -1020,9 +1064,8 @@ async function sendPatch(blocks) {
         const nb = up.blocks.find(x => x.id === selectedBlock.id);
         if (nb) { selectedBlock = nb; syncInspector(nb); }
       }
-      if (data.base_pdf_updated) {
-        const img = document.getElementById(`right-img-${up.page_index}`);
-        if (img) img.src = `/api/v1/jobs/${jobId}/pages/${up.page_index}/image?variant=base&lang=${encodeURIComponent(dstLang)}&scale=${IMG_SCALE}&t=${Date.now()}`;
+      if (truePdfRightEnabled() || data.base_pdf_updated) {
+        refreshRightPageImage(up.page_index);
       }
       drawPageOverlay(up);
     }
@@ -1062,7 +1105,7 @@ async function retranslateSelected() {
     irDoc.ir_revision = data.ir_revision;
     for (const p of irDoc.pages) {
       const i = p.blocks.findIndex(x => x.id === data.block.id);
-      if (i >= 0) { p.blocks[i] = data.block; selectBlock(data.block); break; }
+      if (i >= 0) { p.blocks[i] = data.block; selectBlock(data.block); refreshRightPageImage(p.page_index); break; }
     }
     setStatus("重译完成", "done");
   } catch (err) { setStatus("重译异常: " + err.message, "err"); }
@@ -1140,6 +1183,7 @@ async function retranslatePage(pageIndex) {
     const idx = irDoc.pages.findIndex(p => p.page_index === data.page.page_index);
     if (idx >= 0) irDoc.pages[idx] = data.page;
     drawPageOverlay(data.page);
+    refreshRightPageImage(data.page.page_index);
     updateWarnBadge();
     renderWarnList();
     setStatus(`第 ${pageIndex + 1} 页重译完成`, "done");
@@ -1251,7 +1295,7 @@ document.getElementById("btnStart").onclick = async () => {
     dropzoneEl.classList.add("hidden");
     computeViewScale(pagesMetaCache);
     buildPageContainers(pagesMetaCache, leftBody, "left", "source");
-    buildPageContainers(pagesMetaCache, rightBody, "right", "base");
+    buildPageContainers(pagesMetaCache, rightBody, "right", rightImageVariant());
     irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
     drawAllOverlays();
     setProgress(0, job.page_count);
@@ -1271,7 +1315,9 @@ document.getElementById("btnStart").onclick = async () => {
       if (irDoc && irDoc.pages && d.page) {
         const idx = irDoc.pages.findIndex(p => p.page_index === d.page_index);
         if (idx >= 0) irDoc.pages[idx] = d.page;
-        drawPageOverlay(d.page); updateWarnBadge();
+        drawPageOverlay(d.page);
+        if (truePdfRightEnabled()) refreshRightPageImage(d.page_index);
+        updateWarnBadge();
       }
       setProgress(donePages.size, job.page_count);
       setStatus(`已完成翻译 ${donePages.size} / ${job.page_count} 页`, "live");
@@ -1280,6 +1326,7 @@ document.getElementById("btnStart").onclick = async () => {
       es.close(); activeES = null;
       irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
       drawAllOverlays();
+      if (truePdfRightEnabled()) refreshAllRightPageImages();
       setProgress(1, 1);
       document.getElementById("btnExport").disabled = false;
       document.getElementById("btnStart").disabled = false;
@@ -1453,7 +1500,7 @@ async function openJob(targetId, lang) {
     dropzoneEl.classList.add("hidden");
     computeViewScale(pagesMetaCache);
     buildPageContainers(pagesMetaCache, leftBody, "left", "source");
-    buildPageContainers(pagesMetaCache, rightBody, "right", "base");
+    buildPageContainers(pagesMetaCache, rightBody, "right", rightImageVariant());
     drawAllOverlays();
     document.getElementById("btnExport").disabled = false;
     setProgress(1, 1);

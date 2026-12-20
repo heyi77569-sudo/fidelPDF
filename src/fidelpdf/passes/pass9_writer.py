@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import decimal
 import math
+import os
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -706,6 +708,141 @@ def _save_pdf(
         pdf.save(output_path)
 
 
+def _collect_texts_by_spec(pages: list[PageIR]) -> dict[tuple[str, int], tuple[FontSpec, list[str]]]:
+    """Collect main + inline-span glyph samples grouped by resolved FontSpec BEFORE subsetting."""
+    texts_by_spec: dict[tuple[str, int], tuple[FontSpec, list[str]]] = {}
+    for page_ir in pages:
+        if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        for blk in page_ir.blocks:
+            if blk.locked or blk.typeset_result is None:
+                continue
+            raw_full = blk.dst_text if blk.dst_text is not None else blk.src_text
+            plain = "".join(v for k, v in expand_display_tokens(blk, raw_full) if k == "text")
+            use_cond = bool(getattr(blk.typeset_result, "use_condensed", False))
+            spec = resolve_font(
+                blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain or raw_full, condensed=use_cond
+            )
+            key = (spec.path, spec.font_number)
+            bucket = texts_by_spec.setdefault(key, (spec, []))
+            tok_lines = blk.typeset_result.line_tokens or [[ln] for ln in blk.typeset_result.lines]
+            for lt in tok_lines:
+                for tok in lt:
+                    if not tok:
+                        continue
+                    ptok = blk.protected_tokens.get(tok)
+                    if ptok is None:
+                        bucket[1].append(tok)
+                        continue
+                    if ptok.kind == "inline_formula":
+                        continue
+                    bucket[1].append(tok)
+                    if ptok.text and ptok.text not in bucket[1]:
+                        bucket[1].append(ptok.text)
+
+    # G5: collect bold/italic span glyph samples BEFORE subsetting (avoids <0000> tofu).
+    for page_ir in pages:
+        if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        for blk in page_ir.blocks:
+            if blk.locked or blk.typeset_result is None:
+                continue
+            span_text, runs = _span_text_and_runs(blk)
+            if not runs:
+                continue
+            has_cjk_blk = any("\u4e00" <= ch <= "\u9fff" for ch in span_text)
+            for s, e, bold, italic, _rgb in runs:
+                sample = span_text[s:e]
+                if not sample:
+                    continue
+                if (bold, italic) == (bool(blk.style.is_bold), bool(blk.style.is_italic)):
+                    continue
+                sample_res = f"{sample}\u4e2d" if (has_cjk_blk and not any("\u4e00" <= ch <= "\u9fff" for ch in sample)) else sample
+                vspec = resolve_font(blk.style.font_family, bold, italic, sample_res)
+                vkey = (vspec.path, vspec.font_number)
+                sbucket = texts_by_spec.setdefault(vkey, (vspec, []))
+                if sample not in sbucket[1]:
+                    sbucket[1].append(sample)
+    return texts_by_spec
+
+
+def _overlay_page_in_pdf(
+    mono_pdf: pikepdf.Pdf,
+    page: pikepdf.Page,
+    page_ir: PageIR,
+    font_handles: dict[tuple[str, int], EmbeddedFontHandle],
+    base_dir: Path,
+) -> None:
+    """Mount embedded fonts and stamp translated text overlay + foreground seals onto `page`."""
+    has_unlocked = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks)
+    has_fg = bool(page_ir.foreground_overlays)
+    if not has_unlocked and not has_fg:
+        return
+    res = page.get("/Resources")
+    if not isinstance(res, pikepdf.Dictionary):
+        res = pikepdf.Dictionary()
+        page["/Resources"] = res
+    if "/Font" not in res or not isinstance(res["/Font"], pikepdf.Dictionary):
+        res["/Font"] = pikepdf.Dictionary()
+    for handle in font_handles.values():
+        res["/Font"][pikepdf.Name(handle.resource_name)] = handle.font_dict
+
+    ov_bytes = _build_page_overlay_bytes(page_ir, font_handles) if has_unlocked else b""
+    cbox_t = (
+        float(page_ir.crop_box[0]),
+        float(page_ir.crop_box[1]),
+        float(page_ir.crop_box[2]),
+        float(page_ir.crop_box[3]),
+    )
+    vw, vh = visual_dimensions(cbox_t, page_ir.page_rotation)
+    fg_bytes = _mount_foreground_overlays(mono_pdf, page, page_ir, base_dir=base_dir, vw=vw, vh=vh)
+    if "/Contents" in page:
+        raw_c = page["/Contents"]
+        orig_streams = list(raw_c) if isinstance(raw_c, pikepdf.Array) else [raw_c]
+    else:
+        orig_streams = []
+    page["/Contents"] = pikepdf.Array(
+        [mono_pdf.make_stream(b"q\n"), *orig_streams, mono_pdf.make_stream(b"\nQ\n" + ov_bytes + fg_bytes)]
+    )
+
+
+def render_single_page_pdf(
+    clean_base_path: Path | str,
+    page_ir: PageIR,
+    output_path: Path | str,
+) -> Path:
+    """Render a standalone 1-page translated PDF using the exact Pass 8+9 writer pipeline."""
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.parent / f".{out_path.name}.{uuid.uuid4().hex}.tmp"
+    base_path = Path(clean_base_path)
+    try:
+        with pikepdf.open(base_path) as src_pdf, pikepdf.new() as single_pdf:
+            single_pdf.pages.append(src_pdf.pages[page_ir.page_index])
+            if page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
+                has_unlocked = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks)
+                if has_unlocked or page_ir.foreground_overlays:
+                    texts_by_spec = _collect_texts_by_spec([page_ir])
+                    font_handles: dict[tuple[str, int], EmbeddedFontHandle] = {}
+                    for idx, (key, (spec, texts)) in enumerate(texts_by_spec.items()):
+                        font_handles[key] = subset_and_embed_font(
+                            single_pdf,
+                            spec,
+                            texts or [" "],
+                            resource_name=f"/FidelF{idx}",
+                        )
+                    _overlay_page_in_pdf(single_pdf, single_pdf.pages[0], page_ir, font_handles, base_dir=base_path.parent)
+            single_pdf.save(tmp_path)
+        os.replace(tmp_path, out_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+    return out_path
+
+
 def run_pass9_write(
     clean_base_path: Path | str,
     source_ref_path: Path | str,
@@ -719,66 +856,7 @@ def run_pass9_write(
     out_path = Path(output_path)
 
     with pikepdf.open(clean_base_path) as mono_pdf:
-        # Collect texts grouped by resolved FontSpec
-        texts_by_spec: dict[tuple[str, int], tuple[FontSpec, list[str]]] = {}
-        for page_ir in ir.pages:
-            if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
-                continue
-            for blk in page_ir.blocks:
-                if blk.locked or blk.typeset_result is None:
-                    continue
-                raw_full = blk.dst_text if blk.dst_text is not None else blk.src_text
-                plain = "".join(v for k, v in expand_display_tokens(blk, raw_full) if k == "text")
-                use_cond = bool(getattr(blk.typeset_result, "use_condensed", False))
-                spec = resolve_font(
-                    blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain or raw_full, condensed=use_cond
-                )
-                key = (spec.path, spec.font_number)
-                bucket = texts_by_spec.setdefault(key, (spec, []))
-                tok_lines = blk.typeset_result.line_tokens or [[ln] for ln in blk.typeset_result.lines]
-                for lt in tok_lines:
-                    for tok in lt:
-                        if not tok:
-                            continue
-                        ptok = blk.protected_tokens.get(tok)
-                        if ptok is None:
-                            bucket[1].append(tok)
-                            continue
-                        if ptok.kind == "inline_formula":
-                            # Drawn as an XObject -- no glyphs needed from this font.
-                            continue
-                        # 上标 / 量词 / URL 等受保护 token：画布上真正写的是 `ptok.text`，
-                        # 而占位符 `{{KEEP_n}}` 只是 IR 里的记号。若只把占位符塞进子集，
-                        # 数字/单位会缺字形 -> gid 0 -> 渲染成小方块（notdef）。
-                        bucket[1].append(tok)
-                        if ptok.text and ptok.text not in bucket[1]:
-                            bucket[1].append(ptok.text)
-
-        # G5: collect bold/italic span glyph samples BEFORE subsetting so reused bold/italic
-        # faces include inline-span glyphs as well (avoids <0000> tofu in mixed-style blocks).
-        for page_ir in ir.pages:
-            if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
-                continue
-            for blk in page_ir.blocks:
-                if blk.locked or blk.typeset_result is None:
-                    continue
-                span_text, runs = _span_text_and_runs(blk)
-                if not runs:
-                    continue
-                has_cjk_blk = any("\u4e00" <= ch <= "\u9fff" for ch in span_text)
-                for s, e, bold, italic, _rgb in runs:
-                    sample = span_text[s:e]
-                    if not sample:
-                        continue
-                    if (bold, italic) == (bool(blk.style.is_bold), bool(blk.style.is_italic)):
-                        continue
-                    sample_res = f"{sample}\u4e2d" if (has_cjk_blk and not any("\u4e00" <= ch <= "\u9fff" for ch in sample)) else sample
-                    vspec = resolve_font(blk.style.font_family, bold, italic, sample_res)
-                    vkey = (vspec.path, vspec.font_number)
-                    sbucket = texts_by_spec.setdefault(vkey, (vspec, []))
-                    if sample not in sbucket[1]:
-                        sbucket[1].append(sample)
-
+        texts_by_spec = _collect_texts_by_spec(ir.pages)
         font_handles: dict[tuple[str, int], EmbeddedFontHandle] = {}
         for idx, (key, (spec, texts)) in enumerate(texts_by_spec.items()):
             font_handles[key] = subset_and_embed_font(
@@ -788,45 +866,12 @@ def run_pass9_write(
                 resource_name=f"/FidelF{idx}",
             )
 
-        # Render overlay per native_vector page
+        # Render overlay per native_vector / ocr_inpainted page
+        base_dir = Path(clean_base_path).parent
         for page_ir in ir.pages:
             if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
                 continue
-            has_unlocked = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks)
-            has_fg = bool(page_ir.foreground_overlays)
-            if not has_unlocked and not has_fg:
-                continue
-            page = mono_pdf.pages[page_ir.page_index]
-            res = page.get("/Resources")
-            if not isinstance(res, pikepdf.Dictionary):
-                res = pikepdf.Dictionary()
-                page["/Resources"] = res
-            if "/Font" not in res or not isinstance(res["/Font"], pikepdf.Dictionary):
-                res["/Font"] = pikepdf.Dictionary()
-            for handle in font_handles.values():
-                res["/Font"][pikepdf.Name(handle.resource_name)] = handle.font_dict
-
-            ov_bytes = _build_page_overlay_bytes(page_ir, font_handles) if has_unlocked else b""
-            cbox_t = (
-                float(page_ir.crop_box[0]),
-                float(page_ir.crop_box[1]),
-                float(page_ir.crop_box[2]),
-                float(page_ir.crop_box[3]),
-            )
-            vw, vh = visual_dimensions(cbox_t, page_ir.page_rotation)
-            # Red seals are stamped AFTER the translated glyphs so the chop lands on top of the text,
-            # mirroring the source document where the seal was pressed over already-printed words.
-            fg_bytes = _mount_foreground_overlays(
-                mono_pdf, page, page_ir, base_dir=Path(clean_base_path).parent, vw=vw, vh=vh
-            )
-            if "/Contents" in page:
-                raw_c = page["/Contents"]
-                orig_streams = list(raw_c) if isinstance(raw_c, pikepdf.Array) else [raw_c]
-            else:
-                orig_streams = []
-            page["/Contents"] = pikepdf.Array(
-                [mono_pdf.make_stream(b"q\n"), *orig_streams, mono_pdf.make_stream(b"\nQ\n" + ov_bytes + fg_bytes)]
-            )
+            _overlay_page_in_pdf(mono_pdf, mono_pdf.pages[page_ir.page_index], page_ir, font_handles, base_dir=base_dir)
 
         # Active page indices when slice_only=True
         active_indices = [

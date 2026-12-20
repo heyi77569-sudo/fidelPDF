@@ -61,6 +61,7 @@
    - `spanRuns()` 须通过 `expandWithSpanMap()` 映射 `{{KEEP_n}}` 偏移；普通段落连续流式渲染不硬插 `\n`，**仅限 `nLines >= 2` 的多行段落**（单行块须保持 `white-space: pre` 防折成两行压住下段），**且必须包进单个 `<div>` 容器**（否则单行块开启 `display:flex; flex-direction:column` 时内联 `<span>`/`<sup>` 会竖向堆叠压住下段）；非段落逐行 `white-space: pre`；无预警块保持 `overflow: visible`。
    - 顶栏 `#chkTranslateImages` 默认不勾选（`translate_images=false`）。
    - 左右同步滚动**必须**绑定在真正滚动容器 `#leftBody`/`#rightBody`（`.pane-body`），禁止绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`。
+   - 右栏默认启用 `#chkTruePdfRight`（`true-pdf-right`，请求 `variant=translated` 单页真实 Pass 9 PDF 渲染 PNG，与导出 `max_diff=0` 像素一致），上层 `.dst-box` 透明作为交互热区；`page_ready`/`job_completed`/`sendPatch`/重译必须调用 `refreshRightPageImage` 无闪烁刷新，同时保留 DOM 文本预览辅助函数作为可切换回退模式。
 
 8. **测试与 `.env` 隔离**
    - 任何断言 mock LLM 调用次数的单测，必须 `monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)` 并隔离 `load_dotenv_file`，防止本地 `.env` 的 `corpus/_cache/tm.sqlite` 命中缓存掩盖调用断言。
@@ -102,6 +103,7 @@
 | `FIX-029` | 12-20 | 四栏规则书中文大量右溢跨栏重叠（`spirit_island` `job_3bfa3e1f73` P1/P2 `p0_b11` 宽 `171pt` 竟渲到 `x=301.9`） | `pass7_typesetter._SPAN_STYLE_CACHE` 仅按 `(fam, bold, italic)` 缓存；`_wrap_spans` 首测 `" "` 把西文字体永久缓存，后续中文按 `.notdef` 窄宽低估 ~36% | `pass7_typesetter.py` | 缓存键加 `eff_script` 并补 `\u4e2d`/`\u0627` 探测；`_style_at` 默认取块自身粗斜体；实测 P1 碰撞 `39→0`、P2 `50→0` | `test_spirit_island_fixes.py`, 实测 `p0_b11` `x1=191.9` |
 | `FIX-030` | 12-20 | 蓝底标题后残留英文虚影（`OF PLAY [p8]`、`DEFEAT [p12]`、`ANDS [p13]`） | 原文档在矢量标题下叠了纯黑 `/SMask` 柔光投影小图（`/Image42,44,47...`），TJ 擦字不删 `/Image` XObject | `pass5_clean_base.py` | `_find_text_drop_shadow_image_ops` 仅丢弃紧贴未锁矢量文字且 `/SMask` 可见像素单色（`std<=12`）的 `Do`；P1 保留全部 10 个彩标/Logo | `test_spirit_island_fixes.py`, 实测 P1 `Do 30→10` |
 | `FIX-031` | 12-20 | 内嵌逆时针旋转 90° 难度表漏译且乱码（`spirit_island` P4 `p3_img6` / P8 `p7_img5` 仅出 4 条 `THENG GOM`） | `extract_embedded_image_prose_blocks` 仅跑正立 OCR；`pass7_typesetter` 未交换 ±90° 宽高；`pass9_writer` `-90°` 起点误取顶部 `ly0`；前端缺旋转预览 | `ocr_inpaint.py`, `pass5_clean_base.py`, `pass7_typesetter.py`, `pass9_writer.py`, `index.html` | 弱/竖条占比高时探测 `±90°` 并在正立帧去重后反算 bbox；`pass5` 紧缩 `0.5pt` 按行擦；`pass7/9/index.html` 对齐 `-90°/+90°` | `test_spirit_island_fixes.py`, 实测 P4 `33` 块 `0` 越界 |
+| `FIX-032` | 12-20 | 前端 HTML 模拟排版与导出 PDF 存在字宽/断行/样式漂移（`FIX-012/020/021` 类根因） | 右栏用浏览器 CSS 字体重新排版，与后端 HarfBuzz + 嵌入子集字体双端不一致 | `pass9_writer.py`, `app.py`, `index.html` | 抽取 `_collect_texts_by_spec`/`_overlay_page_in_pdf` 并新增原子 `render_single_page_pdf`；API `variant=translated` 按页内容 SHA-1 缓存；右栏默认 `#chkTruePdfRight` + 透明 `.dst-box` 热区，保留 DOM 回退模式 | `test_true_pdf_preview.py`, 实测 P1 与导出 `max_diff=0` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。
