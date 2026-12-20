@@ -131,3 +131,30 @@ def test_multiline_center_and_header_overlap_centering() -> None:
     _detect_centered_titles([hdr, sub], page_w=2528.0)
     assert hdr.style.align == "center" and hdr.style.valign == "middle"
     assert sub.style.align == "center"
+
+
+def test_dewarp_skips_full_bleed_portrait_with_one_dark_edge() -> None:
+    """Full-bleed portrait with one slightly darker gutter edge must neither dewarp nor bleach (FIX-018)."""
+    from fidelpdf.vision.ocr_inpaint import dewarp_photo_quad
+
+    arr = np.full((800, 640, 3), [240, 238, 235], dtype=np.uint8)
+    # Dark gutter/spine strip along the right edge only (matches P22 margins_dark=[0.11, 0.11, 0.0, 1.0]).
+    arr[:, 560:] = [145, 138, 132]
+    # Add low-saturation studio portrait tones so sat_frac stays below 0.12.
+    arr[120:420, 180:460] = [215, 195, 185]
+    img = Image.fromarray(arr, mode="RGB")
+
+    dw, did = dewarp_photo_quad(img)
+    assert did is False
+    assert dw is img
+
+    # Realistic P22-like soft right gutter edge must pass through preprocess_photo_image untouched.
+    arr_soft = np.full((800, 640, 3), [240, 238, 235], dtype=np.uint8)
+    arr_soft[:, 560:] = [212, 206, 202]
+    arr_soft[120:420, 180:460] = [215, 195, 185]
+    img_soft = Image.fromarray(arr_soft, mode="RGB")
+
+    out, angle = preprocess_photo_image(img_soft)
+    assert angle == 0.0
+    assert out.size == img_soft.size
+    assert float(np.abs(np.asarray(out, dtype=np.float32) - arr_soft.astype(np.float32)).mean()) == 0.0

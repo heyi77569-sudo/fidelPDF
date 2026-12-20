@@ -544,6 +544,23 @@ def dewarp_photo_quad(pil_img: Image.Image) -> tuple[Image.Image, bool]:
     if not _quad_is_trapezoid(quad_small):
         return pil_img, False
 
+    # A real photographed sheet sits inside a darker surrounding background rather than being a
+    # full-bleed book photo touching the image border on multiple sides (FIX-018: P22 portrait).
+    interior_corners = sum(
+        1 for cx, cy in quad_small if 3.0 <= float(cx) <= sw - 4.0 and 3.0 <= float(cy) <= sh - 4.0
+    )
+    if interior_corners < 2:
+        return pil_img, False
+    m_px = max(4, int(min(sh, sw) * 0.03))
+    margins_dark = [
+        float(np.mean(binary[:m_px, :] == 0)),
+        float(np.mean(binary[-m_px:, :] == 0)),
+        float(np.mean(binary[:, :m_px] == 0)),
+        float(np.mean(binary[:, -m_px:] == 0)),
+    ]
+    if sum(1 for frac in margins_dark if frac >= 0.25) < 3:
+        return pil_img, False
+
     scale_x, scale_y = w / float(sw), h / float(sh)
     quad = np.column_stack([quad_small[:, 0] * scale_x, quad_small[:, 1] * scale_y]).astype(np.float32)
 
@@ -620,17 +637,18 @@ def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
     hsv_thumb = cv2.cvtColor(rgb_thumb, cv2.COLOR_RGB2HSV)
     sat_frac = float(np.mean(hsv_thumb[:, :, 1] > 45))
     p25, p75, block_std = _block_luma_stats(thumb)
-    border_std, _border_spr, border_med = _border_luma_stats(thumb)
+    border_std, border_spr, border_med = _border_luma_stats(thumb)
     angle = estimate_skew_angle(thumb)
 
     is_flat_unskewed = not did_dewarp and (angle is None or abs(angle) < _PHOTO_CLEAN_ANGLE)
+    flat_border_ok = border_std <= 22.0 and border_spr <= 35.0 and border_med >= _PHOTO_UNIFORM_MIN_P75
     clean_scan = is_flat_unskewed and (
         (
             p75 >= _PHOTO_UNIFORM_MIN_P75
             and (p75 - p25) <= _PHOTO_CLEAN_SPREAD
             and block_std <= _PHOTO_CLEAN_BLOCK_STD
         )
-        or (border_std <= 12.0 and border_med >= _PHOTO_UNIFORM_MIN_P75)
+        or flat_border_ok
         or sat_frac >= 0.12
     )
     if clean_scan:
@@ -650,9 +668,10 @@ def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
         )
         applied = float(angle)
 
-    skip_deshadow_color = is_flat_unskewed and sat_frac >= 0.12
+    skip_deshadow_color = is_flat_unskewed and (sat_frac >= 0.12 or flat_border_ok)
     if not skip_deshadow_color and (
-        border_std > 12.0
+        border_std > 22.0
+        or border_spr > 35.0
         or block_std > _PHOTO_CLEAN_BLOCK_STD
         or (p75 - p25) > _PHOTO_CLEAN_SPREAD
         or p75 < _PHOTO_UNIFORM_MIN_P75

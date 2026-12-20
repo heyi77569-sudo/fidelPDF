@@ -38,7 +38,8 @@
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
    - `pipeline.py`（OCR 解析）与 `pass5_clean_base.py`（底板擦除）**必须**使用**完全相同**的 `ocr_render_scale(w, h)` 和 `preprocess_photo_image()`，否则框与底图错位。
-   - 平整无倾斜的彩色图文扫描页（`border_std <= 12` 或 `sat_frac >= 0.12`）**禁止**跑 `_normalized_luma` 去阴影，避免照片过曝偏色。
+   - 平整无倾斜的彩色图文扫描页（`border_std <= 22` 且 `border_spr <= 35` 或 `sat_frac >= 0.12`）**禁止**跑 `_normalized_luma` 去阴影，避免照片过曝偏色。
+   - `dewarp_photo_quad()` 须满足至少 2 个角点位于画幅内侧且至少 3 条外边含暗背景（`>=25%`），防止全出血人像/插画页被误裁切并连锁触发去阴影漂白。
    - `inpaint_page_image()` 在 `bg_is_flat`（`std <= 1.5`）或 `stroke_cov >= 0.78` 时保持零模型纯色填充（保护 `test_lama_inpainter_plugin_invocation_and_telea_fallback`）；有渐变/颗粒纸面仅用 `dist > 16` 笔画掩码做局部 TELEA，配合外圈 `3px` 纸色 `ring_med`。
    - `_estimate_fg_bg_rgb()` 须先筛离群笔画像素（`dist2 >= 400`，不足放宽至 `225`）再取前 50% 中位数，避免细体彩字退化为纯黑。
    - OCR 字号上限保持按页高自适应 `max(72.0, page_h * 0.16)`，禁止写死 `48.0pt`。
@@ -75,9 +76,10 @@
 | `FIX-015` | 12-20 | 67p 彩图扫描页过曝偏色 & 放大至 34MP | 4×4 方差把照片误判阴影；固定 `scale=2.0` | `ocr_inpaint.py`, `pipeline.py`, `pass5_clean_base.py` | 两处必须共享 `ocr_render_scale`；彩页禁提亮 | `test_scan_fidelity_fixes.py` |
 | `FIX-016` | 12-20 | 扫描标题卡死 `48pt`、彩字变黑、擦除有白块/色差 | 硬编码上限、85 分位采到背景、纯色整块覆盖 | `ocr_inpaint.py` | `max_fs` 按页高；离群笔画采样；`bg_is_flat` 保纯色快路径 | `test_scan_fidelity_fixes.py`, `test_milestone3_ocr_inpaint.py` |
 | `FIX-017` | 12-20 | 前端拖动滚动条无法左右对照同步滑动 | 改版后 `onscroll` 仍绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`，真正滚动容器是 `#leftBody`/`#rightBody` | `index.html` | 左右同步滚动必须绑在 `#leftBody`/`#rightBody` 并用 `requestAnimationFrame` 防回弹 | `test_index_html_binds_scroll_sync_to_pane_bodies` |
+| `FIX-018` | 12-20 | 扫描书 P22 人像照片仍过曝偏色且裁切（`job_b17de53e6b`） | 右侧书脊暗边使 `dewarp_photo_quad` 误判梯形，设 `did_dewarp=True` 后跳过保护并触发 `_normalized_luma` 漂白 | `ocr_inpaint.py` | 透视矫正须有内侧角点（`>=2`）与三边暗背景（`>=25%`）；平整无倾斜去阴影阈值 `border_std>22` 或 `border_spr>35` | `test_dewarp_skips_full_bleed_portrait_with_one_dark_edge` |
 
 ### 已知待跟踪项
-- **P22 透视误触发**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` 的第 22 页曾误触发 `dewarp_photo_quad`（`(1261,1591) -> (1121,1588)`），其余 66/67 页零变化；若用户反馈 P22 裁切，收紧梯形判定条件并补 `FIX-017`。
+- **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。
 
 ### 新增记录与提交模板
 ```markdown
