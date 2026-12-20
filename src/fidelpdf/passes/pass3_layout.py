@@ -351,6 +351,8 @@ def _build_lines_from_chars(
             fam_pool = cjk_pool if len(cjk_pool) >= 2 else style_pool
             maj_fam = Counter(c.font_family for c in fam_pool).most_common(1)[0][0]
             rep = next((c for c in fam_pool if c.font_family == maj_fam), non_ws[0])
+            maj_rgb = Counter(c.fill_rgb for c in style_pool).most_common(1)[0][0]
+            rgb_rep = next((c for c in style_pool if c.fill_rgb == maj_rgb), rep)
             fs_med = statistics.median(c.font_size for c in style_pool)
             by_med = statistics.median(c.baseline_y for c in non_ws)
             bold_cnt = sum(1 for c in style_pool if c.is_bold)
@@ -366,8 +368,8 @@ def _build_lines_from_chars(
                     font_family=rep.font_family,
                     is_bold=bold_cnt > len(style_pool) * 0.5,
                     is_italic=ital_cnt > len(style_pool) * 0.5,
-                    fill_rgb=rep.fill_rgb,
-                    fill_cmyk=rep.fill_cmyk,
+                    fill_rgb=maj_rgb,
+                    fill_cmyk=rgb_rep.fill_cmyk,
                 )
             )
     return lines
@@ -677,7 +679,24 @@ def _should_merge_lines(
     if abs(prev.font_size - curr.font_size) > fs_tol:
         return False
     if _rgb_dist(prev.fill_rgb, curr.fill_rgb) > color_tol:
-        return False
+        # Allow a continuation prose line whose long inline citation link dominates its majority RGB
+        # to stay merged with adjacent lines sharing the same prose font/size/weight/edge and color.
+        same_prose_style = (
+            prev.font_family == curr.font_family
+            and abs(prev.font_size - curr.font_size) <= 0.35
+            and prev.is_bold == curr.is_bold
+            and abs(prev.bbox[0] - curr.bbox[0]) <= 4.0
+        )
+        if not same_prose_style:
+            return False
+        prev_has_curr = (
+            sum(1 for c in prev.chars if not c.char.isspace() and _rgb_dist(c.fill_rgb, curr.fill_rgb) <= color_tol) >= 2
+        )
+        curr_has_prev = (
+            sum(1 for c in curr.chars if not c.char.isspace() and _rgb_dist(c.fill_rgb, prev.fill_rgb) <= color_tol) >= 2
+        )
+        if not (prev_has_curr or curr_has_prev):
+            return False
     if _horiz_overlap_ratio(prev.bbox, curr.bbox) < 0.60:
         # Allow centered multi-line headings if their X centers match closely
         c_prev = (prev.bbox[0] + prev.bbox[2]) * 0.5
@@ -1024,14 +1043,23 @@ def _make_block(
         btype = "title"
 
     raw_text = _join_lines_text(lines)
+    blk_rgb = rep.fill_rgb
+    blk_cmyk = rep.fill_cmyk
+    if len(lines) >= 2:
+        blk_nws = [c for c in all_chars if not c.char.isspace()]
+        if blk_nws:
+            blk_rgb = Counter(c.fill_rgb for c in blk_nws).most_common(1)[0][0]
+            blk_rgb_rep = next((c for c in blk_nws if c.fill_rgb == blk_rgb), None)
+            if blk_rgb_rep is not None:
+                blk_cmyk = blk_rgb_rep.fill_cmyk
     style = BlockStyle(
         original_font_name=rep.font_name,
         font_family=rep.font_family,  # type: ignore[arg-type]
         is_bold=rep.is_bold,
         is_italic=rep.is_italic,
         font_size=round(fs, 2),
-        color_rgb=list(rep.fill_rgb),
-        color_cmyk=list(rep.fill_cmyk) if rep.fill_cmyk else None,
+        color_rgb=list(blk_rgb),
+        color_cmyk=list(blk_cmyk) if blk_cmyk else None,
         align=align,  # type: ignore[arg-type]
         valign="middle" if (cell is not None and not cell_multi) else "top",
         line_height=lh,
@@ -1044,7 +1072,7 @@ def _make_block(
         raw_text,
         default_bold=bool(rep.is_bold),
         default_italic=bool(rep.is_italic),
-        default_rgb=(int(rep.fill_rgb[0]), int(rep.fill_rgb[1]), int(rep.fill_rgb[2])),
+        default_rgb=(int(blk_rgb[0]), int(blk_rgb[1]), int(blk_rgb[2])),
     )
     return BlockIR(
         id=f"p{page_index}_b{block_idx}",

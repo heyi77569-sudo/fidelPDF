@@ -36,6 +36,7 @@
    - `_detect_centered_titles(blocks, page_w)` **必须**同时在 `rebuild_page_blocks()` 和 `cluster_lines_into_blocks()` 调用（否则扫描封面页失效）；同行兄弟判定用 Y 重叠 `> 35%` 而非 `> 2pt`。
    - `_infer_align()` 须保留多行内部居中判定（保护居中序言）。
    - `_merge_superscript_bands()` 须按水平间距切分短簇后逐簇折叠回下方正文行，禁止对整条 `yband` 一刀切拒绝（防止同行多个作者编号/基因型上标变成悬浮幽灵块）。
+   - `_build_lines_from_chars()` 行颜色与 `_make_block()` 块颜色须取众数 RGB（禁止取首字符颜色，避免引用开头整行变灰）；`_should_merge_lines()` 遇异色行若同字体/字号/字重/左边缘且共享 `>=2` 字符同色，须允许合并（防长引用链接切碎正文段）。
    - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框，避免误锁正文。
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
@@ -48,7 +49,7 @@
 
 7. **`src/fidelpdf/server/static/index.html`（前端画布）**
    - 切换任务/新建任务/清空时必须调 `resetSourceDoc()` 并校验 `jobId` 与 `wrap.isConnected`，防止残留上一篇 PDF 的 P1。
-   - `spanRuns()` 须通过 `expandWithSpanMap()` 映射 `{{KEEP_n}}` 偏移；普通段落连续流式渲染不硬插 `\n`，**且必须包进单个 `<div>` 容器**（否则单行块开启 `display:flex; flex-direction:column` 时内联 `<span>`/`<sup>` 会竖向堆叠压住下段）；非段落逐行 `white-space: pre`；无预警块保持 `overflow: visible`。
+   - `spanRuns()` 须通过 `expandWithSpanMap()` 映射 `{{KEEP_n}}` 偏移；普通段落连续流式渲染不硬插 `\n`，**仅限 `nLines >= 2` 的多行段落**（单行块须保持 `white-space: pre` 防折成两行压住下段），**且必须包进单个 `<div>` 容器**（否则单行块开启 `display:flex; flex-direction:column` 时内联 `<span>`/`<sup>` 会竖向堆叠压住下段）；非段落逐行 `white-space: pre`；无预警块保持 `overflow: visible`。
    - 顶栏 `#chkTranslateImages` 默认不勾选（`translate_images=false`）。
    - 左右同步滚动**必须**绑定在真正滚动容器 `#leftBody`/`#rightBody`（`.pane-body`），禁止绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`。
 
@@ -81,6 +82,7 @@
 | `FIX-018` | 12-20 | 扫描书 P22 人像照片仍过曝偏色且裁切（`job_b17de53e6b`） | 右侧书脊暗边使 `dewarp_photo_quad` 误判梯形，设 `did_dewarp=True` 后跳过保护并触发 `_normalized_luma` 漂白 | `ocr_inpaint.py` | 透视矫正须有内侧角点（`>=2`）与三边暗背景（`>=25%`）；平整无倾斜去阴影阈值 `border_std>22` 或 `border_spr>35` | `test_dewarp_skips_full_bleed_portrait_with_one_dark_edge` |
 | `FIX-019` | 12-20 | 学术论文作者编号悬空撞字、邮编错抬、`Ctsk^{Spp1}/Spp1^{f/f}` 与 `0.5%^{47}` 错位（*Cancer Cell* `job_3597bae4d2`） | `_merge_superscript_bands` 整行拒绝多上标带；Pass 4 未重排字符且 `_char_positions` 无界跳飞，缺数字中间保护与自嵌套防护 | `pass3_layout.py`, `pass4_guard.py`, `index.html` | 上标逐簇折叠；`_block_chars_from_page` 重排；`_char_positions` 限窗；禁拆邮编/纯数块；前端 `<sup>` 渲染 | `test_superscript_folding.py` |
 | `FIX-020` | 12-20 | 前端单行带内联样式/上标块竖向堆叠并压住下段（`bone_metastases` P12 `p11_b23`） | `FIX-012` 与 `FIX-019` 叠加：`.dst-text-preview` 为 `flex-direction:column`，而 `if (flow)` 将 `<span>`/`<sup>`/文本直接挂到根节点导致竖排 | `index.html` | `if (flow)` 必须先包进单个 `<div style="width:100%">` 再调用 `pushStyled` | `test_index_html_wraps_flow_paragraph_in_single_block_child` |
+| `FIX-021` | 12-20 | 双栏论文大量行间重叠（`pb2_adsorption` P2 碎成 35 块） | 行颜色取首字符而非众数，灰色引用开头/长引用行把整段切成黑灰交替单行块；前端单行段落走 `flow` 折成 2 行叠加 `overflow:visible` 压住下段 | `pass3_layout.py`, `index.html` | 行/块取众数 RGB；异色续行共享 `>=2` 字符允许合并；`isFlowParagraph` 限 `nLines>=2` | `test_citation_paragraph_merge.py` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

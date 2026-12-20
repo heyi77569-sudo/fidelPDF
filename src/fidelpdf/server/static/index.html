@@ -655,7 +655,9 @@ function expandWithSpanMap(b, rawText) {
   return { text: out, map, supRanges };
 }
 function isFlowParagraph(b) {
+  const nLines = (b.typeset_result && Array.isArray(b.typeset_result.lines)) ? b.typeset_result.lines.length : 1;
   return b.block_type === "paragraph"
+    && nLines >= 2
     && !(b.dst_text || "").includes("\n")
     && !(b.src_text || "").includes("\n");
 }
