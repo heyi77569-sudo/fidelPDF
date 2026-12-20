@@ -14,6 +14,9 @@ from fidelpdf.errors import WARN_UNMAPPED_STREAM_OPS
 from fidelpdf.geometry import bbox_ioa, bbox_iou
 from fidelpdf.passes.pass3_vision_fusion import (
     LABEL_TO_BLOCK_TYPE,
+    PageLayoutProfile,
+    classify_page_archetype,
+    clip_vectors_to_bbox,
     cluster_borderless_table_columns,
     find_fragment_parents,
     merge_same_row_lines,
@@ -550,6 +553,86 @@ def _detect_table_grids(
     return grids, frame_boxes
 
 
+def _renumber_grid(grid: TableGrid, page_index: int, grid_num: int) -> TableGrid:
+    """Assign sequential unique IDs to a table grid and all of its cells."""
+    new_tid = f"p{page_index}_tbl{grid_num}"
+    grid.id = new_tid
+    for cell in grid.cells:
+        cell.cell_id = f"{new_tid}_r{cell.row}_c{cell.col}"
+    return grid
+
+
+def _detect_tables_with_vision(
+    page_index: int,
+    vectors: list[VectorSegment],
+    visual_regions: Optional[list[Any]],
+    page_size: Optional[tuple[float, float]],
+    profile: PageLayoutProfile,
+) -> tuple[list[TableGrid], list[tuple[float, float, float, float]]]:
+    """Vision-first table authority: clip vector grids inside visual `table` boxes first.
+
+    Vector lines outside visual `table` regions become layout `frame_boxes` by default, with a
+    strict `>=3x3`, non-canvas, non-figure fallback so genuine unlabeled ruled tables still work.
+    When `visual_regions` is absent, falls back cleanly to `_detect_table_grids`.
+    """
+    if not visual_regions or not profile.strict_table_authority:
+        return _detect_table_grids(page_index, vectors, page_size=page_size)
+
+    pw, ph = page_size if (page_size and page_size[0] > 0 and page_size[1] > 0) else (595.0, 842.0)
+    table_vrs = [
+        vr for vr in visual_regions if getattr(vr, "label", "") == "table" and float(getattr(vr, "score", 0.0)) >= 0.38
+    ]
+    figure_vrs = [
+        vr
+        for vr in visual_regions
+        if getattr(vr, "label", "") in ("image", "chart") and float(getattr(vr, "score", 0.0)) >= 0.55
+    ]
+
+    grids: list[TableGrid] = []
+    frame_boxes: list[tuple[float, float, float, float]] = []
+
+    # Stage A: Authoritative visual `table` regions with vectors clipped to prevent outer-border bleed.
+    for vr in table_vrs:
+        vb = tuple(float(v) for v in vr.bbox[:4])
+        clipped = clip_vectors_to_bbox(vectors, vb, pad=14.0)
+        sub_grids, sub_frames = _detect_table_grids(page_index, clipped, page_size=page_size)
+        frame_boxes.extend(sub_frames)
+        for g in sub_grids:
+            gb = (g.bbox[0], g.bbox[1], g.bbox[2], g.bbox[3])
+            if any(bbox_iou(gb, (eg.bbox[0], eg.bbox[1], eg.bbox[2], eg.bbox[3])) >= 0.50 for eg in grids):
+                continue
+            grids.append(_renumber_grid(g, page_index, len(grids) + 1))
+
+    # Stage B: Outside visual `table` regions -> frames by default, strict >=3x3 non-figure fallback.
+    outside_vecs: list[VectorSegment] = []
+    for seg in vectors:
+        mx = (seg.x0 + seg.x1) * 0.5
+        my = (seg.y0 + seg.y1) * 0.5
+        if any(
+            g.bbox[0] - 3.0 <= mx <= g.bbox[2] + 3.0 and g.bbox[1] - 3.0 <= my <= g.bbox[3] + 3.0
+            for g in grids
+        ):
+            continue
+        outside_vecs.append(seg)
+
+    extra_grids, extra_frames = _detect_table_grids(page_index, outside_vecs, page_size=page_size)
+    frame_boxes.extend(extra_frames)
+    for g in extra_grids:
+        gb = (g.bbox[0], g.bbox[1], g.bbox[2], g.bbox[3])
+        has_canvas = any(
+            c.colspan >= 3 and (c.bbox[2] - c.bbox[0]) >= pw * 0.45 and (c.bbox[3] - c.bbox[1]) >= ph * 0.16
+            for c in g.cells
+        )
+        hits_figure = any(bbox_ioa(tuple(f.bbox[:4]), gb) >= 0.40 for f in figure_vrs)
+        hits_existing = any(bbox_iou(gb, (eg.bbox[0], eg.bbox[1], eg.bbox[2], eg.bbox[3])) >= 0.30 for eg in grids)
+        if g.row_count >= 3 and g.col_count >= 3 and not has_canvas and not hits_figure and not hits_existing:
+            grids.append(_renumber_grid(g, page_index, len(grids) + 1))
+        else:
+            for c in g.cells:
+                frame_boxes.append((c.bbox[0], c.bbox[1], c.bbox[2], c.bbox[3]))
+    return grids, frame_boxes
+
+
 def _find_best_gap_cut(
     lines: list[_TextLine],
     axis: int,
@@ -683,18 +766,24 @@ def _should_merge_lines(
     color_tol: float = 35.0,
     row_siblings: Optional[list[_TextLine]] = None,
     vr_label: Optional[str] = None,
+    profile: Optional[PageLayoutProfile] = None,
 ) -> bool:
     if prev.table_cell_ref != curr.table_cell_ref:
         return False
-    in_vision_prose = vr_label in _VISION_PROSE_LABELS
+    in_vision_prose = (vr_label in _VISION_PROSE_LABELS) and (
+        profile is None or profile.allow_vision_prose_cohesion
+    )
+    max_dy_mult = profile.prose_dy_mult if (profile is not None and in_vision_prose) else 0.85
+    max_bl_mult = profile.prose_baseline_mult if (profile is not None and in_vision_prose) else 1.60
+    short_line_ratio = profile.prose_short_line_ratio if profile is not None else 0.72
     eff_col_w = max(col_width, prev.bbox[2] - prev.bbox[0])
     prev_w = prev.bbox[2] - prev.bbox[0]
     curr_w = curr.bbox[2] - curr.bbox[0]
     fs = max(prev.font_size, curr.font_size, 6.0)
     dy = curr.bbox[1] - prev.bbox[3]
-    if dy < -fs * 0.4 or dy > fs * 0.85:
-        # Also check baseline-to-baseline <= 1.6 * fs
-        if (curr.baseline_y - prev.baseline_y) > 1.6 * fs or (curr.baseline_y - prev.baseline_y) < 0.3 * fs:
+    if dy < -fs * 0.4 or dy > fs * max_dy_mult:
+        # Also check baseline-to-baseline <= max_bl_mult * fs
+        if (curr.baseline_y - prev.baseline_y) > max_bl_mult * fs or (curr.baseline_y - prev.baseline_y) < 0.3 * fs:
             return False
     if abs(prev.font_size - curr.font_size) > fs_tol:
         return False
@@ -781,12 +870,20 @@ def _should_merge_lines(
             if abs(sib_cy - curr_cy) < abs(sib_cy - prev_cy) * 0.65 and ov_prev < ov_curr * 0.65:
                 if sib_s.endswith((":", "：")) or _SPEC_KEY_RE.match(sib_s) or prev_w < eff_col_w * 0.85:
                     return False
-    if _SENTENCE_END_RE.search(prev.text) and prev_w < eff_col_w * 0.72:
+    if _SENTENCE_END_RE.search(prev.text) and prev_w < eff_col_w * short_line_ratio:
         return False
-    if abs(prev.bbox[0] - curr.bbox[0]) <= fs * 1.2 and prev_w < eff_col_w * 0.72:
-        first_word_w = _first_word_width(curr, fs)
-        if prev_w + first_word_w + fs * 0.6 < eff_col_w * 0.88:
-            return False
+    if abs(prev.bbox[0] - curr.bbox[0]) <= fs * 1.2 and prev_w < eff_col_w * short_line_ratio:
+        mid_sentence_cont = (
+            in_vision_prose
+            and not _SENTENCE_END_RE.search(prev.text)
+            and not prev_s.endswith((":", "："))
+            and bool(curr_s)
+            and (curr_s[0].islower() or _cjk_like(curr_s[0]))
+        )
+        if not mid_sentence_cont:
+            first_word_w = _first_word_width(curr, fs)
+            if prev_w + first_word_w + fs * 0.6 < eff_col_w * 0.88:
+                return False
     return True
 
 
@@ -1423,9 +1520,11 @@ def _emit_region_blocks(
     source_layer: str = "vector_text",
     include_bg: bool = False,
     bg_map: Optional[dict[int, tuple[int, int, int]]] = None,
+    profile: Optional[PageLayoutProfile] = None,
 ) -> None:
     if vr_label in _VISION_PROSE_LABELS and len(reg) > 1:
-        reg = merge_same_row_lines(reg, _TextLine, max_gap_mult=2.2)
+        gap_mult = profile.prose_row_gap_mult if profile is not None else 2.2
+        reg = merge_same_row_lines(reg, _TextLine, max_gap_mult=gap_mult)
     col_x0 = min(ln.bbox[0] for ln in reg)
     col_x1 = max(ln.bbox[2] for ln in reg)
     frame_span = _enclosing_frame_x(reg, frame_boxes)
@@ -1440,6 +1539,7 @@ def _emit_region_blocks(
             color_tol=color_tol,
             row_siblings=free_lines,
             vr_label=vr_label,
+            profile=profile,
         ):
             groups[-1].append(ln)
         else:
@@ -1540,6 +1640,7 @@ def cluster_lines_into_blocks(
     if not lines:
         return []
     median_fs = statistics.median(ln.font_size for ln in lines)
+    profile = classify_page_archetype(visual_regions, [], page_size=(page_w, page_h))
     blocks: list[BlockIR] = []
     line_map: dict[int, list[_TextLine]] = {}
 
@@ -1592,6 +1693,7 @@ def cluster_lines_into_blocks(
                         source_layer=source_layer,
                         include_bg=include_bg,
                         bg_map=bg_map,
+                        profile=profile,
                     )
         for reg in _xy_cut_lines(unassigned, median_fs, [], prefer_x=True):
             _emit_region_blocks(
@@ -1607,6 +1709,7 @@ def cluster_lines_into_blocks(
                 source_layer=source_layer,
                 include_bg=include_bg,
                 bg_map=bg_map,
+                profile=profile,
             )
     else:
         for reg in _xy_cut_lines(lines, median_fs, [], prefer_x=True):
@@ -1727,7 +1830,10 @@ def rebuild_page_blocks(
     page_size: Optional[tuple[float, float]] = None,
 ) -> tuple[list[TableGrid], list[BlockIR]]:
     """Run Pass 3 on a single page: vector tables, optional vision fusion, XY-Cut order, merge."""
-    grids, frame_boxes = _detect_table_grids(page_index, vectors, page_size=page_size)
+    profile = classify_page_archetype(visual_regions, vectors, page_size=page_size)
+    grids, frame_boxes = _detect_tables_with_vision(
+        page_index, vectors, visual_regions, page_size=page_size, profile=profile
+    )
     grid_v_divs = [(v.x0, v.y0, v.y1) for v in vectors if v.orientation == "V" and (v.y1 - v.y0) >= 12.0]
     vert_chars = [c for c in chars if getattr(c, "is_vertical", False)]
     horiz_chars = [c for c in chars if not getattr(c, "is_vertical", False)]
@@ -1860,9 +1966,12 @@ def rebuild_page_blocks(
                         vr_label=vr.label,
                         vr_bbox=vr.bbox,
                         line_map=line_map,
+                        profile=profile,
                     )
         for reg in _xy_cut_lines(unassigned, median_fs, v_divs, rtl=rtl, prefer_x=True):
-            _emit_region_blocks(page_index, reg, free_lines, frame_boxes, median_fs, blocks, line_map=line_map)
+            _emit_region_blocks(
+                page_index, reg, free_lines, frame_boxes, median_fs, blocks, line_map=line_map, profile=profile
+            )
         blocks = sort_blocks_xy_order(blocks, median_fs, rtl=rtl)
         for idx, b in enumerate(blocks):
             b.id = f"p{page_index}_b{idx + 1}"

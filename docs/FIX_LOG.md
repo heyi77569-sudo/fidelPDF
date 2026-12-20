@@ -44,6 +44,7 @@
    - `rebuild_page_blocks()` 须将超大合并画布格（`colspan>=3` 且 `>=50% W × >=18% H`）降级为 `frame_boxes` 释放至自由排版，并禁止在释放画布框内的行回退 `±2pt` 容差吸附到邻格；`_emit_grid()` 对 `colspan>1` 单元格**禁止**无条件用 `merged_cell and same_baseline` 粘合，须先调 `merge_same_row_lines(..., max_gap_mult=3.0)` 仅缝合近距同字号碎字（如 `检|验`），且 `nxt_y0` 只取水平重叠的后续块。
    - `_make_block()` 在 `cell_multi=True` 时 `ly0` 必须保持 `y0`（严禁因 `cell.bbox[1]` 或顶边距把行向下推压邻行）并保证 `ly1 >= ly0 + max(y1 - y0, 4.0)` 防框反转；`_should_merge_lines()` 遇句末/列表后的 `A. `/`B. ` 须拆分（不误拆句中 `J. Smith`）。
    - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框，避免误锁正文。
+   - **视觉定骨架（`FIX-033`）**：`classify_page_archetype()` 按 `cad_drawing`/`table_form`/`academic_prose`/`brochure_poster`/`general` 隔离版式参数；有视觉结果时必须走 `_detect_tables_with_vision()`——先将矢量线段 `clip_vectors_to_bbox()` 裁进视觉 `table` 框内建表（根除 CAD/包装外框粘连），框外默认归 `frame_boxes`，仅放行 `>=3×3`、无巨型画布格、不撞 `image`/`chart` 区域的真表；视觉正文框内未结束句子的短行续行（小写或 CJK 开头）保持合并。
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
    - `pipeline.py`（OCR 解析）与 `pass5_clean_base.py`（底板擦除）**必须**使用**完全相同**的 `ocr_render_scale(w, h)` 和 `preprocess_photo_image()`，否则框与底图错位。
@@ -104,6 +105,7 @@
 | `FIX-030` | 12-20 | 蓝底标题后残留英文虚影（`OF PLAY [p8]`、`DEFEAT [p12]`、`ANDS [p13]`） | 原文档在矢量标题下叠了纯黑 `/SMask` 柔光投影小图（`/Image42,44,47...`），TJ 擦字不删 `/Image` XObject | `pass5_clean_base.py` | `_find_text_drop_shadow_image_ops` 仅丢弃紧贴未锁矢量文字且 `/SMask` 可见像素单色（`std<=12`）的 `Do`；P1 保留全部 10 个彩标/Logo | `test_spirit_island_fixes.py`, 实测 P1 `Do 30→10` |
 | `FIX-031` | 12-20 | 内嵌逆时针旋转 90° 难度表漏译且乱码（`spirit_island` P4 `p3_img6` / P8 `p7_img5` 仅出 4 条 `THENG GOM`） | `extract_embedded_image_prose_blocks` 仅跑正立 OCR；`pass7_typesetter` 未交换 ±90° 宽高；`pass9_writer` `-90°` 起点误取顶部 `ly0`；前端缺旋转预览 | `ocr_inpaint.py`, `pass5_clean_base.py`, `pass7_typesetter.py`, `pass9_writer.py`, `index.html` | 弱/竖条占比高时探测 `±90°` 并在正立帧去重后反算 bbox；`pass5` 紧缩 `0.5pt` 按行擦；`pass7/9/index.html` 对齐 `-90°/+90°` | `test_spirit_island_fixes.py`, 实测 P4 `33` 块 `0` 越界 |
 | `FIX-032` | 12-20 | 前端 HTML 模拟排版与导出 PDF 存在字宽/断行/样式漂移（`FIX-012/020/021` 类根因） | 右栏用浏览器 CSS 字体重新排版，与后端 HarfBuzz + 嵌入子集字体双端不一致 | `pass9_writer.py`, `app.py`, `index.html` | 抽取 `_collect_texts_by_spec`/`_overlay_page_in_pdf` 并新增原子 `render_single_page_pdf`；API `variant=translated` 按页内容 SHA-1 缓存；右栏默认 `#chkTruePdfRight` + 透明 `.dst-box` 热区，保留 DOM 回退模式 | `test_true_pdf_preview.py`, 实测 P1 与导出 `max_diff=0` |
+| `FIX-033` | 12-20 | Pass 3 依赖全局启发式拼凑，CAD/包装外框反复粘连建表且各板式参数互打架 | `_detect_table_grids` 在整页矢量上无界聚类；无页型路由；视觉正文框内遇长 URL/单词前的短行仍过早断开 | `pass3_vision_fusion.py`, `pass3_layout.py` | 新增 `PageLayoutProfile`/`classify_page_archetype`/`clip_vectors_to_bbox` 与 `_detect_tables_with_vision`（无视觉自动回退）；框外仅放行 `>=3×3` 非图非画布真表 | `test_pass3_vision_skeleton.py`, `./scripts/gate.sh l2-only`（`apc_mge` 溢出 `7→3`） |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

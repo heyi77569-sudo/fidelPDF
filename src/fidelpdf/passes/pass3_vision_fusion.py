@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 import re
-from typing import Any
+from typing import Any, Optional
 
 from fidelpdf.geometry import bbox_ioa
 
@@ -48,6 +49,147 @@ LABEL_TO_BLOCK_TYPE: dict[str, str] = {
     "table": "table_cell",
     "display_formula": "display_math",
 }
+
+
+@dataclass(frozen=True)
+class PageLayoutProfile:
+    """Archetype-specific tuning parameters so CAD/table/academic/brochure rules stay isolated."""
+
+    archetype: str = "general"
+    prose_row_gap_mult: float = 2.2
+    prose_baseline_mult: float = 1.60
+    prose_dy_mult: float = 0.85
+    prose_short_line_ratio: float = 0.72
+    allow_vision_prose_cohesion: bool = True
+    strict_table_authority: bool = True
+
+
+_PROSE_ARCHETYPE_LABELS = frozenset(
+    {"text", "abstract", "reference", "reference_content", "footnote", "vision_footnote", "figure_title", "table_caption"}
+)
+
+
+def classify_page_archetype(
+    visual_regions: Optional[list[Any]],
+    vectors: list[Any],
+    page_size: Optional[tuple[float, float]] = None,
+) -> PageLayoutProfile:
+    """Classify one page into an isolated layout profile from cheap visual + vector cues."""
+    if not visual_regions:
+        return PageLayoutProfile(archetype="general", strict_table_authority=False)
+
+    pw, ph = page_size if (page_size and page_size[0] > 0 and page_size[1] > 0) else (595.0, 842.0)
+    page_area = max(pw * ph, 1.0)
+
+    n_tables = 0
+    table_area = 0.0
+    n_prose = 0
+    prose_area = 0.0
+    n_images = 0
+    n_titles = 0
+    n_text = 0
+    n_formula = 0
+    n_footnote = 0
+    n_reference = 0
+    n_header = 0
+    n_footer = 0
+
+    for vr in visual_regions:
+        lbl = getattr(vr, "label", "")
+        area = _vr_area(vr)
+        if lbl == "table":
+            n_tables += 1
+            table_area += area
+        elif lbl in ("image", "chart"):
+            n_images += 1
+        elif lbl in ("doc_title", "paragraph_title"):
+            n_titles += 1
+        elif lbl == "display_formula":
+            n_formula += 1
+        elif lbl == "header":
+            n_header += 1
+        elif lbl == "footer":
+            n_footer += 1
+        if lbl == "text":
+            n_text += 1
+        if lbl in ("footnote", "vision_footnote"):
+            n_footnote += 1
+        if lbl in ("reference", "reference_content"):
+            n_reference += 1
+        if lbl in _PROSE_ARCHETYPE_LABELS:
+            n_prose += 1
+            prose_area += area
+
+    if (max(pw, ph) >= 1000.0 or page_area >= 750_000.0) and (
+        n_images >= 3 or (len(vectors) >= 180 and n_text <= 4)
+    ):
+        return PageLayoutProfile(
+            archetype="cad_drawing",
+            prose_row_gap_mult=2.2,
+            prose_baseline_mult=1.50,
+            prose_dy_mult=0.75,
+            prose_short_line_ratio=0.72,
+            allow_vision_prose_cohesion=True,
+            strict_table_authority=True,
+        )
+    if table_area / page_area >= 0.30 or (n_tables >= 2 and table_area / page_area >= 0.20):
+        return PageLayoutProfile(
+            archetype="table_form",
+            prose_row_gap_mult=2.2,
+            prose_baseline_mult=1.60,
+            prose_dy_mult=0.85,
+            prose_short_line_ratio=0.72,
+            allow_vision_prose_cohesion=True,
+            strict_table_authority=True,
+        )
+    has_academic_cue = n_formula > 0 or n_footnote > 0 or n_reference > 0 or (n_header > 0 and n_footer > 0 and pw < ph)
+    if n_prose >= 4 and (has_academic_cue or prose_area / page_area >= 0.30):
+        return PageLayoutProfile(
+            archetype="academic_prose",
+            prose_row_gap_mult=2.4,
+            prose_baseline_mult=1.68,
+            prose_dy_mult=0.92,
+            prose_short_line_ratio=0.72,
+            allow_vision_prose_cohesion=True,
+            strict_table_authority=True,
+        )
+    if table_area / page_area < 0.15 and (n_images >= 1 or n_titles >= 2 or pw > ph):
+        return PageLayoutProfile(
+            archetype="brochure_poster",
+            prose_row_gap_mult=2.2,
+            prose_baseline_mult=1.60,
+            prose_dy_mult=0.85,
+            prose_short_line_ratio=0.72,
+            allow_vision_prose_cohesion=True,
+            strict_table_authority=True,
+        )
+    return PageLayoutProfile(archetype="general", strict_table_authority=True)
+
+
+def clip_vectors_to_bbox(
+    vectors: list[Any],
+    bbox: tuple[float, float, float, float],
+    pad: float = 14.0,
+) -> list[Any]:
+    """Clip H/V VectorSegments to a padded visual region bbox so outer borders never leak in."""
+    bx0, by0, bx1, by1 = bbox
+    out: list[Any] = []
+    for seg in vectors:
+        if seg.orientation == "H":
+            if not (by0 - pad <= seg.y0 <= by1 + pad):
+                continue
+            nx0 = max(bx0 - pad, seg.x0)
+            nx1 = min(bx1 + pad, seg.x1)
+            if nx1 - nx0 >= 8.0:
+                out.append(type(seg)(x0=nx0, y0=seg.y0, x1=nx1, y1=seg.y1, orientation="H"))
+        elif seg.orientation == "V":
+            if not (bx0 - pad <= seg.x0 <= bx1 + pad):
+                continue
+            ny0 = max(by0 - pad, seg.y0)
+            ny1 = min(by1 + pad, seg.y1)
+            if ny1 - ny0 >= 8.0:
+                out.append(type(seg)(x0=seg.x0, y0=ny0, x1=seg.x1, y1=ny1, orientation="V"))
+    return out
 
 
 def _vr_area(vr: Any) -> float:
