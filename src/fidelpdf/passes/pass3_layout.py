@@ -41,6 +41,7 @@ _PAGE_NUM_RE = re.compile(
 )
 _SENTENCE_END_RE = re.compile(r"[.!?。？！:：…\"”’\)]$")
 _LIST_START_RE = re.compile(r"^(?:[•●▪■◆▲►➤]|(?:\(?[a-zA-Z]\)|\d{1,2}[\.\)])\s+)")
+_ALPHA_DOT_LIST_RE = re.compile(r"^[A-Za-z]\.\s+")
 _SPEC_KEY_RE = re.compile(r"^[A-Z][A-Za-z0-9 ./\-]{1,26}[:：]\s*")
 _VISION_PROSE_LABELS = frozenset(
     {
@@ -748,6 +749,12 @@ def _should_merge_lines(
     prev_s = prev.text.strip()
     if _LIST_START_RE.match(curr_s):
         return False
+    if _ALPHA_DOT_LIST_RE.match(curr_s) and (
+        _SENTENCE_END_RE.search(prev.text)
+        or _ALPHA_DOT_LIST_RE.match(prev_s)
+        or _LIST_START_RE.match(prev_s)
+    ):
+        return False
     if prev_s.endswith((":", "：")) and prev_w < eff_col_w * 0.78:
         return False
     if _SPEC_KEY_RE.match(curr_s) and (
@@ -1055,12 +1062,13 @@ def _make_block(
             ly1 = max(y1, cell.bbox[3] - pb)
         else:
             lx0 = max(cell.bbox[0] + pl, x0) if align != "center" else cell.bbox[0] + pl
-            ly0 = max(cell.bbox[1] + pt, y0)
+            ly0 = y0
             lx1 = max(x1, cell.bbox[2] - pr)
             max_y1 = cell.bbox[3] - pb
             if next_y0 is not None:
                 max_y1 = min(max_y1, max(y1, next_y0 - 2.0))
             ly1 = max(y1, max_y1)
+            ly1 = max(ly1, ly0 + max(y1 - y0, 4.0))
         if cell.bbox[2] - 1.0 > lx0 + 8.0:
             lx1 = min(lx1, cell.bbox[2] - 1.0)
         layout_bbox = [round(lx0, 2), round(ly0, 2), round(lx1, 2), round(ly1, 2)]
@@ -1731,6 +1739,7 @@ def rebuild_page_blocks(
     cell_lines: dict[str, list[_TextLine]] = {}
     free_lines: list[_TextLine] = []
 
+    canvas_boxes: list[tuple[float, float, float, float]] = []
     for grid in grids:
         for cell in grid.cells:
             is_canvas_cell = (
@@ -1740,7 +1749,9 @@ def rebuild_page_blocks(
                 and (cell.bbox[3] - cell.bbox[1]) >= page_size[1] * 0.18
             )
             if is_canvas_cell:
-                frame_boxes.append(tuple(cell.bbox))
+                cb = tuple(cell.bbox)
+                frame_boxes.append(cb)
+                canvas_boxes.append((cb[0], cb[1], cb[2], cb[3]))
                 continue
             cell_map[cell.cell_id] = cell
 
@@ -1749,9 +1760,14 @@ def rebuild_page_blocks(
         cy = (ln.bbox[1] + ln.bbox[3]) * 0.5
         matched_cid: Optional[str] = None
         for cid, cell in cell_map.items():
-            if cell.bbox[0] - 2.0 <= cx <= cell.bbox[2] + 2.0 and cell.bbox[1] - 2.0 <= cy <= cell.bbox[3] + 2.0:
+            if cell.bbox[0] <= cx <= cell.bbox[2] and cell.bbox[1] <= cy <= cell.bbox[3]:
                 matched_cid = cid
                 break
+        if not matched_cid and not any(cb[0] <= cx <= cb[2] and cb[1] <= cy <= cb[3] for cb in canvas_boxes):
+            for cid, cell in cell_map.items():
+                if cell.bbox[0] - 2.0 <= cx <= cell.bbox[2] + 2.0 and cell.bbox[1] - 2.0 <= cy <= cell.bbox[3] + 2.0:
+                    matched_cid = cid
+                    break
         if matched_cid:
             ln.table_cell_ref = matched_cid
             cell_lines.setdefault(matched_cid, []).append(ln)

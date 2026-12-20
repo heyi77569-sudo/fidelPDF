@@ -39,7 +39,8 @@
    - `_merge_superscript_bands()` 须按水平间距切分短簇后逐簇折叠回下方正文行，禁止对整条 `yband` 一刀切拒绝（防止同行多个作者编号/基因型上标变成悬浮幽灵块）。
    - `_build_lines_from_chars()` 行颜色与 `_make_block()` 块颜色须取众数 RGB（禁止取首字符颜色，避免引用开头整行变灰）；`_should_merge_lines()` 遇异色行若同字体/字号/字重/左边缘且共享 `>=2` 字符同色，须允许合并（防长引用链接切碎正文段）。
    - `_VISION_PROSE_LABELS`（`text`/`abstract`/`figure_title`/`table_caption` 等）框内须先调 `merge_same_row_lines(..., max_gap_mult=2.2)` 缝合两端对齐同行碎片（禁止用于 `table` 无框表），并放宽同字号/字重的异色引用与首行缩进两行段尾判定；同时保留段间距、字号跳变、加粗/独立彩色小标题、列表项及段尾短行切分。
-   - `rebuild_page_blocks()` 须将超大合并画布格（`colspan>=3` 且 `>=50% W × >=18% H`）降级为 `frame_boxes` 释放至自由排版；`_emit_grid()` 对 `colspan>1` 单元格**禁止**无条件用 `merged_cell and same_baseline` 粘合，须先调 `merge_same_row_lines(..., max_gap_mult=3.0)` 仅缝合近距同字号碎字（如 `检|验`），且 `nxt_y0` 只取水平重叠的后续块。
+   - `rebuild_page_blocks()` 须将超大合并画布格（`colspan>=3` 且 `>=50% W × >=18% H`）降级为 `frame_boxes` 释放至自由排版，并禁止在释放画布框内的行回退 `±2pt` 容差吸附到邻格；`_emit_grid()` 对 `colspan>1` 单元格**禁止**无条件用 `merged_cell and same_baseline` 粘合，须先调 `merge_same_row_lines(..., max_gap_mult=3.0)` 仅缝合近距同字号碎字（如 `检|验`），且 `nxt_y0` 只取水平重叠的后续块。
+   - `_make_block()` 在 `cell_multi=True` 时 `ly0` 必须保持 `y0`（严禁因 `cell.bbox[1]` 或顶边距把行向下推压邻行）并保证 `ly1 >= ly0 + max(y1 - y0, 4.0)` 防框反转；`_should_merge_lines()` 遇句末/列表后的 `A. `/`B. ` 须拆分（不误拆句中 `J. Smith`）。
    - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框，避免误锁正文。
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
@@ -91,6 +92,7 @@
 | `FIX-023` | 12-20 | `zh->en` 双语画册把英文标题 `CEMENTED CARBIDE` 反向翻成「硬质合金」（`job_9d4136bdf0` P1/P4，且触发 85 次无谓重试） | 缺单块目标语透传，强制回声校验逼模型反向翻译；`validate_translation_detail` 未拦截非 CJK 目标语输出汉字，脏结果写入 TM | `pass6_translator.py`, `corpus/_cache/tm.sqlite`（清理 3 条脏缓存） | `is_already_target_language` 限非拉丁→`en`（纯 ASCII）与非 `ja`/非 `zh`→`zh`；校验拒绝非 CJK 目标含 CJK/假名/谚文并透传 `target_lang` | `test_bilingual_and_partial_scan_fixes.py` |
 | `FIX-024` | 12-20 | 扫描画册 P2 残缺英文文字层骗过预检，`工厂全貌`/设备中文名全漏翻（`job_9d4136bdf0` P2） | `max_img_cov=1.00` 但残留 121 字符使预检判 `native_mixed`；嵌入图片 OCR 过滤 `<14` 汉字且忽略整页底图 | `pipeline.py`, `ocr_inpaint.py` | 满幅稀疏页（`cov>=0.85`, `chars<220`）用同尺预处理 OCR 探测升级 `ocr_inpainted`；`allow_short_titles=bool(translate_images)` 放行短标题 | `test_bilingual_and_partial_scan_fixes.py` |
 | `FIX-025` | 12-20 | A3 工程图左下角注释行距重叠、字号被撑大且跨栏粘连（`apc_mge` `job_02ee3291d9` P1 `MARK FOR 1. ASSEMBLY...`/`PALLETS A. USE ONLY...`/`305 305 305`、P6 `70 8.5 20...`） | 外框图签把整张画布建为 `colspan=21` 合并单元格；`_emit_grid` 的 `merged_cell and same_baseline` 无视横向间距与字号强行粘合远距标注/尺寸 | `pass3_layout.py` | 超大合并画布格（`colspan>=3` 且 `>=50% W × >=18% H`）降级 `frame_boxes`；合并格改用 `merge_same_row_lines(..., max_gap_mult=3.0)` 仅缝合 `检|验` 等近距同字号碎字；`nxt_y0` 按水平重叠计算 | `test_table_translation_regressions.py` |
+| `FIX-026` | 12-20 | A3 工程图重测仍有 `C.` 压住 `2.`（`job_e6c0bbc15e` P1 `p0_b14` `lay_y=[701.7,700.9]` 反转）、`5.` 微压 `6.` 及 `A.`/`B.` 合并 | 释放画布框后 `±2pt` 容差把 `C.` 吸进下方 `r8_c1`；`_make_block` `cell_multi=True` 用 `max(cell.bbox[1]+pt, y0)` 把行下推并反转 bbox；`_LIST_START_RE` 未覆盖 `A. `/`B. ` | `pass3_layout.py` | 先严格包含匹配且禁止画布内行回退 `±2pt`；`cell_multi=True` 时 `ly0=y0` 且防反转；句末/列表后的 `_ALPHA_DOT_LIST_RE` 拆段 | `test_table_translation_regressions.py` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

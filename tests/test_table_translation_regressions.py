@@ -590,3 +590,98 @@ def test_giant_cad_canvas_cell_releases_lines_to_free_layout() -> None:
         ov_x = min(note.src_bbox[2], other.src_bbox[2]) - max(note.src_bbox[0], other.src_bbox[0])
         ov_y = min(note.src_bbox[3], other.src_bbox[3]) - max(note.src_bbox[1], other.src_bbox[1])
         assert not (ov_x > 2.0 and ov_y > 1.5), (note.src_bbox, other.src_bbox, other.raw_src_text)
+
+
+def test_released_canvas_line_not_sucked_into_adjacent_cell_and_no_inverted_bbox() -> None:
+    """Lines inside a released canvas cell must not leak into adjacent row via +-2pt tolerance."""
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass2_parser import VectorSegment
+    from fidelpdf.passes.pass3_layout import _make_block, _TextLine, rebuild_page_blocks
+
+    def _chars(text: str, x0: float, y0: float, fs: float, adv: float) -> list[CharMap]:
+        return [
+            CharMap(
+                char=ch,
+                src_bbox=(x0 + i * adv, y0, x0 + (i + 1) * adv * 0.9, y0 + fs),
+                stream_id="main",
+                op_index=1,
+                elem_index=0,
+                code=ord(ch),
+                code_index=i,
+                baseline_y=y0 + fs * 0.8,
+                font_size=fs,
+                font_name="Helvetica",
+                font_family="sans",
+                advance_pt=adv,
+            )
+            for i, ch in enumerate(text)
+        ]
+
+    # Giant canvas row y=30..698.8 directly above table row y=698.8..735.6 (A3 sheet).
+    segs = [
+        VectorSegment(x0=30.0, y0=30.0, x1=1158.0, y1=30.0, orientation="H"),
+        VectorSegment(x0=30.0, y0=698.8, x1=1158.0, y1=698.8, orientation="H"),
+        VectorSegment(x0=30.0, y0=735.6, x1=1158.0, y1=735.6, orientation="H"),
+        VectorSegment(x0=30.0, y0=30.0, x1=30.0, y1=735.6, orientation="V"),
+        VectorSegment(x0=300.0, y0=698.8, x1=300.0, y1=735.6, orientation="V"),
+        VectorSegment(x0=600.0, y0=698.8, x1=600.0, y1=735.6, orientation="V"),
+        VectorSegment(x0=900.0, y0=698.8, x1=900.0, y1=735.6, orientation="V"),
+        VectorSegment(x0=1158.0, y0=30.0, x1=1158.0, y1=735.6, orientation="V"),
+    ]
+    chars = (
+        _chars("C. DO NOT USE FORMALDEHYDE", 52.6, 694.4, fs=6.0, adv=4.0)
+        + _chars("2. MOISTURE CONTENT LIMIT", 43.8, 702.9, fs=6.0, adv=4.0)
+        + _chars("3. DECAY NOT PERMITTED", 43.8, 711.5, fs=6.0, adv=4.0)
+    )
+    _, blocks = rebuild_page_blocks(0, chars, segs, page_size=(1190.55, 841.89))
+    blk_c = next(b for b in blocks if b.raw_src_text.startswith("C."))
+    blk_2 = next(b for b in blocks if b.raw_src_text.startswith("2."))
+    assert blk_c.block_type != "table_cell"
+    assert blk_c.layout_bbox[1] < blk_c.layout_bbox[3]
+    assert blk_c.layout_bbox[3] <= blk_2.layout_bbox[1] + 0.5
+
+    # Also verify a multi-block cell whose first line sits inside top padding never inverts.
+    cell = TableCell(
+        cell_id="c_pad", row=0, col=0, colspan=1, bbox=[40.0, 698.8, 400.0, 735.6], padding=[6.5, 2.0, 2.0, 2.0]
+    )
+    c_top = _chars("Top line inside padding", 45.0, 699.5, fs=7.0, adv=4.0)
+    ln = _TextLine(
+        chars=c_top,
+        text="Top line inside padding",
+        bbox=(45.0, 699.5, 137.0, 704.8),
+        baseline_y=704.0,
+        font_size=7.0,
+        font_name="Helvetica",
+        font_family="sans",
+        is_bold=False,
+        is_italic=False,
+        fill_rgb=(0, 0, 0),
+        fill_cmyk=None,
+        table_cell_ref="c_pad",
+    )
+    mb = _make_block(0, 1, [ln], 42.0, 398.0, cell, 7.0, cell_multi=True, next_y0=706.5)
+    assert mb.layout_bbox[1] <= mb.src_bbox[1]
+    assert mb.layout_bbox[1] < mb.layout_bbox[3]
+
+
+def test_alpha_dot_list_items_split_after_sentence_end_without_splitting_initials() -> None:
+    """`A. ...` / `B. ...` split after a sentence end, while `J. Smith` stays merged."""
+    from fidelpdf.passes.pass3_layout import _should_merge_lines, _TextLine
+
+    def _ln(text: str, y0: float) -> _TextLine:
+        return _TextLine(
+            chars=[],
+            text=text,
+            bbox=(50.0, y0, 320.0, y0 + 8.0),
+            baseline_y=y0 + 6.5,
+            font_size=7.65,
+            font_name="Helvetica",
+            font_family="sans",
+            is_bold=False,
+            is_italic=False,
+            fill_rgb=(0, 0, 0),
+            fill_cmyk=None,
+        )
+
+    assert _should_merge_lines(_ln("A. USE ONLY RECYCLED SOURCES.", 100.0), _ln("B. COMPLY WITH ISPM-15.", 110.0), 300.0) is False
+    assert _should_merge_lines(_ln("The study conducted by", 100.0), _ln("J. Smith showed clear gain.", 110.0), 300.0) is True
