@@ -1733,6 +1733,15 @@ def rebuild_page_blocks(
 
     for grid in grids:
         for cell in grid.cells:
+            is_canvas_cell = (
+                page_size is not None
+                and cell.colspan >= 3
+                and (cell.bbox[2] - cell.bbox[0]) >= page_size[0] * 0.50
+                and (cell.bbox[3] - cell.bbox[1]) >= page_size[1] * 0.18
+            )
+            if is_canvas_cell:
+                frame_boxes.append(tuple(cell.bbox))
+                continue
             cell_map[cell.cell_id] = cell
 
     for ln in lines:
@@ -1761,23 +1770,29 @@ def rebuild_page_blocks(
                 continue
             cw = max(cell.bbox[2] - cell.bbox[0], 10.0)
             # Lines are split at every vertical rule, so a merged cell's word arrives as one
-            # fragment per column (检|验). Inside a single cell those fragments share a
-            # baseline and must be stitched back together, otherwise each character becomes
-            # its own block and the word is destroyed.
+            # fragment per column (检|验). Stitch close same-baseline/same-font fragments
+            # before grouping without gluing distant callouts or dimensions across empty space.
             merged_cell = cell.colspan > 1
+            if merged_cell and len(clines) > 1:
+                clines = merge_same_row_lines(clines, _TextLine, max_gap_mult=3.0)
+                clines.sort(key=lambda ln: (ln.bbox[1], ln.bbox[0]))
             groups = [[clines[0]]]
             for ln in clines[1:]:
                 prev = groups[-1][-1]
-                same_baseline = abs(ln.baseline_y - prev.baseline_y) <= max(
-                    min(ln.font_size, prev.font_size) * 0.45, 2.0
-                )
-                if _should_merge_lines(prev, ln, cw) or (merged_cell and same_baseline):
+                if _should_merge_lines(prev, ln, cw):
                     groups[-1].append(ln)
                 else:
                     groups.append([ln])
             c_multi = len(groups) > 1
             for gi, grp in enumerate(groups):
-                nxt_y0 = min(ln.bbox[1] for ln in groups[gi + 1]) if gi + 1 < len(groups) else None
+                gx0 = min(ln.bbox[0] for ln in grp)
+                gx1 = max(ln.bbox[2] for ln in grp)
+                nxt_candidates = [
+                    min(ln.bbox[1] for ln in og)
+                    for og in groups[gi + 1 :]
+                    if min(gx1, max(ln.bbox[2] for ln in og)) - max(gx0, min(ln.bbox[0] for ln in og)) > 2.0
+                ]
+                nxt_y0 = min(nxt_candidates) if nxt_candidates else None
                 blocks.append(
                     _make_block(
                         page_index,

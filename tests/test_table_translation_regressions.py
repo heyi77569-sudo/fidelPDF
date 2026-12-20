@@ -474,3 +474,119 @@ def test_row_sync_keeps_multi_paragraph_cell_even() -> None:
         assert needed <= box_h + 2.5, (
             f"{blk.id} overflows its box by {needed - box_h:.1f}pt at {fs}pt"
         )
+
+
+def test_merged_cell_does_not_glue_distant_or_mixed_font_lines() -> None:
+    """Merged cells stitch split CJK words (`检|验`) without gluing distant callouts or dims."""
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass2_parser import VectorSegment
+    from fidelpdf.passes.pass3_layout import rebuild_page_blocks
+
+    def _chars(text: str, x0: float, y0: float, fs: float, adv: float) -> list[CharMap]:
+        return [
+            CharMap(
+                char=ch,
+                src_bbox=(x0 + i * adv, y0, x0 + (i + 1) * adv * 0.9, y0 + fs),
+                stream_id="main",
+                op_index=1,
+                elem_index=0,
+                code=ord(ch),
+                code_index=i,
+                baseline_y=y0 + fs * 0.8,
+                font_size=fs,
+                font_name="Helvetica",
+                font_family="sans",
+                advance_pt=adv,
+            )
+            for i, ch in enumerate(text)
+        ]
+
+    # Build a 3-column grid whose middle row is merged across all 3 columns (x=30..750, y=50..180).
+    segs = [
+        VectorSegment(x0=30.0, y0=20.0, x1=750.0, y1=20.0, orientation="H"),
+        VectorSegment(x0=30.0, y0=50.0, x1=750.0, y1=50.0, orientation="H"),
+        VectorSegment(x0=30.0, y0=180.0, x1=750.0, y1=180.0, orientation="H"),
+        VectorSegment(x0=30.0, y0=20.0, x1=30.0, y1=180.0, orientation="V"),
+        VectorSegment(x0=250.0, y0=20.0, x1=250.0, y1=50.0, orientation="V"),
+        VectorSegment(x0=500.0, y0=20.0, x1=500.0, y1=50.0, orientation="V"),
+        VectorSegment(x0=750.0, y0=20.0, x1=750.0, y1=180.0, orientation="V"),
+    ]
+    chars: list[CharMap] = []
+    # (a) Genuine split word inside merged cell (small 4pt gap, same 10pt font)
+    chars.extend(_chars("检", 80.0, 62.0, fs=10.0, adv=10.0))
+    chars.extend(_chars("验", 94.0, 62.0, fs=10.0, adv=10.0))
+    # (b) Left note (7.65pt) + distant right callout (10.63pt) sharing a close baseline
+    chars.extend(_chars("1. ASSEMBLY MUST BE STAMPED.", 44.0, 92.0, fs=7.65, adv=4.5))
+    chars.extend(_chars("MARK FOR", 637.0, 90.0, fs=10.63, adv=5.2))
+    # (c) Three distant CAD dimensions on the exact same baseline (14.88pt)
+    chars.extend(_chars("305", 135.0, 130.0, fs=14.88, adv=7.0))
+    chars.extend(_chars("305", 305.0, 130.0, fs=14.88, adv=7.0))
+    chars.extend(_chars("305", 476.0, 130.0, fs=14.88, adv=7.0))
+
+    grids, blocks = rebuild_page_blocks(0, chars, segs, page_size=(1190.55, 841.89))
+    assert grids
+    txts = [b.raw_src_text for b in blocks]
+    assert "检验" in txts, txts
+    note = next(b for b in blocks if b.raw_src_text.startswith("1. ASSEMBLY"))
+    callout = next(b for b in blocks if b.raw_src_text == "MARK FOR")
+    assert round(note.style.font_size, 2) == 7.65
+    assert round(callout.style.font_size, 2) == 10.63
+    dims = [b for b in blocks if b.raw_src_text == "305"]
+    assert len(dims) == 3, txts
+
+
+def test_giant_cad_canvas_cell_releases_lines_to_free_layout() -> None:
+    """A full-sheet CAD drawing canvas cell (`colspan >= 3`, >=50% W x >=18% H) releases lines."""
+    from fidelpdf.ir.schema import CharMap
+    from fidelpdf.passes.pass2_parser import VectorSegment
+    from fidelpdf.passes.pass3_layout import rebuild_page_blocks
+
+    def _chars(text: str, x0: float, y0: float, fs: float, adv: float) -> list[CharMap]:
+        return [
+            CharMap(
+                char=ch,
+                src_bbox=(x0 + i * adv, y0, x0 + (i + 1) * adv * 0.9, y0 + fs),
+                stream_id="main",
+                op_index=1,
+                elem_index=0,
+                code=ord(ch),
+                code_index=i,
+                baseline_y=y0 + fs * 0.8,
+                font_size=fs,
+                font_name="Helvetica",
+                font_family="sans",
+                advance_pt=adv,
+            )
+            for i, ch in enumerate(text)
+        ]
+
+    # Full-A3 border with 4 columns, a giant open canvas row (y=30..700, 1128x670), and a title-block row (y=700..820).
+    segs = [
+        VectorSegment(x0=30.0, y0=30.0, x1=1158.0, y1=30.0, orientation="H"),
+        VectorSegment(x0=30.0, y0=700.0, x1=1158.0, y1=700.0, orientation="H"),
+        VectorSegment(x0=30.0, y0=820.0, x1=1158.0, y1=820.0, orientation="H"),
+        VectorSegment(x0=30.0, y0=30.0, x1=30.0, y1=820.0, orientation="V"),
+        VectorSegment(x0=300.0, y0=700.0, x1=300.0, y1=820.0, orientation="V"),
+        VectorSegment(x0=600.0, y0=700.0, x1=600.0, y1=820.0, orientation="V"),
+        VectorSegment(x0=900.0, y0=700.0, x1=900.0, y1=820.0, orientation="V"),
+        VectorSegment(x0=1158.0, y0=30.0, x1=1158.0, y1=820.0, orientation="V"),
+    ]
+    chars = (
+        _chars("1. ASSEMBLY MUST BE STAMPED.", 44.0, 500.0, fs=7.65, adv=4.5)
+        + _chars("MARK FOR", 637.0, 498.0, fs=10.63, adv=5.2)
+        + _chars("ALL-WOOD", 637.0, 512.0, fs=10.63, adv=5.2)
+        + _chars("PALLETS", 637.0, 526.0, fs=10.63, adv=5.2)
+        + _chars("TITLE", 950.0, 740.0, fs=9.0, adv=5.0)
+    )
+    _, blocks = rebuild_page_blocks(0, chars, segs, page_size=(1190.55, 841.89))
+    note = next(b for b in blocks if b.raw_src_text.startswith("1. ASSEMBLY"))
+    title = next(b for b in blocks if b.raw_src_text == "TITLE")
+    assert note.block_type != "table_cell"
+    assert title.block_type == "table_cell"
+    # No overlap between note and right callout blocks.
+    for other in blocks:
+        if other.id == note.id or other.id == title.id:
+            continue
+        ov_x = min(note.src_bbox[2], other.src_bbox[2]) - max(note.src_bbox[0], other.src_bbox[0])
+        ov_y = min(note.src_bbox[3], other.src_bbox[3]) - max(note.src_bbox[1], other.src_bbox[1])
+        assert not (ov_x > 2.0 and ov_y > 1.5), (note.src_bbox, other.src_bbox, other.raw_src_text)
