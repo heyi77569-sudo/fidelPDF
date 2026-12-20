@@ -45,9 +45,9 @@ from rich.console import Console  # noqa: E402
 from rich.table import Table  # noqa: E402
 
 try:
-    from scripts.ab_benchmark import _net_collisions, _net_oob, run_ab
+    from scripts.ab_benchmark import _net_collisions, _net_oob, _resolve_tm_path, run_ab
 except ImportError:
-    from ab_benchmark import _net_collisions, _net_oob, run_ab  # type: ignore
+    from ab_benchmark import _net_collisions, _net_oob, _resolve_tm_path, run_ab  # type: ignore
 
 # 默认阈值：按当前 32 份语料实测值留出余量，做到「不倒退」而非「零缺陷」。
 DEFAULT_MAX_NET_COLLISIONS = 60
@@ -90,7 +90,10 @@ def _doc_defects(row: dict[str, Any]) -> dict[str, int]:
         "net_oob": _net_oob_key(b),
         "overflow": _num(b, "total_overflow_blocks"),
         "ghost": _num(b, "total_ghost_chars"),
+        # Pixel-level residual ink (outlined copy): text-layer ghost count is blind to it.
+        "ink_stalled": _num(b, "total_ink_stalled_blocks"),
         "fallback": _num(b, "total_fallback_blocks"),
+        "tofu": _num(b, "total_tofu_glyphs"),
     }
 
 
@@ -119,12 +122,14 @@ def _compare_baseline(
             "net_oob": _net_oob_key(prev_b),
             "overflow": _num(prev_b, "total_overflow_blocks"),
             "ghost": _num(prev_b, "total_ghost_chars"),
+            "ink_stalled": _num(prev_b, "total_ink_stalled_blocks"),
         }
         for key, label in (
             ("net_collisions", "净增碰撞"),
             ("net_oob", "净增越界"),
             ("overflow", "溢出块"),
             ("ghost", "重影字符"),
+            ("ink_stalled", "残留轮廓块"),
         ):
             if cur_d[key] > prev_d[key]:
                 problems.append(f"{rel}: {label} {prev_d[key]} -> {cur_d[key]}")
@@ -159,8 +164,12 @@ def _threshold_failures(
             fails.append(f"{rel}: 溢出块 {d['overflow']} > {lim_ov}")
         if d["ghost"] > lim_ghost:
             fails.append(f"{rel}: 重影字符 {d['ghost']} > {lim_ghost}（clean base 残留源文字）")
+        if d["ink_stalled"] > 0:
+            fails.append(f"{rel}: 残留轮廓块 {d['ink_stalled']}（clean base 块内像素未变化，矢量轮廓正文未擦净）")
         if d["fallback"] > 0:
             fails.append(f"{rel}: 翻译回退 {d['fallback']} 块（未取到译文）")
+        if d["tofu"] > 0:
+            fails.append(f"{rel}: 缺字豆腐块 {d['tofu']} 个（/FidelF* 输出含 <0000>）")
     return fails
 
 
@@ -192,6 +201,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--max-pages", type=int, default=3, help="0 = 整本（慢，发布门禁用）")
     ap.add_argument("--provider", choices=("mock", "openai"), default="mock")
     ap.add_argument("--model", default=None)
+    ap.add_argument(
+        "--tm",
+        default=None,
+        help="SQLite TM path (default corpus/_cache/tm.sqlite for openai; 'none' disables)",
+    )
+    ap.add_argument("--cache-mode", choices=("reuse", "replay", "strict"), default="reuse")
     ap.add_argument("--lang", default="zh")
     ap.add_argument("--only", default=None, help="只跑匹配的样本（子串或 glob）")
     ap.add_argument("--baseline", type=Path, default=None, help="历史 summary.json，用于对比")
@@ -219,6 +234,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         images="none",
         dump_ir="none",
         only=args.only,
+        tm_path=_resolve_tm_path(args.tm, args.provider),
+        cache_mode=args.cache_mode,
     )
     results = summary.get("results") or []
     errors = summary.get("errors") or []
@@ -241,6 +258,23 @@ def main(argv: Optional[list[str]] = None) -> int:
             _worst_pages(row),
         )
     console.print(tbl)
+
+    stats_rows = [r["translation_stats_b"] for r in results if isinstance(r.get("translation_stats_b"), dict)]
+    if stats_rows:
+        l1 = sum(int(s.get("l1_hits", 0) or 0) for s in stats_rows)
+        l2 = sum(int(s.get("l2_reuse_hits", 0) or 0) for s in stats_rows)
+        dedup = sum(int(s.get("dedup_reused", 0) or 0) for s in stats_rows)
+        skip = sum(int(s.get("passthrough_skipped", 0) or 0) for s in stats_rows)
+        llm_b = sum(int(s.get("llm_translated", 0) or 0) for s in stats_rows)
+        calls = sum(int((s.get("totals") or {}).get("calls", 0) or 0) for s in stats_rows)
+        prompt_t = sum(int((s.get("totals") or {}).get("prompt_tokens", 0) or 0) for s in stats_rows)
+        cached_t = sum(int((s.get("totals") or {}).get("cached_tokens", 0) or 0) for s in stats_rows)
+        comp_t = sum(int((s.get("totals") or {}).get("completion_tokens", 0) or 0) for s in stats_rows)
+        total_t = sum(int((s.get("totals") or {}).get("total_tokens", 0) or 0) for s in stats_rows)
+        console.print(
+            f"[dim]Cache & Token Bill (B): L1={l1} L2={l2} dedup={dedup} skip={skip} llm={llm_b} | "
+            f"calls={calls} prompt={prompt_t} (cached={cached_t}) comp={comp_t} total={total_t}[/dim]"
+        )
 
     known, known_scope = _load_known_issues(args.corpus)
     if known and known_scope is not None and known_scope != args.max_pages:

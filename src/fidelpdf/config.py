@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 
 @dataclass
@@ -107,3 +108,25 @@ class LLMConfig:
             max_concurrency=max_conc,
             disable_thinking=disable_thinking,
         )
+
+
+
+@dataclass
+class TranslationConfig:
+    """Persistent Translation Memory (TM) and cache mode settings."""
+
+    tm_path: Optional[Path] = None
+    cache_mode: str = "reuse"
+
+    @classmethod
+    def from_env(cls, dotenv_path: Path | None = None) -> "TranslationConfig":
+        load_dotenv_file(dotenv_path)
+        raw_tm = (os.getenv("FIDELPDF_TM_PATH") or "").strip()
+        if not raw_tm or raw_tm.lower() in ("off", "0", "none"):
+            tm_path: Optional[Path] = None
+        else:
+            tm_path = Path(raw_tm)
+        cache_mode = (os.getenv("FIDELPDF_CACHE_MODE", "reuse") or "reuse").strip().lower()
+        if cache_mode not in ("reuse", "replay", "strict"):
+            cache_mode = "reuse"
+        return cls(tm_path=tm_path, cache_mode=cache_mode)

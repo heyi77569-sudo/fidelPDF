@@ -23,6 +23,15 @@ app = typer.Typer(name="fidelpdf", help="Zero-AGPL surgical PDF translation engi
 console = Console()
 
 
+def _resolve_tm_path(tm_arg: Optional[str], provider: str) -> Optional[Path]:
+    raw = (tm_arg or "").strip()
+    if raw.lower() in ("none", "off", "0"):
+        return None
+    if raw:
+        return Path(raw)
+    return Path("corpus/_cache/tm.sqlite") if provider == "openai" else None
+
+
 @app.command()
 def inspect(
     input_pdf: Path = typer.Argument(..., exists=True, readable=True),
@@ -81,11 +90,16 @@ def translate(
     keep_artifacts: Optional[Path] = typer.Option(None, "--keep-artifacts"),
     provider: str = typer.Option("openai", "--provider", help="openai | mock"),
     model: Optional[str] = typer.Option(None, "--model"),
+    tm: Optional[str] = typer.Option(
+        None, "--tm", help="SQLite TM path (default corpus/_cache/tm.sqlite for openai; 'none' disables)"
+    ),
+    cache_mode: str = typer.Option("reuse", "--cache-mode", help="reuse | replay | strict"),
     output: Optional[Path] = typer.Option(None, "-o", "--output"),
 ) -> None:
     """Translate a PDF via the 9-pass surgical pipeline."""
     user_gloss = json.loads(glossary.read_text(encoding="utf-8")) if glossary else None
     langs = [x.strip() for x in dst.split(",") if x.strip()]
+    eff_tm = _resolve_tm_path(tm, provider)
     engine = FidelPDFEngine()
 
     def _run(ws_dir: Path) -> None:
@@ -94,7 +108,9 @@ def translate(
         t_parse = time.perf_counter() - t0
         for lang in langs:
             prov = build_provider(provider_name=provider, target_lang=lang, model=model)
-            engine.translate_lang(ws_dir, lang, prov, user_glossary=user_gloss)
+            engine.translate_lang(
+                ws_dir, lang, prov, user_glossary=user_gloss, tm_path=eff_tm, cache_mode=cache_mode
+            )
             if output and len(langs) == 1:
                 out_p = output
             elif output:
@@ -144,6 +160,10 @@ def qa(
     max_pages: int = typer.Option(4, "--max-pages", help="Max pages per PDF to evaluate (0=all)"),
     provider: str = typer.Option("mock", "--provider", help="mock | openai"),
     model: Optional[str] = typer.Option(None, "--model"),
+    tm: Optional[str] = typer.Option(
+        None, "--tm", help="SQLite TM path (default corpus/_cache/tm.sqlite for openai; 'none' disables)"
+    ),
+    cache_mode: str = typer.Option("reuse", "--cache-mode", help="reuse | replay | strict"),
     json_out: Optional[Path] = typer.Option(None, "--json-out", help="Write JSON report"),
     strict: bool = typer.Option(False, "--strict", help="Fail exit code on any collision/OOB"),
     max_size_ratio: float = typer.Option(
@@ -160,6 +180,7 @@ def qa(
         raise typer.Exit(code=1)
     lang_list = [x.strip() for x in langs.split(",") if x.strip()]
     pages_spec = f"1-{max_pages}" if max_pages > 0 else None
+    eff_tm = _resolve_tm_path(tm, provider)
     engine = FidelPDFEngine()
     reports: list[DocQAReport] = []
 
@@ -172,7 +193,7 @@ def qa(
             parse_seconds = time.perf_counter() - t0
             for lang in lang_list:
                 prov = build_provider(provider_name=provider, target_lang=lang, model=model)
-                ir = engine.translate_lang(ws_dir, lang, prov)
+                ir = engine.translate_lang(ws_dir, lang, prov, tm_path=eff_tm, cache_mode=cache_mode)
                 out_pdf = ws_dir / f"qa_{lang}.pdf"
                 engine.render(ws_dir, lang, out_pdf, mode="mono")
                 rep = evaluate_rendered_pdf(pdf_path, ws.active_clean_base_path(ir), out_pdf, ir)
@@ -202,7 +223,7 @@ def qa(
 
     failed = False
     for r in reports:
-        if r.total_ghost_chars > 0 or r.total_fallback_blocks > 0 or (strict and not r.passed):
+        if r.total_ghost_chars > 0 or r.total_fallback_blocks > 0 or r.total_tofu_glyphs > 0 or (strict and not r.passed):
             failed = True
         if strict and max_size_ratio > 0.0 and r.size_ratio > max_size_ratio:
             failed = True

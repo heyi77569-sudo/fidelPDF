@@ -248,6 +248,7 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         glossary_json: Optional[str] = Form(None),
         provider: str = Form("openai"),
         model: Optional[str] = Form(None),
+        translate_images: bool = Form(False),
     ) -> dict[str, Any]:
         job_id = f"job_{uuid.uuid4().hex[:10]}"
         job_dir = ws_root / job_id
@@ -274,6 +275,7 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
             preset=preset,
             pages_spec=pages,
             on_event=sync_emit,
+            translate_images=translate_images,
         )
 
         async def run_bg_translate() -> None:

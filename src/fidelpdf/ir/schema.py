@@ -199,6 +199,9 @@ class TypesetResult(BaseModel):
     target_scale: Optional[float] = None
     group_scale: Optional[float] = None
     escape: Optional[Literal["compress", "expand", "reflow", "overflow"]] = None
+    # Narrow table-cell optimization (backward compatible defaults).
+    use_condensed: bool = False
+    horiz_scale: float = 100.0
 
 
 class BlockIR(BaseModel):
@@ -238,6 +241,33 @@ class BlockIR(BaseModel):
     locked: bool = False
 
 
+class OutlinedInkReport(BaseModel):
+    """Telemetry for vector-outline (artwork-encoded text) erasure — see Pass 5 / outlined_ink."""
+
+    streams: int = 0
+    subpaths: int = 0
+    dropped: int = 0
+    kept: int = 0
+    mixed_paths: int = 0
+    # Subpaths protected because they are `re` rectangles (backgrounds, rules, table cells).
+    kept_rect: int = 0
+    # Subpaths protected because they became a clip region (removing them would crop other art).
+    kept_clip: int = 0
+    # Page totals (area-weighted over all unlocked blocks) — informational only.
+    changed_ratio: Optional[float] = None
+    # clean/source dark-pixel count inside those blocks; -1 when the source had no measurable ink.
+    residual_ratio: Optional[float] = None
+    # Per-block pixel gate: a block whose pixels did not move is a stalled residual outline.
+    blocks_total: int = 0
+    blocks_evaluated: int = 0
+    stalled_blocks: list[str] = Field(default_factory=list)
+    stalled_share: float = 0.0
+    # ok | fail | fallback_raster | skipped
+    gate: str = "skipped"
+    # Raster inpainting was applied because the vector erase could not clear the page.
+    fallback: Optional[str] = None
+
+
 class PageIR(BaseModel):
     page_index: int
     width: float
@@ -253,6 +283,7 @@ class PageIR(BaseModel):
     table_grids: list[TableGrid] = Field(default_factory=list)
     h_dividers: list[list[float]] = Field(default_factory=list)
     blocks: list[BlockIR] = Field(default_factory=list)
+    outlined_ink: Optional[OutlinedInkReport] = None
 
 
 class DocMeta(BaseModel):
@@ -264,6 +295,7 @@ class DocMeta(BaseModel):
     page_count: int = 0
     doc_summary: Optional[str] = None
     glossary: dict[str, str] = Field(default_factory=dict)
+    translation_stats: Optional[dict[str, Any]] = None
     preflight: DocPreflight = Field(default_factory=DocPreflight)
 
 

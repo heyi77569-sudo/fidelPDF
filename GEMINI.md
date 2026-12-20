@@ -12,3 +12,9 @@
 
 ## 商业开源合规红线
 - 核心引擎与生产依赖严格限定为商业友好协议（`Apache-2.0`、`MIT`、`MPL-2.0`、`BSD`、`OFL`），严禁引入任何 `AGPL-3.0` / `GPL-3.0` 组件或直接拷贝其源码。
+
+## 修复记录与防冲突规则（Fix Log & Conflict Guardrails）
+- **改前必查**：每次修复 Bug 或调整核心 Pass / 视觉 / 前端逻辑前，必须先查阅 `docs/FIX_LOG.md` 第一节「高频冲突红线」，确认新改动不会破坏既有不变量（如跨通道缩放一致、span 子集收集顺序、`bg_is_flat` 快路径、`_NON_LATIN_SCRIPT_RE` 等）。
+- **改后必记**：每次修复完成后，必须在 `docs/FIX_LOG.md` 第二节追加一条 `FIX-NNN` 记录（包含：日期、现象/样例、根因、修改文件、防冲突要点、回归测试名）；如引入新的全局不变量或踩坑规则，同步补充到第一节「高频冲突红线」。
+- **修完即提交（ID 绑定）**：每次修复验证通过并更新 `docs/FIX_LOG.md` 后，必须立即执行一次本地 `git commit`（仅 `git add` 本次修复涉及的代码、测试与 `docs/FIX_LOG.md`，严禁暂存 `.env*` 或无关改动；不主动 `git push`）。提交信息首行严格以台账 ID 开头，格式为 `FIX-NNN: <一句话摘要>`（或批量 `FIX-AAA~BBB: <摘要>`），后续可直接通过 `git log --oneline --grep="FIX-NNN"` 或 `git revert` 精确回溯。
+- **测试隔离**：凡断言 mock LLM 调用次数的用例，必须隔离 `FIDELPDF_TM_PATH` 与 `load_dotenv_file`，避免本地 `.env` 的 SQLite 缓存掩盖测试结果。

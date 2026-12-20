@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fidelpdf.geometry import bbox_ioa
+
+_LATIN_WORD_RE = re.compile(r"[A-Za-zÀ-ÿ]{2,}")
+_CJK_KANA_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
 
 _HARD_LOCK_LABELS = frozenset(
     {"display_formula", "formula_number", "seal", "chart", "algorithm", "header_image", "footer_image"}
@@ -119,6 +123,18 @@ def partition_lines_with_vision(
             sem_buckets.setdefault(r_idx, (vr, []))[1].append(ln)
         else:
             unassigned.append(ln)
+
+    # Release multi-line prose callout boxes mistakenly swallowed by a visual `image` region.
+    for r_idx, (vr, llines) in list(locked_buckets.items()):
+        if vr.label not in _FIGURE_LABELS or len(llines) < 3:
+            continue
+        joined = " ".join(ln.text.strip() for ln in llines)
+        n_nws = sum(1 for ch in joined if not ch.isspace())
+        word_count = len(_LATIN_WORD_RE.findall(joined))
+        cjk_kana_count = len(_CJK_KANA_RE.findall(joined))
+        if n_nws >= 55 and (word_count >= 8 or cjk_kana_count >= 20):
+            locked_buckets.pop(r_idx)
+            unassigned.extend(llines)
 
     locked_groups = [locked_buckets[k] for k in sorted(locked_buckets)]
     semantic_groups = [sem_buckets[k] for k in sorted(sem_buckets)]

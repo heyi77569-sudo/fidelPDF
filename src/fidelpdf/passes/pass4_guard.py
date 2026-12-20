@@ -149,11 +149,16 @@ def _superscript_runs(chars: list[CharMap]) -> list[tuple[list[CharMap], float, 
         line_by = statistics.median(c.baseline_y for c in main)
         if line_fs <= 0:
             continue
+        line_sup_ids: list[int] = []
         for ch in line:
             rise = (line_by - ch.baseline_y) / line_fs
             if ch.font_size <= line_fs * 0.88 and 0.15 <= rise <= 0.70:
-                sup_ids.add(id(ch))
+                line_sup_ids.append(id(ch))
                 metrics[id(ch)] = (round(ch.font_size / line_fs, 3), round(rise, 3))
+        # A real superscript never spans >35% of a prose line (e.g. mixed-size engineering notes).
+        if len(line) >= 8 and len(line_sup_ids) / len(line) > 0.35:
+            continue
+        sup_ids.update(line_sup_ids)
 
     runs: list[list[CharMap]] = []
     cur: list[CharMap] = []
@@ -169,12 +174,75 @@ def _superscript_runs(chars: list[CharMap]) -> list[tuple[list[CharMap], float, 
     out: list[tuple[list[CharMap], float, float]] = []
     for run in runs:
         run_txt = "".join(c.char for c in run)
-        if not run_txt.strip() or len(run_txt) > 24:
+        if not run_txt.strip() or len(run_txt) > 16:
+            continue
+        if len(run_txt) > 6 and re.fullmatch(r"[A-Za-z][A-Za-z\-., ]+", run_txt.strip()):
             continue
         size_ratio = statistics.median(metrics[id(c)][0] for c in run)
         rise_ratio = statistics.median(metrics[id(c)][1] for c in run)
         out.append((run, round(size_ratio, 3), round(rise_ratio, 3)))
     return out
+
+
+def _remap_spans_on_replace(
+    spans: list[dict[str, Any]],
+    start: int,
+    end: int,
+    new_len: int,
+) -> None:
+    """Adjust [src_start, src_end) on each span after replacing text[start:end] with new_len chars."""
+    delta = new_len - (end - start)
+    if delta == 0:
+        return
+    for sp in spans:
+        try:
+            s = int(sp["src_start"])
+            e = int(sp["src_end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if s >= end:
+            s += delta
+        elif s > start:
+            s = start
+        if e >= end:
+            e += delta
+        elif e > start:
+            e = start + new_len
+        sp["src_start"] = max(0, s)
+        sp["src_end"] = max(sp["src_start"], e)
+
+
+def _apply_regex_with_spans(
+    text: str,
+    pat: re.Pattern[str],
+    kind: str,
+    tokens: dict[str, ProtectedToken],
+    keep_idx: int,
+    spans: list[dict[str, Any]],
+) -> tuple[str, int]:
+    """Replace regex matches outside existing {{KEEP_n}} tokens while keeping span offsets aligned."""
+    keep_ranges = [(m.start(), m.end()) for m in re.finditer(r"\{\{KEEP_\d+\}\}", text)]
+    repls: list[tuple[int, int, str]] = []
+    pos = 0
+    for ks, ke in keep_ranges:
+        for rm in pat.finditer(text, pos, ks):
+            k = f"{{{{KEEP_{keep_idx}}}}}"
+            keep_idx += 1
+            tokens[k] = ProtectedToken(text=rm.group(0), kind=kind)  # type: ignore[arg-type]
+            repls.append((rm.start(), rm.end(), k))
+        pos = ke
+    for rm in pat.finditer(text, pos):
+        k = f"{{{{KEEP_{keep_idx}}}}}"
+        keep_idx += 1
+        tokens[k] = ProtectedToken(text=rm.group(0), kind=kind)  # type: ignore[arg-type]
+        repls.append((rm.start(), rm.end(), k))
+    if not repls:
+        return text, keep_idx
+    for rs, re_end, k in reversed(repls):
+        text = text[:rs] + k + text[re_end:]
+        if spans:
+            _remap_spans_on_replace(spans, rs, re_end, len(k))
+    return text, keep_idx
 
 
 def apply_pass4_guard(
@@ -221,6 +289,8 @@ def apply_pass4_guard(
         tokens: dict[str, ProtectedToken] = {}
         keep_idx = 0
         text = blk.raw_src_text
+        orig_spans = [dict(sp) for sp in (blk.spans or [])]
+        work_spans = [dict(sp) for sp in orig_spans]
         sup_runs = _superscript_runs(bchars)
         if sup_runs and text:
             pos_of = _char_positions(bchars, text)
@@ -241,6 +311,8 @@ def apply_pass4_guard(
                     rise_ratio=rise_ratio,
                 )
                 text = text[:start] + key + text[end:]
+                if work_spans:
+                    _remap_spans_on_replace(work_spans, start, end, len(key))
                 keep_idx += 1
 
         # 2) Inline math extraction (runs of >=1 math-font or math-op chars inside prose)
@@ -275,34 +347,27 @@ def apply_pass4_guard(
                 baseline_offset=0.0,
                 src_op_refs=_chars_to_refs(run),
             )
-            text = text.replace(run_txt, key, 1)
+            idx_m = text.find(run_txt)
+            if idx_m >= 0:
+                text = text[:idx_m] + key + text[idx_m + len(run_txt) :]
+                if work_spans:
+                    _remap_spans_on_replace(work_spans, idx_m, idx_m + len(run_txt), len(key))
 
         # 3) Regex hard-element masking (avoid re-matching already inserted {{KEEP_n}} placeholders)
         for kind, pat in all_rules:
-            parts: list[str] = []
-            pos = 0
-            for m in re.finditer(r"\{\{KEEP_\d+\}\}", text):
-                seg = text[pos : m.start()]
-                def _repl(rm: re.Match[str]) -> str:
-                    nonlocal keep_idx
-                    val = rm.group(0)
-                    k = f"{{{{KEEP_{keep_idx}}}}}"
-                    keep_idx += 1
-                    tokens[k] = ProtectedToken(text=val, kind=kind)  # type: ignore[arg-type]
-                    return k
-                parts.append(pat.sub(_repl, seg))
-                parts.append(m.group(0))
-                pos = m.end()
-            tail = text[pos:]
-            def _repl_tail(rm: re.Match[str]) -> str:
-                nonlocal keep_idx
-                val = rm.group(0)
-                k = f"{{{{KEEP_{keep_idx}}}}}"
-                keep_idx += 1
-                tokens[k] = ProtectedToken(text=val, kind=kind)  # type: ignore[arg-type]
-                return k
-            parts.append(pat.sub(_repl_tail, tail))
-            text = "".join(parts)
+            text, keep_idx = _apply_regex_with_spans(text, pat, kind, tokens, keep_idx, work_spans)
+
+        # 4) Over-masking circuit breaker: if >= 4 placeholders consumed nearly all prose
+        #    words (leaving <= 2 alphabetic chars) in an English sentence, drop model/cert/
+        #    superscript masking so the sentence is not skipped verbatim.
+        if len(tokens) >= 4 and len(raw_stripped) >= 20 and len(re.findall(r"[A-Za-z]{3,}", raw_stripped)) >= 3:
+            plain_rem = re.sub(r"\{\{KEEP_\d+\}\}", "", text)
+            if sum(1 for ch in plain_rem if ch.isalpha()) <= 2:
+                text = blk.raw_src_text
+                tokens = {}
+                work_spans = orig_spans
 
         blk.src_text = text
         blk.protected_tokens = tokens
+        if orig_spans:
+            blk.spans = work_spans

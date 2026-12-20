@@ -1,0 +1,90 @@
+# FidelPDF 持续修复记录与防冲突红线
+
+> **用途**：长期维护每一次 bug 修复的根因、改动点、回归测试与**不可破坏的不变量**。
+> **强制流程**（见 `GEMINI.md`）：修改核心引擎 / 视觉 / 前端代码**前**先核对第一节「高频冲突红线」；修复完成**后**在第二节追加一条 `FIX-NNN` 记录，若引入新约束则同步更新第一节；最后按 `FIX-NNN: <一句话摘要>` 做本地 `git commit`（可用 `git log --oneline --grep="FIX-NNN"` 回溯）。
+> 早期（2026-12-07 ~ 2026-12-08）15 项问题见 [ISSUE_FIX_TIMELINE.md](./ISSUE_FIX_TIMELINE.md)。
+
+---
+
+## 一、高频冲突红线（改代码前必查）
+
+1. **`pass9_writer.py`（PDF 写出与内联样式）**
+   - 内联加粗/斜体/变色 span 的字形 sample **必须**在 `subset_and_embed_font()` **之前**并入 `texts_by_spec`，否则复用已嵌入的粗体字面会缺字形出 `<0000>` 豆腐块。
+   - 默认 `(bold, italic)` 样式直接复用主 `handle`；非默认 span 若含 CJK 块须补 `\u4e2d` 探测字形，避免纯 ASCII 片段解析成无中文的西文字体。
+   - `project_spans_to_expanded()` 仅排除 `inline_formula` / `superscript`，**禁止**无条件丢弃所有带 `protected_tokens` 的块。
+   - 表格单元格 `line_hz` 下限保持 `>= 55.0%`。
+
+2. **`pass4_guard.py`（占位符打码）**
+   - 每次修改 `text`（上标 / 行内公式 / 正则 `{{KEEP_n}}`）**必须**同步调用 `_remap_spans_on_replace` 更新 `blk.spans` 的 `src_start/src_end`；触发过度打码熔断时必须还原 `orig_spans`。
+   - `_superscript_runs()` 跳过全大写工程行（字符 `>=8` 且命中 `>35%`）及长度过长/纯字母 run。
+
+3. **`pass6_translator.py`（翻译、术语表与本地模型）**
+   - `_looks_translatable()` **必须**使用 `_NON_LATIN_SCRIPT_RE`（覆盖假名/谚文/西里尔/阿拉伯/泰文等），**不得**退回仅查汉字的 `_CJK_RE`（`_CJK_RE` 仅用于汉字专属检查）。
+   - `_sanitize_extracted_glossary()` 双向清洗：非 CJK 目标语言必须丢弃含汉字的译名。
+   - `flow_link` 3 次失败必须降级成员块回 `all_pending` 单独重译，禁止静默回显原文。
+   - 本地 Qwen3 请求保留 `chat_template_kwargs: {"enable_thinking": False}`（400 时回退剥离）。
+
+4. **`pass7_typesetter.py`（自适应排版与表格同步）**
+   - `table_cell` 在早期阶段保持 `early_break=False`（先扩宽/窄体/缩写/轻度 `Tz`，禁止过早把 `Grade` 断成 `Gr/ade`）。
+   - 同格多块若字号悬殊（`max(orig_fs) / min(orig_fs) > 1.45`）**必须**跳过 `cell_fs` 的 `min` 同步，防止小标签压垮大标题。
+   - 行字号同步须同时校验宽度上限 `w_cap` 并重算 `horiz_scale`。
+   - 多行 `_fits_height()` 容差收紧为 `max_h * 1.01`；非表格 CJK/假名块留 `0.98` 宽度余量。
+
+5. **`pass3_layout.py` & `pass3_vision_fusion.py`（版面与视觉融合）**
+   - `_detect_table_grids(..., page_size=...)` 须将超大 `<=2x2` 刀线/包装框降级为 `frame_boxes`，不建 `TableGrid`。
+   - `_detect_centered_titles(blocks, page_w)` **必须**同时在 `rebuild_page_blocks()` 和 `cluster_lines_into_blocks()` 调用（否则扫描封面页失效）；同行兄弟判定用 Y 重叠 `> 35%` 而非 `> 2pt`。
+   - `_infer_align()` 须保留多行内部居中判定（保护居中序言）。
+   - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框，避免误锁正文。
+
+6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
+   - `pipeline.py`（OCR 解析）与 `pass5_clean_base.py`（底板擦除）**必须**使用**完全相同**的 `ocr_render_scale(w, h)` 和 `preprocess_photo_image()`，否则框与底图错位。
+   - 平整无倾斜的彩色图文扫描页（`border_std <= 12` 或 `sat_frac >= 0.12`）**禁止**跑 `_normalized_luma` 去阴影，避免照片过曝偏色。
+   - `inpaint_page_image()` 在 `bg_is_flat`（`std <= 1.5`）或 `stroke_cov >= 0.78` 时保持零模型纯色填充（保护 `test_lama_inpainter_plugin_invocation_and_telea_fallback`）；有渐变/颗粒纸面仅用 `dist > 16` 笔画掩码做局部 TELEA，配合外圈 `3px` 纸色 `ring_med`。
+   - `_estimate_fg_bg_rgb()` 须先筛离群笔画像素（`dist2 >= 400`，不足放宽至 `225`）再取前 50% 中位数，避免细体彩字退化为纯黑。
+   - OCR 字号上限保持按页高自适应 `max(72.0, page_h * 0.16)`，禁止写死 `48.0pt`。
+
+7. **`src/fidelpdf/server/static/index.html`（前端画布）**
+   - 切换任务/新建任务/清空时必须调 `resetSourceDoc()` 并校验 `jobId` 与 `wrap.isConnected`，防止残留上一篇 PDF 的 P1。
+   - `spanRuns()` 须通过 `expandWithSpanMap()` 映射 `{{KEEP_n}}` 偏移；普通段落连续流式渲染不硬插 `\n`；非段落逐行 `white-space: pre`；无预警块保持 `overflow: visible`。
+   - 顶栏 `#chkTranslateImages` 默认不勾选（`translate_images=false`）。
+   - 左右同步滚动**必须**绑定在真正滚动容器 `#leftBody`/`#rightBody`（`.pane-body`），禁止绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`。
+
+8. **测试与 `.env` 隔离**
+   - 任何断言 mock LLM 调用次数的单测，必须 `monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)` 并隔离 `load_dotenv_file`，防止本地 `.env` 的 `corpus/_cache/tm.sqlite` 命中缓存掩盖调用断言。
+
+---
+
+## 二、持续修复台账（2026-12-19 起）
+
+| ID | 日期 | 问题现象 / 样例 | 根因 | 修改文件 | 防冲突要点 | 回归测试 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `FIX-001` | 12-19 | 换第二篇文档时左栏仍显示上一篇 P1 | PDF.js 实例未销毁且缺 `jobId` 并发守卫 | `index.html` | 切/建/清任务必调 `resetSourceDoc()` | `test_e2e_render_and_api.py` |
+| `FIX-002` | 12-19 | 内联 span 中文成 `<0000>` 豆腐块 | 纯 ASCII span 重解析出西文字体 | `pass9_writer.py`, `qa_gate.py`, `cli.py`, `corpus_gate.py` | 默认样式复用主 `handle`；非默认补 `\u4e2d` 探测 | `test_reported_bug_fixes.py` |
+| `FIX-003` | 12-19 | 跨段 `flow_link` 静默漏译回原文 | 3 次失败后未降级单块重译 | `pass6_translator.py` | 失败成员必须回落 `all_pending` | `test_reported_bug_fixes.py` |
+| `FIX-004` | 12-19 | 全大写工程标注误判上标并过度打码 | `_superscript_runs` 误收工程大写行 | `pass4_guard.py` | 保留大写行豁免与 `>=4` token 熔断 | `test_reported_bug_fixes.py` |
+| `FIX-005` | 12-20 | 极窄表格中译英穿格或词中折断（`Gr/ade`） | 固定大 padding、早期断词、行同步不查宽 | `pass3_layout.py`, `pass7_typesetter.py`, `pass9_writer.py`, `resolver.py`, `qa_gate.py`, `index.html`, `pipeline.py` | `table_cell` 保持 `early_break=False`；`Tz>=55%`；保留主动缩写去重 | `test_narrow_table_opt.py` |
+| `FIX-006` | 12-20 | 本地 Qwen3-8B 慢且长段截断 | 默认开 thinking 且 `max-tokens=512` | `pass6_translator.py`, `scripts/dev_local.sh`, `scripts/dev_cloud.sh` | 保留 `enable_thinking: False` 与 `--max-tokens 4096` | 本地实测 `0.97s` |
+| `FIX-007` | 12-20 | 中译英表头仍夹带中文术语 | 术语表清洗仅防 `en->zh` 未防反向污染 | `pass6_translator.py` | 非 CJK 目标禁入含汉字译名 | `test_reported_bug_fixes.py` |
+| `FIX-008` | 12-20 | 日文纯假名短语漏译（Hello Kitty P4） | `_looks_translatable` 仅检查 `_CJK_RE` | `pass6_translator.py` | 使用 `_NON_LATIN_SCRIPT_RE`，勿退回 `_CJK_RE` | `test_visual_and_script_fixes.py` |
+| `FIX-009` | 12-20 | 含 `{{KEEP_n}}` 的加粗/变色导出丢失（Ostrelle） | Pass 9 遇 `protected_tokens` 弃 span 且子集在后 | `pass4_guard.py`, `pass7_typesetter.py`, `pass9_writer.py`, `index.html` | Pass 4 必重映射 span；Pass 9 须在嵌入前收集字形 | `test_visual_and_script_fixes.py` |
+| `FIX-010` | 12-20 | 包装大框压垮 `28pt` 标题至 `6.64pt`（Ostrelle） | 刀线框误建 `2x2` 表且格内 `min` 同步 | `pass3_layout.py`, `pass7_typesetter.py` | 超大 `<=2x2` 降为 `frame_boxes`；字号比 `>1.45` 跳过同步 | `test_visual_and_script_fixes.py` |
+| `FIX-011` | 12-20 | 封面/页眉/居中序言偏左（Everdell / Kitty） | 缺页级居中、OCR 未调用、无多行居中判定 | `pass3_layout.py` | 两条聚类入口都要调 `_detect_centered_titles` | `test_visual_and_script_fixes.py`, `test_scan_fidelity_fixes.py` |
+| `FIX-012` | 12-20 | 段落前端孤字折行、诗歌底行被裁（Everdell P2） | 硬插 `\n` + 高度容差 `1.05` + `overflow:hidden` | `pass7_typesetter.py`, `index.html` | 容差 `1.01`、CJK `0.98`、段落连续流式渲染 | `test_visual_and_script_fixes.py` |
+| `FIX-013` | 12-20 | 橙色说明框误锁未译（Everdell P9） | 小字号长句被 `_FIGURE_LABELS` 锁死 | `pass3_vision_fusion.py` | `>=3` 行且 `n_nws>=55` 必须释放 | `test_visual_and_script_fixes.py` |
+| `FIX-014` | 12-20 | Web UI 缺少图片内文字翻译开关 | `FIDELPDF_EMBEDDED_IMAGE_OCR` 未透传 API/UI | `pipeline.py`, `app.py`, `index.html` | `#chkTranslateImages` 默认 `false` | `test_visual_and_script_fixes.py` |
+| `FIX-015` | 12-20 | 67p 彩图扫描页过曝偏色 & 放大至 34MP | 4×4 方差把照片误判阴影；固定 `scale=2.0` | `ocr_inpaint.py`, `pipeline.py`, `pass5_clean_base.py` | 两处必须共享 `ocr_render_scale`；彩页禁提亮 | `test_scan_fidelity_fixes.py` |
+| `FIX-016` | 12-20 | 扫描标题卡死 `48pt`、彩字变黑、擦除有白块/色差 | 硬编码上限、85 分位采到背景、纯色整块覆盖 | `ocr_inpaint.py` | `max_fs` 按页高；离群笔画采样；`bg_is_flat` 保纯色快路径 | `test_scan_fidelity_fixes.py`, `test_milestone3_ocr_inpaint.py` |
+| `FIX-017` | 12-20 | 前端拖动滚动条无法左右对照同步滑动 | 改版后 `onscroll` 仍绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`，真正滚动容器是 `#leftBody`/`#rightBody` | `index.html` | 左右同步滚动必须绑在 `#leftBody`/`#rightBody` 并用 `requestAnimationFrame` 防回弹 | `test_index_html_binds_scroll_sync_to_pane_bodies` |
+
+### 已知待跟踪项
+- **P22 透视误触发**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` 的第 22 页曾误触发 `dewarp_photo_quad`（`(1261,1591) -> (1121,1588)`），其余 66/67 页零变化；若用户反馈 P22 裁切，收紧梯形判定条件并补 `FIX-017`。
+
+### 新增记录与提交模板
+```markdown
+| `FIX-NNN` | MM-DD | 问题现象 / 样例 | 根因 | 修改文件 | 防冲突要点（如为新约束同步写入第一节） | 回归测试 |
+```
+```bash
+git add <本次修复的代码、测试> docs/FIX_LOG.md
+git commit -m "FIX-NNN: <一句话摘要>"
+# 回溯示例：git log --oneline --grep="FIX-NNN"
+```

@@ -84,6 +84,8 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .page-img{display:block;width:100%;height:100%}
 .page-canvas{position:absolute;inset:0;width:100%;height:100%}
 .page-badge{position:absolute;left:8px;top:8px;z-index:6;padding:1px 6px;border-radius:6px;background:rgba(15,23,42,.82);color:#cbd5e1;font-size:10px;font-weight:700;letter-spacing:.04em;pointer-events:none}
+.page-badge.ink-ok{background:rgba(21,94,59,.86);color:#dcfce7}
+.page-badge.ink-bad{background:rgba(153,27,27,.92);color:#fff;pointer-events:auto;cursor:help}
 .overlay-layer{position:absolute;inset:0;pointer-events:none}
 .src-box{position:absolute;border:1px dashed rgba(56,189,248,.5);background:rgba(56,189,248,.05);border-radius:2px;pointer-events:auto;cursor:pointer;transition:background .12s,border-color .12s}
 .src-box:hover,.src-box.active{border-color:rgba(56,189,248,.95);background:rgba(56,189,248,.12)}
@@ -184,6 +186,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       </div>
       <label class="chk"><input type="checkbox" id="chkVectorLeft" checked />原稿矢量渲染</label>
       <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
+      <label class="chk" title="识别并翻译 PDF 嵌入图片/插画内的文字（耗时略增）"><input type="checkbox" id="chkTranslateImages" />翻译图片内文字</label>
     </div>
 
     <div class="tb-group tb-actions">
@@ -292,7 +295,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 <script>const IMG_SCALE = 2.0;
 let viewScale = 1.0, zoomMode = "fit", pagesMetaCache = [];
 let jobId = null, dstLang = "zh", irDoc = null, selectedBlock = null, warnCursor = 0, activeES = null;
-let srcPdfDoc = null, pdfjsLib = null, pdfjsTried = false, totalPagesForProgress = 0, donePagesCount = 0;
+let srcPdfDoc = null, srcPdfDocJobId = null, srcPdfDocPromise = null, pdfjsLib = null, pdfjsTried = false, totalPagesForProgress = 0, donePagesCount = 0;
 const leftPane = document.getElementById("leftPane");
 const rightPane = document.getElementById("rightPane");
 const leftBody = document.getElementById("leftBody");
@@ -300,8 +303,15 @@ const rightBody = document.getElementById("rightBody");
 const mainEl = document.getElementById("workspaceMain");
 const dropzoneEl = document.getElementById("dropzone");
 let syncingScroll = false;
-leftPane.onscroll = () => { if (!syncingScroll) { syncingScroll = true; rightPane.scrollTop = leftPane.scrollTop; rightPane.scrollLeft = leftPane.scrollLeft; syncingScroll = false; } };
-rightPane.onscroll = () => { if (!syncingScroll) { syncingScroll = true; leftPane.scrollTop = rightPane.scrollTop; leftPane.scrollLeft = rightPane.scrollLeft; syncingScroll = false; } };
+function syncPaneScroll(src, dst) {
+  if (syncingScroll) return;
+  syncingScroll = true;
+  dst.scrollTop = src.scrollTop;
+  dst.scrollLeft = src.scrollLeft;
+  requestAnimationFrame(() => { syncingScroll = false; });
+}
+leftBody.addEventListener("scroll", () => syncPaneScroll(leftBody, rightBody), { passive: true });
+rightBody.addEventListener("scroll", () => syncPaneScroll(rightBody, leftBody), { passive: true });
 
 document.getElementById("chkBoxes").onchange = (e) => {
   mainEl.classList.toggle("show-boxes", e.target.checked);
@@ -442,22 +452,40 @@ async function loadPdfJs() {
   return null;
 }
 
-async function ensureSourceDoc() {
-  if (!jobId) return null;
-  if (srcPdfDoc) return srcPdfDoc;
-  const lib = await loadPdfJs();
-  if (!lib) return null;
-  try {
-    srcPdfDoc = await lib.getDocument({
-      url: `/api/v1/jobs/${jobId}/source-pdf`,
-      disableAutoFetch: false,
-      withCredentials: false,
-    }).promise;
-    return srcPdfDoc;
-  } catch (err) {
-    srcPdfDoc = null;
-    return null;
+function resetSourceDoc() {
+  if (srcPdfDoc) {
+    try { srcPdfDoc.destroy(); } catch (err) { /* ignore */ }
   }
+  srcPdfDoc = null;
+  srcPdfDocJobId = null;
+  srcPdfDocPromise = null;
+}
+
+async function ensureSourceDoc() {
+  const targetJobId = jobId;
+  if (!targetJobId) return null;
+  if (srcPdfDoc && srcPdfDocJobId === targetJobId) return srcPdfDoc;
+  if (srcPdfDocJobId !== targetJobId) resetSourceDoc();
+  if (srcPdfDocPromise && srcPdfDocJobId === targetJobId) return srcPdfDocPromise;
+  const lib = await loadPdfJs();
+  if (!lib || jobId !== targetJobId) return null;
+  srcPdfDocJobId = targetJobId;
+  srcPdfDocPromise = lib.getDocument({
+    url: `/api/v1/jobs/${targetJobId}/source-pdf`,
+    disableAutoFetch: false,
+    withCredentials: false,
+  }).promise.then((doc) => {
+    if (jobId !== targetJobId) {
+      try { doc.destroy(); } catch (err) { /* ignore */ }
+      return null;
+    }
+    srcPdfDoc = doc;
+    return doc;
+  }).catch(() => {
+    if (srcPdfDocJobId === targetJobId) resetSourceDoc();
+    return null;
+  });
+  return srcPdfDocPromise;
 }
 
 function vectorEnabled() {
@@ -466,9 +494,11 @@ function vectorEnabled() {
 }
 
 async function paintVectorPage(wrap) {
+  const targetJobId = wrap.dataset.jobId || jobId;
+  if (!targetJobId || targetJobId !== jobId || !wrap.isConnected) return false;
   const idx = parseInt(wrap.dataset.pageIndex, 10);
   const doc = await ensureSourceDoc();
-  if (!doc || idx >= doc.numPages) return false;
+  if (!doc || idx >= doc.numPages || targetJobId !== jobId || !wrap.isConnected) return false;
   const pw = parseFloat(wrap.dataset.pageWidth || "0");
   const ph = parseFloat(wrap.dataset.pageHeight || "0");
   if (!(pw > 0 && ph > 0)) return false;
@@ -590,47 +620,83 @@ function expandTokenText(b, raw) {
   // Orphan placeholders (hallucinated by an LLM, no protected-token mapping) are never shown.
   return txt.replace(/\{\{KEEP_\d+\}\}/g, "");
 }
+function expandWithSpanMap(b, rawText) {
+  const tokens = b.protected_tokens || {};
+  const text = rawText ?? "";
+  const keys = Object.keys(tokens);
+  if (!keys.length || !text) return { text, map: null };
+  const map = new Array(text.length + 1).fill(0);
+  let out = "";
+  let cursor = 0;
+  const re = /\{\{KEEP_\d+\}\}/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    for (let i = cursor; i < m.index; i++) {
+      map[i] = out.length;
+      out += text[i];
+    }
+    const ptok = tokens[m[0]];
+    const rep = ptok ? String(ptok.text ?? m[0]) : m[0];
+    const startOut = out.length;
+    out += rep;
+    map[m.index] = startOut;
+    for (let i = m.index + 1; i < m.index + m[0].length; i++) map[i] = startOut;
+    cursor = m.index + m[0].length;
+  }
+  for (let i = cursor; i < text.length; i++) {
+    map[i] = out.length;
+    out += text[i];
+  }
+  map[text.length] = out.length;
+  return { text: out, map };
+}
+function isFlowParagraph(b) {
+  return b.block_type === "paragraph"
+    && !(b.dst_text || "").includes("\n")
+    && !(b.src_text || "").includes("\n");
+}
 function expandTypesetLines(b) {
   if (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) {
-    return b.typeset_result.lines.map(ln => expandTokenText(b, ln)).join("\n");
+    const expLines = b.typeset_result.lines.map(ln => expandTokenText(b, ln));
+    return isFlowParagraph(b) ? expLines.join("") : expLines.join("\n");
   }
   return expandTokenText(b, b.dst_text ?? b.src_text ?? "");
 }
 
-/* G5: build styled inline <span> runs from BlockIR.spans dst_start/dst_end. */
+/* G5: build styled inline <span> runs from BlockIR.spans dst_start/dst_end (remapped past {{KEEP_n}}). */
 function spanRuns(b) {
-  if (!b.spans || !b.spans.length) return [];
-  const text = b.dst_text ?? "";
+  if (!b.spans || !b.spans.length) return { text: expandTokenText(b, b.dst_text ?? ""), runs: [] };
+  const raw = b.dst_text ?? "";
+  const hasGraphic = Object.values(b.protected_tokens || {}).some(pt => pt && (pt.kind === "inline_formula" || pt.kind === "superscript"));
+  const { text: exp, map } = expandWithSpanMap(b, raw);
+  if (hasGraphic) return { text: exp, runs: [] };
   const out = [];
   for (const sp of b.spans) {
     const s = sp.dst_start, e = sp.dst_end;
     if (s === null || s === undefined || e === null || e === undefined) continue;
-    const si = Math.max(0, Math.min(parseInt(s, 10), text.length));
-    const ei = Math.max(0, Math.min(parseInt(e, 10), text.length));
+    let si = Math.max(0, Math.min(parseInt(s, 10), raw.length));
+    let ei = Math.max(0, Math.min(parseInt(e, 10), raw.length));
+    if (map) { si = map[si]; ei = map[ei]; }
+    si = Math.max(0, Math.min(si, exp.length));
+    ei = Math.max(0, Math.min(ei, exp.length));
     if (!(ei > si)) continue;
     out.push({ s: si, e: ei, bold: !!sp.is_bold, italic: !!sp.is_italic,
                color: Array.isArray(sp.color_rgb) ? sp.color_rgb : null });
   }
   out.sort((a, b2) => a.s - b2.s);
   let prev = 0;
-  for (const r of out) { if (r.s < prev) return []; prev = r.e; }
-  return out;
+  for (const r of out) { if (r.s < prev) return { text: exp, runs: [] }; prev = r.e; }
+  return { text: exp, runs: out };
 }
 function buildStyledPreview(b) {
   const holder = document.createDocumentFragment();
-  const runs = spanRuns(b);
-  const plain = expandTypesetLines(b);
-  if (!runs.length) {
-    holder.appendChild(document.createTextNode(plain));
-    return holder;
-  }
-  // Walk the typeset lines, locating each inside dst_text so span offsets land on the right glyphs.
-  const dst = b.dst_text ?? "";
-  let cursor = 0;
+  const { text: expDst, runs } = spanRuns(b);
+  const flow = isFlowParagraph(b);
   const lines = (b.typeset_result && b.typeset_result.lines && b.typeset_result.lines.length)
-    ? b.typeset_result.lines : [dst];
-  const pushStyled = (chunk, off) => {
+    ? b.typeset_result.lines.map(ln => expandTokenText(b, ln)) : [expDst];
+  const pushStyled = (target, chunk, off) => {
     if (!chunk) return;
+    if (!runs.length) { target.appendChild(document.createTextNode(chunk)); return; }
     let i = 0;
     while (i < chunk.length) {
       const abs = off + i;
@@ -649,20 +715,26 @@ function buildStyledPreview(b) {
         if (hit.italic) sp.className += " sp-i";
         if (hit.color && hit.color.length >= 3) sp.style.color = `rgb(${hit.color[0]},${hit.color[1]},${hit.color[2]})`;
         sp.textContent = seg;
-        holder.appendChild(sp);
+        target.appendChild(sp);
       } else {
-        holder.appendChild(document.createTextNode(seg));
+        target.appendChild(document.createTextNode(seg));
       }
       i = j;
     }
   };
-  lines.forEach((raw, li) => {
-    const ln = expandTokenText(b, raw);
+  if (flow) {
+    pushStyled(holder, lines.join(""), 0);
+    return holder;
+  }
+  let cursor = 0;
+  lines.forEach((ln) => {
     const probe = ln.trim();
-    const found = probe ? dst.indexOf(probe, cursor) : -1;
+    const found = probe ? expDst.indexOf(probe, cursor) : -1;
     const off = found >= 0 ? found : cursor;
-    if (li > 0) holder.appendChild(document.createTextNode("\n"));
-    pushStyled(ln, off);
+    const row = document.createElement("div");
+    row.style.whiteSpace = "pre";
+    pushStyled(row, ln || " ", off);
+    holder.appendChild(row);
     cursor = off + ln.length;
   });
   return holder;
@@ -675,6 +747,7 @@ function buildPageContainers(pagesMeta, container, role, variant) {
     const idx = pm.page_index;
     const wrap = document.createElement("div");
     wrap.className = "page-wrap";
+    wrap.dataset.jobId = String(jobId || "");
     wrap.dataset.pageIndex = String(idx);
     wrap.dataset.pageWidth = String(pm.width);
     wrap.dataset.pageHeight = String(pm.height);
@@ -688,6 +761,7 @@ function buildPageContainers(pagesMeta, container, role, variant) {
     img.src = `/api/v1/jobs/${jobId}/pages/${idx}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${IMG_SCALE}`;
     const badge = document.createElement("div");
     badge.className = "page-badge";
+    badge.id = `${role}-badge-${idx}`;
     badge.textContent = "P" + (idx + 1);
     const overlay = document.createElement("div");
     overlay.className = "overlay-layer";
@@ -703,10 +777,43 @@ function buildPageContainers(pagesMeta, container, role, variant) {
 let resizeTimer = null;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(applyZoom, 120); });
 
+/* Outlined-copy telemetry (Pass 5 / outlined_ink): the right pane shows the clean base, so that is
+   where an erase that did not take effect must be visible. */
+function annotateInk(p) {
+  const badge = document.getElementById(`right-badge-${p.page_index}`);
+  if (!badge) return;
+  const label = "P" + (p.page_index + 1);
+  // always start from the neutral label: a page that was red/ok in an earlier render must not keep
+  // stale text after the IR is refreshed (re-translate, re-lock, gate cleared)
+  badge.classList.remove("ink-ok", "ink-bad");
+  badge.textContent = label;
+  badge.removeAttribute("title");
+  document.querySelectorAll(`[id$="-badge-${p.page_index}"]`).forEach((el) => {
+    el.classList.remove("ink-ok", "ink-bad");
+    el.textContent = label;
+    el.removeAttribute("title");
+  });
+  const ink = p.outlined_ink;
+  if (!ink) return;
+  if (ink.gate === "fail") {
+    badge.classList.add("ink-bad");
+    badge.textContent = `${label} 重影残留`;
+    badge.title = `轮廓正文未被擦净：${(ink.stalled_blocks || []).length} 个块像素无变化（共检测 ${ink.blocks_evaluated || 0} 块），已自动回退光栅重排`;
+  } else if (ink.gate === "fallback_raster") {
+    badge.classList.add("ink-ok");
+    badge.textContent = `${label} 已转光栅`;
+    badge.title = `矢量擦除后仍有残影，已整页 inpaint 重排（fallback=${ink.fallback || "raster_inpaint"}）`;
+  } else if (ink.dropped > 0) {
+    badge.classList.add("ink-ok");
+    badge.title = `已擦除矢量轮廓正文 ${ink.dropped}/${ink.subpaths} 个子路径，保留 ${ink.kept}（图形/色块/锁定块）；逐块像素验收通过`;
+  }
+}
+
 function drawPageOverlay(p) {
   const lov = document.getElementById(`left-ov-${p.page_index}`);
   const rov = document.getElementById(`right-ov-${p.page_index}`);
   if (!lov || !rov) return;
+  annotateInk(p);
   lov.innerHTML = ""; rov.innerHTML = "";
   for (const b of p.blocks) {
     const sb = document.createElement("div");
@@ -731,11 +838,12 @@ function drawPageOverlay(p) {
     const fittedFs = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
     const fs = fittedFs * viewScale;
     const lh = b.typeset_result ? b.typeset_result.fitted_line_height : b.style.line_height;
+    const useCond = !!(b.typeset_result && b.typeset_result.use_condensed);
     const ff = b.style.font_family === "serif"
-      ? "'SimSun', 'Songti SC', 'Times New Roman', serif"
+      ? (useCond ? "'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', 'SimSun', 'Songti SC', 'Times New Roman', serif" : "'SimSun', 'Songti SC', 'Times New Roman', serif")
       : b.style.font_family === "mono"
         ? "'Courier New', Consolas, monospace"
-        : "'Microsoft YaHei', 'PingFang SC', Arial, sans-serif";
+        : (useCond ? "'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', 'Microsoft YaHei', 'PingFang SC', Arial, sans-serif" : "'Microsoft YaHei', 'PingFang SC', Arial, sans-serif");
     txt.style.fontFamily = ff;
     txt.style.fontSize = fs + "px";
     txt.style.fontWeight = b.style.is_bold ? "700" : "400";
@@ -745,8 +853,11 @@ function drawPageOverlay(p) {
     const linesCount = (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) ? b.typeset_result.lines.length : 1;
     if (b.style.valign === "middle" || (linesCount === 1 && (b.layout_bbox[3] - b.layout_bbox[1]) < fittedFs * 1.45)) {
       txt.style.display = "flex";
-      txt.style.alignItems = "center";
-      txt.style.justifyContent = (b.style.align === "right" ? "flex-end" : b.style.align === "center" ? "center" : "flex-start");
+      txt.style.flexDirection = "column";
+      txt.style.justifyContent = "center";
+      txt.style.alignItems = (b.style.align === "right" ? "flex-end" : b.style.align === "center" ? "center" : "flex-start");
+      txt.style.overflow = "visible";
+    } else if (!b.locked && !(b.typeset_result && b.typeset_result.warning)) {
       txt.style.overflow = "visible";
     }
     txt.style.color = b.locked ? "transparent" : `rgb(${b.style.color_rgb.join(",")})`;
@@ -770,7 +881,13 @@ function drawPageOverlay(p) {
       startDragOrResize(ev, b, db, "move");
     };
     rov.appendChild(db);
-    if (!b.locked && txt.scrollWidth > db.clientWidth + 1.5 && db.clientWidth > 8) {
+    const irHz = (b.typeset_result && typeof b.typeset_result.horiz_scale === "number") ? b.typeset_result.horiz_scale : 100;
+    if (!b.locked && irHz < 99.5) {
+      const sx = Math.max(0.55, Math.min(1.0, irHz / 100));
+      txt.style.transformOrigin = (b.style.align === "right" ? "right top" : b.style.align === "center" ? "center top" : "left top");
+      txt.style.transform = `scaleX(${sx.toFixed(4)})`;
+      txt.style.overflow = "visible";
+    } else if (!b.locked && txt.scrollWidth > db.clientWidth + 1.5 && db.clientWidth > 8) {
       const sx = Math.max(0.75, db.clientWidth / txt.scrollWidth);
       txt.style.transformOrigin = (b.style.align === "right" ? "right top" : b.style.align === "center" ? "center top" : "left top");
       txt.style.transform = `scaleX(${sx.toFixed(4)})`;
@@ -1064,12 +1181,13 @@ document.getElementById("btnStart").onclick = async () => {
   if (!file) { setStatus("请先选择 PDF 文件", "err"); return; }
   if (activeES) { activeES.close(); activeES = null; }
   closeInspector();
-  srcPdfDoc = null;
+  resetSourceDoc();
   dstLang = document.getElementById("dstLang").value;
   const fd = new FormData();
   fd.append("file", file); fd.append("dst_lang", dstLang);
   fd.append("preset", document.getElementById("preset").value);
   fd.append("pages", document.getElementById("pagesSpec").value);
+  fd.append("translate_images", document.getElementById("chkTranslateImages").checked ? "true" : "false");
   document.getElementById("btnExport").disabled = true;
   document.getElementById("btnStart").disabled = true;
   setProgress(0, 1);
@@ -1083,6 +1201,7 @@ document.getElementById("btnStart").onclick = async () => {
       return;
     }
     jobId = job.job_id;
+    resetSourceDoc();
     pagesMetaCache = job.pages_meta || [];
     dropzoneEl.classList.add("hidden");
     computeViewScale(pagesMetaCache);
@@ -1251,7 +1370,7 @@ async function deleteJob(targetId) {
 function resetToEmptyState() {
   if (activeES) { try { activeES.close(); } catch (err) { /* ignore */ } activeES = null; }
   jobId = null; irDoc = null; selectedBlock = null; pagesMetaCache = [];
-  srcPdfDoc = null;
+  resetSourceDoc();
   leftBody.innerHTML = "";
   rightBody.innerHTML = "";
   document.getElementById("inspector").classList.remove("open");
@@ -1277,6 +1396,7 @@ async function openJob(targetId, lang) {
     }
     const ir = await irRes.json();
     jobId = targetId;
+    resetSourceDoc();
     dstLang = useLang;
     const sel = document.getElementById("dstLang");
     if ([...sel.options].some(o => o.value === useLang)) sel.value = useLang;

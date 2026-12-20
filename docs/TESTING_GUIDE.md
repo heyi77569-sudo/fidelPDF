@@ -78,6 +78,7 @@ fidelpdf qa sample.pdf --langs zh --max-pages 0 --provider openai --strict
 - `total_rendered_collisions == 0`：实渲染译文字形彼此不碰撞（仅 `--strict` 强制失败）；
 - `total_width_oob == 0`：无右侧文本溢出边界；
 - `total_fallback_blocks == 0`：无因校验或超时导致的整段英文未译回退；
+- `total_tofu_glyphs == 0`：`/FidelF*` 写回字形流中无 `<0000>`（`.notdef`）缺字豆腐块；
 - `size_ratio` & `parse_sec_per_page`：可通过 `--max-size-ratio` / `--max-parse-sec-per-page` 在 `--strict` 下强制体积与解析速度门禁。
 
 ---
@@ -95,3 +96,26 @@ fidelpdf qa sample.pdf --langs zh --max-pages 0 --provider openai --strict
 | **Case 5** | **带人像照栅格化简历（中译英）** | `fidelpdf translate resume.pdf --src zh --dst en -o resume_en.pdf` | 右侧窄角色栏向左借宽单行展示；信息块右界止步头像左侧不压图；分割线下方留白均匀 |
 | **Case 6** | **异常准入样本**（损坏 / 密码锁 / 权限锁 / 乱码页） | `fidelpdf inspect bad.pdf` 或 API 上传 | 损坏返 HTTP 400；打开密码返 HTTP 422；仅权限锁自动剥离并正常翻译；乱码页隔离锁定不崩坏整本 |
 | **Case 7** | **Web 活画布微调与三模态导出** | 工作台改字 → 拖拽框 → 锁定某块恢复原文 → 导出 | 改字调框 `<150ms` 重排；锁定块即刻还原原稿字体与底图；支持 `mono` / `dual_side` / `dual_alt` 下载 |
+
+
+---
+
+## 五、持久化译文库（`tm.sqlite`）回归与翻译质量自动评测
+
+为避免多次回归测试重复消耗大模型 Token，CLI / `corpus_gate.py` / `ab_benchmark.py` 默认将真实模型译文持久化至 `corpus/_cache/tm.sqlite`（支持 `--tm <path|none>` 与 `--cache-mode reuse|replay|strict`）：
+
+```bash
+# 1. 首次或增量跑真实文档（已翻块/术语/目录/缩句直接复用，仅增量调 LLM）
+.venv/bin/python scripts/corpus_gate.py --provider openai --max-pages 3 --cache-mode reuse
+
+# 2. 0-Token 冻结回归（调排版/擦除/写回后复验，任何未命中直接报错拦截）
+.venv/bin/python scripts/corpus_gate.py --provider openai --max-pages 3 --cache-mode replay
+
+# 3. L2 零 Token 译文质检（回退/回显/源语残留/KEEP/数字/术语一致率/标点 + HTML 报告）
+.venv/bin/python scripts/eval_translation.py --ir workspace/<job_id>/ir_zh.json
+
+# 4. 模型/版本 A/B 横评（L1 排版 + L2 质检 + L3 分层抽样盲评 + Token 账单）
+.venv/bin/python scripts/eval_translation.py --pdf corpus/01_tables_reports --lang zh --provider openai \
+  --model deepseek-v4.1-flash --model-b /Users/heyi/.cache/fidelpdf_models/Qwen3-8B-MLX-4bit \
+  --max-pages 3 --cache-mode reuse --judge
+```

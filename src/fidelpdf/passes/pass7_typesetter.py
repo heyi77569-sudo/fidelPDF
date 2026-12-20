@@ -287,7 +287,11 @@ def _wrap_and_measure(
     if not raw_atoms:
         return [""], [[""]], 0.0
 
-    max_w = max(max_width, font_size * 1.2)
+    is_free_cjk = blk.table_cell_ref is None and any(
+        "\u3040" <= ch <= "\u30ff" or "\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff"
+        for ch in text
+    )
+    max_w = max(max_width * (0.98 if is_free_cjk else 1.0), font_size * 1.2)
     if allow_word_break:
         atoms: list[tuple[str, str]] = []
         for kind, val in raw_atoms:
@@ -392,18 +396,95 @@ def wrap_block_lines(
 _SPAN_STYLE_CACHE: dict[tuple[str, bool, bool], FontSpec] = {}
 
 
+def _has_graphic_protected_tokens(protected_tokens: dict[str, Any]) -> bool:
+    return any(getattr(pt, "kind", "") in ("inline_formula", "superscript") for pt in (protected_tokens or {}).values())
+
+
+def project_spans_to_expanded(
+    text: str,
+    protected_tokens: dict[str, Any],
+    spans: list[dict[str, Any]],
+) -> tuple[str, list[tuple[int, int, bool, bool, list[int]]]]:
+    """Expand plain-text {{KEEP_n}} tokens and remap span [dst_start, dst_end) onto the expanded string."""
+    if not spans or not text or _has_graphic_protected_tokens(protected_tokens):
+        return text, []
+    if not protected_tokens:
+        expanded = text
+        pos_map: Optional[list[int]] = None
+    else:
+        parts: list[str] = []
+        pos_map = [0] * (len(text) + 1)
+        out_pos = 0
+        cursor = 0
+        for m in re.finditer(r"\{\{KEEP_\d+\}\}", text):
+            s, e = m.start(), m.end()
+            for idx in range(cursor, s):
+                pos_map[idx] = out_pos
+                parts.append(text[idx])
+                out_pos += 1
+            tok = m.group(0)
+            ptok = protected_tokens.get(tok)
+            rep = str(getattr(ptok, "text", tok)) if ptok is not None else tok
+            tok_out_start = out_pos
+            parts.append(rep)
+            out_pos += len(rep)
+            pos_map[s] = tok_out_start
+            for idx in range(s + 1, e):
+                pos_map[idx] = tok_out_start
+            cursor = e
+        for idx in range(cursor, len(text)):
+            pos_map[idx] = out_pos
+            parts.append(text[idx])
+            out_pos += 1
+        pos_map[len(text)] = out_pos
+        expanded = "".join(parts)
+
+    runs: list[tuple[int, int, bool, bool, list[int]]] = []
+    for sp in spans:
+        s = sp.get("dst_start")
+        e = sp.get("dst_end")
+        if s is None or e is None:
+            continue
+        try:
+            si, ei = int(s), int(e)
+        except (TypeError, ValueError):
+            return expanded, []
+        si = max(0, min(si, len(text)))
+        ei = max(0, min(ei, len(text)))
+        if pos_map is not None:
+            si, ei = pos_map[si], pos_map[ei]
+        si = max(0, min(si, len(expanded)))
+        ei = max(0, min(ei, len(expanded)))
+        if ei <= si:
+            continue
+        runs.append((si, ei, bool(sp.get("is_bold")), bool(sp.get("is_italic")), list(sp.get("color_rgb") or [])))
+    if not runs:
+        return expanded, []
+    runs.sort(key=lambda r: r[0])
+    prev_end = 0
+    for r in runs:
+        if r[0] < prev_end:
+            return expanded, []
+        prev_end = r[1]
+    return expanded, runs
+
+
 def span_style_runs(blk: BlockIR, text_len: int) -> list[tuple[int, int, bool, bool, list[int]]]:
     """Return usable (dst_start, dst_end, bold, italic, color_rgb) runs clipped to `text_len`.
 
     Only spans carrying a *valid* translated range participate. Spans left without a range are the
     block's default style, so they simply fall through to the main font/colour. Anything reversed or
     overlapping is discarded so the caller keeps the block's default main style.
-    Blocks with `{{KEEP_n}}` protected tokens are excluded: expansion shifts character offsets, and a
-    mis-mapped run would repaint the wrong words.
+    Blocks with plain-text `{{KEEP_n}}` tokens remap offsets through token expansion; blocks with
+    graphic `inline_formula`/`superscript` tokens are excluded.
     """
     spans = getattr(blk, "spans", None) or []
-    if not spans or blk.protected_tokens:
+    if not spans or _has_graphic_protected_tokens(blk.protected_tokens):
         return []
+    raw_text = blk.dst_text if blk.dst_text is not None else blk.src_text
+    if blk.protected_tokens and text_len != len(raw_text):
+        _exp, runs = project_spans_to_expanded(raw_text, blk.protected_tokens, spans)
+        return [(max(0, min(s, text_len)), max(0, min(e, text_len)), b, i, rgb) for s, e, b, i, rgb in runs if min(e, text_len) > max(0, min(s, text_len))]
     runs: list[tuple[int, int, bool, bool, list[int]]] = []
     for sp in spans:
         s = sp.get("dst_start")
@@ -498,11 +579,18 @@ def _wrap_spans(
     max_width: float,
 ) -> tuple[list[str], list[list[str]], float]:
     """Wrap a multi-style block, measuring each atom with the style of the characters it covers."""
-    runs = span_style_runs(blk, len(text))
+    if getattr(blk, "protected_tokens", None):
+        text, runs = project_spans_to_expanded(text, blk.protected_tokens, getattr(blk, "spans", None) or [])
+    else:
+        runs = span_style_runs(blk, len(text))
     if not runs or not text:
         return [], [], 0.0
     atoms = _iter_atoms_with_offsets(text)
-    max_w = max(max_width, font_size * 1.2)
+    is_free_cjk = blk.table_cell_ref is None and any(
+        "\u3040" <= ch <= "\u30ff" or "\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff"
+        for ch in text
+    )
+    max_w = max(max_width * (0.98 if is_free_cjk else 1.0), font_size * 1.2)
     space_w = _measure_atom_styled(blk, runs, " ", 0, font_size, letter_spacing_em)
 
     lines_tokens: list[list[tuple[str, int]]] = [[]]
@@ -676,7 +764,7 @@ def _fits_height(n_lines: int, fs: float, lh: float, max_h: float) -> bool:
     if n_lines <= 1:
         return fs <= max_h * 1.15
     total_h = fs + (n_lines - 1) * fs * lh
-    return total_h <= max_h * 1.05
+    return total_h <= max_h * 1.01
 
 
 def _fits_box(n_lines: int, max_line_w: float, fs: float, lh: float, box_w: float, box_h: float) -> bool:
@@ -1040,6 +1128,8 @@ def _commit_typeset(
     box_h_raw: float,
     max_h_cap: Optional[float] = None,
     warn: Optional[str] = None,
+    use_condensed: bool = False,
+    horiz_scale: float = 100.0,
 ) -> None:
     if max_lw + 2.0 > box_w and avail_w > box_w + 0.5:
         new_w = min(avail_w, max(box_w, max_lw + 2.0))
@@ -1055,6 +1145,8 @@ def _commit_typeset(
         lines=lines,
         line_tokens=tok_lines,
         warning=warn,
+        use_condensed=use_condensed,
+        horiz_scale=round(float(horiz_scale), 1),
     )
 
 
@@ -1230,6 +1322,8 @@ def _fit_single_block(
     borrow_h = max(box_h, borrow_cap) if can_borrow else box_h
     eff_w = avail_w if avail_w > box_w + 2.0 else box_w
     allow_break = max(borrow_h, clearance_h) >= orig_fs * 1.9
+    # In table cells, avoid mid-word breaks (e.g. "Gr / ade") until size/Tz compression is tried.
+    early_break = False if blk.table_cell_ref is not None else allow_break
 
     if blk.user_edited and blk.custom_font_size:
         lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, box_w, allow_word_break=allow_break)
@@ -1240,7 +1334,7 @@ def _fit_single_block(
     stage0_lhs = _script_leading_candidates(expanded_plain or text, orig_lh)
 
     # Stage 0: Exact original box
-    lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, box_w, allow_word_break=allow_break)
+    lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, box_w, allow_word_break=early_break)
     base_n_lines = len(lines)
     for lh in (stage0_lhs if base_n_lines >= 2 else [orig_lh]):
         if _fits_box(len(lines), max_lw, orig_fs, lh, box_w, box_h):
@@ -1249,7 +1343,7 @@ def _fit_single_block(
 
     # Stage 1: Safe horizontal expansion at original size & leading
     if eff_w > box_w + 2.0:
-        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=allow_break)
+        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=early_break)
         cand_lhs = stage0_lhs if len(lines) >= 2 else [orig_lh]
         for lh in cand_lhs:
             if _fits_box(len(lines), max_lw, orig_fs, lh, eff_w, box_h):
@@ -1304,7 +1398,7 @@ def _fit_single_block(
         reverse=True,
     )
     for lh in comfort_lhs:
-        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=allow_break)
+        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=early_break)
         if _fits_box(len(lines), max_lw, orig_fs, lh, eff_w, borrow_h):
             _commit_typeset(blk, orig_fs, lh, 0.0, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
             return
@@ -1314,7 +1408,7 @@ def _fit_single_block(
     if not is_inline_row_label:
         reflow_lhs = sorted({round(orig_lh, 3), round(min(orig_lh, 1.25), 3), round(min(orig_lh, 1.20), 3)}, reverse=True)
         for lh in reflow_lhs:
-            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=allow_break)
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, eff_w, allow_word_break=early_break)
             extra_h = (_needed_height(len(lines), orig_fs, lh) + 1.5) - box_h_raw
             if max_lw <= eff_w * 1.02 and 0.0 < extra_h <= max_push:
                 if _try_push_and_commit(page, blk, orig_fs, lh, 0.0, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, extra_h, min_gap):
@@ -1327,13 +1421,13 @@ def _fit_single_block(
     while fs >= gentle_floor - 1e-4:
         cur_fs = max(fs, gentle_floor)
         for lh, ls in ((min(orig_lh, 1.25), 0.0), (min(orig_lh, 1.20), 0.0), (min(orig_lh, 1.18), -0.01)):
-            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, ls, eff_w, allow_word_break=allow_break)
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, ls, eff_w, allow_word_break=early_break)
             if _fits_box(len(lines), max_lw, cur_fs, lh, eff_w, borrow_h):
                 _commit_typeset(blk, cur_fs, lh, ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
                 return
         if not is_inline_row_label and cur_fs >= orig_fs * 0.85 - 1e-4:
             lh_p = min(orig_lh, 1.20)
-            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, 0.0, eff_w, allow_word_break=allow_break)
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, 0.0, eff_w, allow_word_break=early_break)
             extra_h = (_needed_height(len(lines), cur_fs, lh_p) + 1.5) - box_h_raw
             if max_lw <= eff_w * 1.02 and 0.0 < extra_h <= max_push * 0.8:
                 if _try_push_and_commit(page, blk, cur_fs, lh_p, 0.0, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, extra_h, min_gap):
@@ -1342,24 +1436,81 @@ def _fit_single_block(
 
     # Stage 4b: Moderate shrink with gradual leading/tracking compression
     for lh, ls in ((1.12, -0.015), (1.05, -0.03)):
-        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, ls, eff_w, allow_word_break=allow_break)
+        lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, ls, eff_w, allow_word_break=early_break)
         if _fits_box(len(lines), max_lw, orig_fs, lh, eff_w, borrow_h):
             _commit_typeset(blk, orig_fs, lh, ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
             return
 
     best_fs, best_lh, best_ls = min_fs, 1.05, -0.03
-    best_lines, best_tok, best_lw = _wrap_and_measure(blk, spec, text, min_fs, -0.03, eff_w, allow_word_break=allow_break)
+    best_lines, best_tok, best_lw = _wrap_and_measure(blk, spec, text, min_fs, -0.03, eff_w, allow_word_break=early_break)
     fs = orig_fs * 0.92
     while fs >= min_fs - 1e-4:
         cur_fs = max(fs, min_fs)
         for lh, ls in ((1.15, -0.015), (1.10, -0.02), (1.05, -0.03)):
-            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, ls, eff_w, allow_word_break=allow_break)
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, cur_fs, ls, eff_w, allow_word_break=early_break)
             if _fits_box(len(lines), max_lw, cur_fs, lh, eff_w, borrow_h):
                 _commit_typeset(blk, cur_fs, lh, ls, lines, tok_lines, max_lw, box_w, avail_w, box_h_raw, max_h_cap=borrow_cap)
                 return
             if lh == 1.05 and ls == -0.03:
                 best_fs, best_lines, best_tok, best_lw = cur_fs, lines, tok_lines, max_lw
         fs -= max(orig_fs * 0.05, 0.3)
+
+    # Stage 4c (narrow Latin table cell): try a true condensed face and mild Tz (>= 78%)
+    # before resorting to mid-word breaks (e.g. "Gr / ade") or extreme shrinking.
+    use_cond = False
+    if blk.table_cell_ref is not None and detect_script(expanded_plain or text) == "latin":
+        narrow_spec = resolve_font(
+            blk.style.font_family,
+            blk.style.is_bold,
+            blk.style.is_italic,
+            expanded_plain or text,
+            condensed=True,
+        )
+        if (narrow_spec.path, narrow_spec.font_number) != (spec.path, spec.font_number):
+            # Pass 1: condensed face at natural width (Tz = 100%)
+            fs_c = orig_fs
+            while fs_c >= min_fs - 1e-4:
+                cur_fs = max(fs_c, min_fs)
+                for lh, ls in ((min(orig_lh, 1.20), 0.0), (1.08, -0.015), (1.05, -0.02)):
+                    lines_c, tok_c, lw_c = _wrap_and_measure(
+                        blk, narrow_spec, text, cur_fs, ls, eff_w, allow_word_break=False
+                    )
+                    if _fits_box(len(lines_c), lw_c, cur_fs, lh, eff_w, borrow_h):
+                        _commit_typeset(
+                            blk, cur_fs, lh, ls, lines_c, tok_c, lw_c, box_w, avail_w, box_h_raw,
+                            max_h_cap=borrow_cap, use_condensed=True, horiz_scale=100.0,
+                        )
+                        return
+                fs_c -= max(orig_fs * 0.05, 0.3)
+            # Pass 2: condensed face with mild Tz (>= 78%)
+            mild_w = eff_w / 0.78
+            fs_c = orig_fs
+            while fs_c >= min_fs - 1e-4:
+                cur_fs = max(fs_c, min_fs)
+                for lh, ls in ((min(orig_lh, 1.18), 0.0), (1.05, -0.02)):
+                    lines_c, tok_c, lw_c = _wrap_and_measure(
+                        blk, narrow_spec, text, cur_fs, ls, mild_w, allow_word_break=False
+                    )
+                    if _fits_box(len(lines_c), lw_c, cur_fs, lh, mild_w, borrow_h):
+                        hz = round(max(78.0, min(100.0, (eff_w / max(lw_c, 1e-3)) * 98.0)), 1) if lw_c > eff_w * 1.005 else 100.0
+                        _commit_typeset(
+                            blk, cur_fs, lh, ls, lines_c, tok_c, lw_c, box_w, avail_w, box_h_raw,
+                            max_h_cap=borrow_cap, use_condensed=True, horiz_scale=hz,
+                        )
+                        return
+                    if lh == 1.05 and ls == -0.02:
+                        best_fs, best_lh, best_ls = cur_fs, lh, ls
+                        best_lines, best_tok, best_lw = lines_c, tok_c, lw_c
+                fs_c -= max(orig_fs * 0.05, 0.3)
+            spec = narrow_spec
+            use_cond = True
+        elif _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w / 0.78, borrow_h):
+            hz = round(max(78.0, min(100.0, (eff_w / max(best_lw, 1e-3)) * 98.0)), 1) if best_lw > eff_w * 1.005 else 100.0
+            _commit_typeset(
+                blk, best_fs, best_lh, best_ls, best_lines, best_tok, best_lw, box_w, avail_w, box_h_raw,
+                max_h_cap=borrow_cap, use_condensed=False, horiz_scale=hz,
+            )
+            return
 
     # Stage 5 (Tier 4): optional LLM shortening when still overflowing > 10%
     fit_h = max(box_h, borrow_h)
@@ -1391,21 +1542,31 @@ def _fit_single_block(
         # The anti-overlap fallback must not undercut the readability floor `min_fs` that
         # every earlier stage respects. It used to hard-code 4.0pt, so a cell that no stage
         # could fit ended up at 4.0-5.0pt while its neighbours stayed at 10pt.
-        hard_floor = max(min_fs, 4.0)
-        if not _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w, avail_clear) and best_fs > hard_floor:
+        # Exception (D11): if a table cell still exceeds Pass 9's 70% Tz width capacity,
+        # step down to 4.5pt so text never punches through adjacent table columns.
+        tz_cap_w = eff_w * 1.38 if blk.table_cell_ref is not None else eff_w
+        hard_floor = max(4.5, min(min_fs, orig_fs * 0.45)) if (blk.table_cell_ref is not None and best_lw > tz_cap_w) else max(min_fs, 4.0)
+        needs_w_fit = blk.table_cell_ref is not None and best_lw > tz_cap_w
+        if (not _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w, avail_clear) or needs_w_fit) and best_fs > hard_floor:
             cur_fs = max(hard_floor, best_fs - max(best_fs * 0.08, 0.3))
             while cur_fs >= hard_floor - 1e-4:
                 t_fs = max(hard_floor, cur_fs)
                 lines_e, tok_e, lw_e = _wrap_and_measure(blk, spec, text, t_fs, -0.035, eff_w, allow_word_break=allow_break)
                 best_fs, best_lh, best_ls, best_lines, best_tok, best_lw = t_fs, 1.02, -0.035, lines_e, tok_e, lw_e
-                if _fits_box(len(lines_e), lw_e, t_fs, 1.02, eff_w, avail_clear) or t_fs <= hard_floor + 1e-4:
+                if (_fits_box(len(lines_e), lw_e, t_fs, 1.02, eff_w, avail_clear) and lw_e <= tz_cap_w) or t_fs <= hard_floor + 1e-4:
                     break
                 cur_fs -= max(orig_fs * 0.06, 0.35)
         warn = WARN_OVERFLOW
         if WARN_OVERFLOW not in blk.warnings:
             blk.warnings.append(WARN_OVERFLOW)
 
-    _commit_typeset(blk, best_fs, best_lh, best_ls, best_lines, best_tok, best_lw, box_w, avail_w, box_h_raw, warn=warn)
+    final_hz = 100.0
+    if blk.table_cell_ref is not None and best_lw > eff_w * 1.005 and eff_w > 0:
+        final_hz = round(max(55.0, min(100.0, (eff_w / best_lw) * 98.0)), 1)
+    _commit_typeset(
+        blk, best_fs, best_lh, best_ls, best_lines, best_tok, best_lw, box_w, avail_w, box_h_raw,
+        warn=warn, use_condensed=use_cond, horiz_scale=final_hz,
+    )
 
 
 def typeset_page(
@@ -1465,7 +1626,13 @@ def typeset_page(
         # size that cell needs, so a numbered list (eight note lines in a merged cell) is
         # evenly set instead of mixing 6.9pt and 9pt down the list.
         cell_fs: dict[str, float] = {}
+        hetero_cells: set[str] = set()
         for cid, group in per_cell.items():
+            if len(group) >= 2:
+                orig_sizes = [max(b.style.font_size, 4.0) for b in group]
+                if max(orig_sizes) / min(orig_sizes) > 1.45:
+                    hetero_cells.add(cid)
+                    continue
             sizes = [b.typeset_result.fitted_font_size for b in group if b.typeset_result]
             if sizes:
                 cell_fs[cid] = min(sizes)
@@ -1488,6 +1655,8 @@ def typeset_page(
             orig_fs = statistics.median([max(b.style.font_size, 4.0) for b in blks])
             row_fs = max(row_fs, max(orig_fs * 0.65, min(6.0, orig_fs)))
         for cid, group in per_cell.items():
+            if cid in hetero_cells:
+                continue
             # A multi-paragraph cell keeps its own (tighter) target; raising it to the row
             # median would re-wrap its paragraphs into overflow.
             target = cell_fs[cid] if len(group) > 1 or row_fs is None else row_fs
@@ -1498,13 +1667,15 @@ def typeset_page(
                     continue
                 txt = b.dst_text if b.dst_text is not None else b.src_text
                 plain = "".join(v for k, v in expand_display_tokens(b, txt) if k == "text")
-                spec = resolve_font(b.style.font_family, b.style.is_bold, b.style.is_italic, plain or txt)
+                use_c = bool(b.typeset_result.use_condensed)
+                spec = resolve_font(b.style.font_family, b.style.is_bold, b.style.is_italic, plain or txt, condensed=use_c)
                 bw = max(b.layout_bbox[2] - b.layout_bbox[0], 10.0)
                 ls = b.typeset_result.letter_spacing
-                lines, tok_lines = wrap_block_lines(b, spec, txt, target, ls, bw)
+                lines, tok_lines, max_lw = _wrap_and_measure(b, spec, txt, target, ls, bw, allow_word_break=False)
                 box_h = max(b.layout_bbox[3] - b.layout_bbox[1], 4.0)
                 needed_h = _needed_height(len(lines), target, max(b.style.line_height, 1.05))
-                if needed_h > box_h * 1.05 and b.typeset_result.fitted_font_size < target:
+                w_cap = bw * (1.0 / 0.78 if use_c else 1.02)
+                if (needed_h > box_h * 1.05 or max_lw > w_cap) and b.typeset_result.fitted_font_size < target:
                     # Raising this cell to the row size would push its text into the row
                     # below. Evenness is worth a lot, but never at the cost of overlapping
                     # rows, so this cell keeps the smaller size it actually fitted at.
@@ -1514,6 +1685,9 @@ def typeset_page(
                 b.typeset_result.fitted_font_size = round(target, 2)
                 b.typeset_result.lines = lines
                 b.typeset_result.line_tokens = tok_lines
+                b.typeset_result.horiz_scale = (
+                    round(max(55.0, min(100.0, (bw / max_lw) * 98.0)), 1) if max_lw > bw * 1.005 else 100.0
+                )
                 # A cell that no longer fits at the row size is reported, not silently
                 # absorbed: the QA gate counts these and a reviewer can widen the column.
                 if needed_h > box_h * 1.05:

@@ -347,6 +347,7 @@ def _collapse_thin_gaps(coords: list[float], min_gap: float) -> list[float]:
 def _detect_table_grids(
     page_index: int,
     vectors: list[VectorSegment],
+    page_size: Optional[tuple[float, float]] = None,
 ) -> tuple[list[TableGrid], list[tuple[float, float, float, float]]]:
     """Detect true multi-column/multi-row tables (>=2x2) and single-column framed boxes."""
     h_segs = [v for v in vectors if v.orientation == "H" and (v.x1 - v.x0) >= 20.0]
@@ -400,6 +401,18 @@ def _detect_table_grids(
                 for c in range(cols):
                     frame_boxes.append((xs[c], ys[r], xs[c + 1], ys[r + 1]))
             continue
+        # Giant 2x2 / 2x1-like packaging/bleed panels are layout frames, not data tables
+        if rows <= 2 and cols <= 2:
+            max_cw = max(xs[c + 1] - xs[c] for c in range(cols))
+            max_ch = max(ys[r + 1] - ys[r] for r in range(rows))
+            is_giant = max_cw >= 260.0 and max_ch >= 260.0
+            if page_size and page_size[0] > 0 and page_size[1] > 0:
+                is_giant = is_giant or (max_cw >= page_size[0] * 0.35 and max_ch >= page_size[1] * 0.45)
+            if is_giant:
+                for r in range(rows):
+                    for c in range(cols):
+                        frame_boxes.append((xs[c], ys[r], xs[c + 1], ys[r + 1]))
+                continue
         tbl_id = f"p{page_index}_tbl{len(grids) + 1}"
         cells: list[TableCell] = []
 
@@ -422,6 +435,10 @@ def _detect_table_grids(
                 c_end = c
                 while c_end + 1 < cols and not _v_rule_present(xs[c_end + 1], ys[r], ys[r + 1]):
                     c_end += 1
+                cell_w = xs[c_end + 1] - xs[c]
+                cell_h = ys[r + 1] - ys[r]
+                px = round(min(5.0, max(1.5, cell_w * 0.06)), 2)
+                py = round(min(3.0, max(1.0, cell_h * 0.08)), 2)
                 cells.append(
                     TableCell(
                         cell_id=f"{tbl_id}_r{r}_c{c}",
@@ -434,7 +451,7 @@ def _detect_table_grids(
                             round(xs[c_end + 1], 2),
                             round(ys[r + 1], 2),
                         ],
-                        padding=[3.0, 5.0, 3.0, 5.0],
+                        padding=[py, px, py, px],
                     )
                 )
                 c = c_end + 1
@@ -699,6 +716,20 @@ def _infer_align(lines: list[_TextLine], col_x0: float, col_x1: float) -> str:
         return "center"
     if right_margin <= 8.0 and left_margin > col_w * 0.20:
         return "right"
+    if len(lines) >= 2:
+        ws = [ln.bbox[2] - ln.bbox[0] for ln in lines]
+        cxs = [(ln.bbox[0] + ln.bbox[2]) * 0.5 for ln in lines]
+        x0s = [ln.bbox[0] for ln in lines]
+        max_w = max(ws)
+        min_w = min(ws)
+        med_cx = statistics.median(cxs)
+        if (
+            max_w > 0
+            and min_w <= max_w * 0.80
+            and max(abs(c - med_cx) for c in cxs) <= max_w * 0.08
+            and (max(x0s) - min(x0s)) >= max_w * 0.10
+        ):
+            return "center"
     return "left"
 
 
@@ -1445,6 +1476,8 @@ def cluster_lines_into_blocks(
             )
 
     blocks = _absorb_fragment_blocks(page_index, blocks, line_map, median_fs)
+    if page_w > 0:
+        _detect_centered_titles(blocks, page_w)
     blocks = sort_blocks_xy_order(blocks, median_fs)
     _resolve_block_overlaps(blocks)
     for idx, b in enumerate(blocks):
@@ -1497,6 +1530,44 @@ def _absorb_fragment_blocks(
     return out
 
 
+def _detect_centered_titles(blocks: list[BlockIR], page_w: float) -> None:
+    """Center standalone cover/section titles whose bbox sits squarely on the page centerline."""
+    if page_w <= 0:
+        return
+    pcx = page_w * 0.5
+    for b in blocks:
+        if b.locked or b.table_cell_ref is not None or b.style.align != "left":
+            continue
+        bx0, by0, bx1, by1 = b.src_bbox
+        bw = bx1 - bx0
+        bh = by1 - by0
+        if bw <= 0 or bw >= page_w * 0.85:
+            continue
+        if abs((bx0 + bx1) * 0.5 - pcx) > page_w * 0.05:
+            continue
+        has_y_sibling = any(
+            o is not b
+            and (min(by1, o.src_bbox[3]) - max(by0, o.src_bbox[1])) > min(bh, max(o.src_bbox[3] - o.src_bbox[1], 1.0)) * 0.35
+            for o in blocks
+        )
+        if has_y_sibling:
+            continue
+        txt = (b.raw_src_text or "").strip()
+        if not txt:
+            continue
+        fs = max(b.style.font_size, 1.0)
+        is_title = b.block_type in ("title", "header") and len(txt) <= 60
+        is_short_standalone = (
+            bh <= fs * 2.2
+            and len(txt) <= 40
+            and not txt.endswith((".", "。"))
+        )
+        if is_title or is_short_standalone:
+            b.style.align = "center"
+            if b.block_type in ("title", "header") and bh > fs * 1.6:
+                b.style.valign = "middle"
+
+
 def rebuild_page_blocks(
     page_index: int,
     chars: list[CharMap],
@@ -1506,7 +1577,7 @@ def rebuild_page_blocks(
     page_size: Optional[tuple[float, float]] = None,
 ) -> tuple[list[TableGrid], list[BlockIR]]:
     """Run Pass 3 on a single page: vector tables, optional vision fusion, XY-Cut order, merge."""
-    grids, frame_boxes = _detect_table_grids(page_index, vectors)
+    grids, frame_boxes = _detect_table_grids(page_index, vectors, page_size=page_size)
     grid_v_divs = [(v.x0, v.y0, v.y1) for v in vectors if v.orientation == "V" and (v.y1 - v.y0) >= 12.0]
     vert_chars = [c for c in chars if getattr(c, "is_vertical", False)]
     horiz_chars = [c for c in chars if not getattr(c, "is_vertical", False)]
@@ -1647,6 +1718,8 @@ def rebuild_page_blocks(
 
     blocks = _absorb_fragment_blocks(page_index, blocks, line_map, median_fs)
     _detect_and_expand_right_aligned_columns(blocks)
+    if page_size and page_size[0] > 0:
+        _detect_centered_titles(blocks, page_size[0])
     blocks = _merge_duplicate_blocks(blocks)
     blocks = _merge_intertwined_fragments(blocks)
     _resolve_block_overlaps(blocks)

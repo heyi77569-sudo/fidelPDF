@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Optional
 
+import pikepdf
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_raw
 from pydantic import BaseModel, Field
@@ -13,6 +15,7 @@ from fidelpdf.errors import WARN_OVERFLOW, WARN_TRANSLATE_FALLBACK
 from fidelpdf.fonts.resolver import resolve_font
 from fidelpdf.geometry import pdf_to_visual_bbox
 from fidelpdf.ir.schema import IRDocument, PageIR
+from fidelpdf.passes.outlined_ink import ink_erase_gate_pages
 from fidelpdf.passes.pass7_typesetter import _wrap_and_measure, expand_display_tokens
 from fidelpdf.pdfium_guard import PDFIUM_LOCK
 
@@ -29,6 +32,11 @@ class PageQAMetrics(BaseModel):
     overflow_blocks: int = 0
     fallback_blocks: int = 0
     min_font_scale: float = 1.0
+    # Pixel-level ghost gate: blocks whose ink did not move between source and clean base.
+    ink_stalled_blocks: int = 0
+    ink_blocks_checked: int = 0
+    # Missing-glyph (.notdef / <0000>) count emitted by /FidelF* overlay runs.
+    tofu_glyphs: int = 0
 
 
 class DocQAReport(BaseModel):
@@ -42,6 +50,11 @@ class DocQAReport(BaseModel):
     total_width_oob: int = 0
     total_overflow_blocks: int = 0
     total_fallback_blocks: int = 0
+    # Outlined-copy (vector glyph) residual blocks found by the pixel gate; independent of the
+    # text-layer ghost count above, which is blind to non-painting text layers.
+    total_ink_stalled_blocks: int = 0
+    ink_stalled_pages: int = 0
+    total_tofu_glyphs: int = 0
     # 源稿**自身**就有的缺陷。真实语料里有排版本就重叠的原件
     # （`sgs_sds_cr_target_en_de_dual_side.pdf` 源稿自身 1,634 处碰撞，翻译后反而只有
     # 703 处）。把它们算成翻译缺陷会让门禁对「原稿坏」的文档永远报警，也会让 A/B 报告
@@ -180,9 +193,15 @@ def _count_width_oob(page: PageIR) -> int:
         if not txt or not txt.strip():
             continue
         plain = "".join(v for k, v in expand_display_tokens(blk, txt) if k == "text")
-        spec = resolve_font(blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain or txt)
-        box_w = max(blk.layout_bbox[2] - blk.layout_bbox[0], 10.0)
         tr = blk.typeset_result
+        spec = resolve_font(
+            blk.style.font_family,
+            blk.style.is_bold,
+            blk.style.is_italic,
+            plain or txt,
+            condensed=bool(getattr(tr, "use_condensed", False)),
+        )
+        box_w = max(blk.layout_bbox[2] - blk.layout_bbox[0], 10.0)
         _, _, max_lw = _wrap_and_measure(
             blk,
             spec,
@@ -192,9 +211,57 @@ def _count_width_oob(page: PageIR) -> int:
             box_w,
             allow_word_break=True,
         )
-        if max_lw > box_w * 1.03 + 2.0:
+        eff_lw = max_lw * (float(getattr(tr, "horiz_scale", 100.0) or 100.0) / 100.0)
+        if eff_lw > box_w * 1.03 + 2.0:
             oob += 1
     return oob
+
+
+_FIDEL_TOFU_RUN_RE = re.compile(rb"/FidelF\d+\s+1\s+Tf\b.*?\[(.*?)\]\s*TJ", re.S)
+
+
+def _count_tofu_glyphs_per_page(output_pdf: Path | str, page_indices: list[int]) -> dict[int, int]:
+    """Count <0000> (.notdef) glyph IDs emitted by FidelPDF's /FidelF* overlay fonts."""
+    out: dict[int, int] = {p: 0 for p in page_indices}
+    try:
+        pdf = pikepdf.open(str(output_pdf))
+    except Exception:
+        return out
+
+    def _scan_stream(raw: bytes) -> int:
+        if b"/FidelF" not in raw or b"<0000>" not in raw:
+            return 0
+        cnt = 0
+        for m in _FIDEL_TOFU_RUN_RE.finditer(raw):
+            cnt += m.group(1).count(b"<0000>")
+        return cnt
+
+    try:
+        for p_idx in page_indices:
+            if p_idx < 0 or p_idx >= len(pdf.pages):
+                continue
+            page = pdf.pages[p_idx]
+            cnt = 0
+            contents = page.get("/Contents")
+            streams = list(contents) if isinstance(contents, pikepdf.Array) else ([contents] if contents else [])
+            for st in streams:
+                try:
+                    cnt += _scan_stream(st.read_bytes())
+                except Exception:
+                    pass
+            res = page.get("/Resources")
+            xobjs = res.get("/XObject") if isinstance(res, pikepdf.Dictionary) else None
+            if isinstance(xobjs, pikepdf.Dictionary):
+                for xv in xobjs.values():
+                    try:
+                        if isinstance(xv, pikepdf.Stream) and xv.get("/Subtype") == pikepdf.Name("/Form"):
+                            cnt += _scan_stream(xv.read_bytes())
+                    except Exception:
+                        pass
+            out[p_idx] = cnt
+    finally:
+        pdf.close()
+    return out
 
 
 def evaluate_rendered_pdf(
@@ -219,10 +286,20 @@ def evaluate_rendered_pdf(
     # 源稿基线：同一套碰撞判据跑在原始 PDF 上，得到「原件本来就坏多少」。
     src_chars = _extract_charboxes(Path(source_pdf), crop_rot) if eval_pages else {}
 
+    # Pixel gate: runs on source vs clean_base before any translation overlay, for native pages
+    # that Pass 5 marked as artwork-encoded copy (outlined_ink report present). Pages without the
+    # report were never candidates, so there is nothing to prove for them here.
+    vec_pages = [p for p in eval_pages if p.preflight.route_channel == "native_vector" and p.outlined_ink is not None]
+    ink_gates = ink_erase_gate_pages(source_pdf, clean_base_pdf, vec_pages) if vec_pages else {}
+    tofu_counts = _count_tofu_glyphs_per_page(output_pdf, [p.page_index for p in eval_pages]) if eval_pages else {}
+
     metrics: list[PageQAMetrics] = []
     min_scale_all = 1.0
     for p in eval_pages:
         ghosts = _count_ghost_chars(clean_chars.get(p.page_index, []), p) if p.preflight.route_channel == "native_vector" else 0
+        gate_effect = ink_gates.get(p.page_index)
+        ink_stalled = len(gate_effect["stalled_blocks"]) if gate_effect else 0
+        ink_checked = int(gate_effect["blocks_evaluated"]) if gate_effect else 0
         box_ov = _count_layout_overlaps(p)
         ren_col = _count_rendered_collisions(out_chars.get(p.page_index, []), p)
         w_oob = _count_width_oob(p)
@@ -249,6 +326,9 @@ def evaluate_rendered_pdf(
                 overflow_blocks=ov_blks,
                 fallback_blocks=fb_blks,
                 min_font_scale=p_min_scale,
+                ink_stalled_blocks=ink_stalled,
+                ink_blocks_checked=ink_checked,
+                tofu_glyphs=tofu_counts.get(p.page_index, 0),
             )
         )
 
@@ -261,6 +341,7 @@ def evaluate_rendered_pdf(
     tot_fb = sum(m.fallback_blocks for m in metrics)
     tot_oob = sum(m.width_oob_blocks for m in metrics)
     tot_ren = sum(m.rendered_glyph_collisions for m in metrics)
+    tot_tofu = sum(m.tofu_glyphs for m in metrics)
 
     # Global type-scale telemetry: within-group size variance must be 0 by construction.
     group_sizes: dict[str, list[float]] = {}
@@ -306,6 +387,9 @@ def evaluate_rendered_pdf(
         total_width_oob=tot_oob,
         total_overflow_blocks=sum(m.overflow_blocks for m in metrics),
         total_fallback_blocks=tot_fb,
+        total_ink_stalled_blocks=sum(m.ink_stalled_blocks for m in metrics),
+        ink_stalled_pages=sum(1 for m in metrics if m.ink_stalled_blocks > 0),
+        total_tofu_glyphs=tot_tofu,
         source_rendered_collisions=src_collisions,
         source_width_oob=src_oob,
         min_font_scale=round(min_scale_all, 3),
@@ -316,6 +400,13 @@ def evaluate_rendered_pdf(
         source_size_bytes=src_bytes,
         output_size_bytes=out_bytes,
         size_ratio=round(out_bytes / max(src_bytes, 1), 3),
-        passed=(tot_ghosts == 0 and tot_fb == 0 and tot_oob == 0 and tot_ren == 0),
+        passed=(
+            tot_ghosts == 0
+            and tot_fb == 0
+            and tot_oob == 0
+            and tot_ren == 0
+            and tot_tofu == 0
+            and all(m.ink_stalled_blocks == 0 for m in metrics)
+        ),
         pages=metrics,
     )

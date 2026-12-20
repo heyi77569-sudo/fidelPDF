@@ -119,6 +119,32 @@ _CANDIDATES: dict[tuple[str, bool, bool, str], list[tuple[str, int]]] = {
     ],
 }
 
+_CONDENSED_CANDIDATES: dict[tuple[bool, bool], list[tuple[str, int]]] = {
+    (False, False): [
+        ("/System/Library/Fonts/Supplemental/Arial Narrow.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation/LiberationSansNarrow-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/roboto/RobotoCondensed-Regular.ttf", 0),
+        ("/usr/share/fonts/truetype/noto/NotoSansCondensed-Regular.ttf", 0),
+        ("C:/Windows/Fonts/ARIALN.TTF", 0),
+    ],
+    (True, False): [
+        ("/System/Library/Fonts/Supplemental/Arial Narrow Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation/LiberationSansNarrow-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/roboto/RobotoCondensed-Bold.ttf", 0),
+        ("C:/Windows/Fonts/ARIALNB.TTF", 0),
+    ],
+    (False, True): [
+        ("/System/Library/Fonts/Supplemental/Arial Narrow Italic.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation/LiberationSansNarrow-Italic.ttf", 0),
+        ("C:/Windows/Fonts/ARIALNI.TTF", 0),
+    ],
+    (True, True): [
+        ("/System/Library/Fonts/Supplemental/Arial Narrow Bold Italic.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation/LiberationSansNarrow-BoldItalic.ttf", 0),
+        ("C:/Windows/Fonts/ARIALNBI.TTF", 0),
+    ],
+}
+
 _UNIVERSAL_FALLBACKS = [
     ("/Library/Fonts/Arial Unicode.ttf", 0),
     ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
@@ -170,6 +196,7 @@ def resolve_font(
     is_italic: bool = False,
     text: str = "",
     extra_dirs: Optional[list[Path]] = None,
+    condensed: bool = False,
 ) -> FontSpec:
     """Resolve a verified glyf TrueType font covering characters in `text`."""
     script = detect_script(text)
@@ -182,6 +209,9 @@ def resolve_font(
             if d.is_dir():
                 for fp in sorted(d.glob("*.ttf")) + sorted(d.glob("*.ttc")):
                     candidates.append((str(fp), 0))
+    if condensed and script == "latin":
+        for ckey in ((is_bold, is_italic), (is_bold, False), (False, False)):
+            candidates.extend(_CONDENSED_CANDIDATES.get(ckey, ()))
     for key in [
         (fam, is_bold, is_italic, script),
         (fam, is_bold, False, script),

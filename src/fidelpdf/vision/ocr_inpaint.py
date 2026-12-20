@@ -352,6 +352,7 @@ def extract_red_seal_overlay(
 # ---------------------------------------------------------------------------
 
 _PHOTO_CLEAN_P75 = 235.0
+_PHOTO_UNIFORM_MIN_P75 = 145.0
 _PHOTO_CLEAN_SPREAD = 22.0
 _PHOTO_CLEAN_BLOCK_STD = 12.0
 _PHOTO_CLEAN_ANGLE = 0.7
@@ -573,6 +574,30 @@ def dewarp_photo_quad(pil_img: Image.Image) -> tuple[Image.Image, bool]:
     return Image.fromarray(warped), True
 
 
+def _border_luma_stats(gray: np.ndarray) -> tuple[float, float, float]:
+    """Sample 12 segments along the 4 outer 4% margins (p80 each) to detect real illumination gradients."""
+    h, w = gray.shape[:2]
+    m = max(6, int(round(min(h, w) * 0.04)))
+    vals: list[float] = []
+    for i in range(3):
+        x0, x1 = int(i * w / 3), int((i + 1) * w / 3)
+        y0, y1 = int(i * h / 3), int((i + 1) * h / 3)
+        vals.append(float(np.percentile(gray[:m, x0:x1], 80)))
+        vals.append(float(np.percentile(gray[h - m :, x0:x1], 80)))
+        vals.append(float(np.percentile(gray[y0:y1, :m], 80)))
+        vals.append(float(np.percentile(gray[y0:y1, w - m :], 80)))
+    arr = np.asarray(vals, dtype=np.float32)
+    return float(np.std(arr)), float(np.percentile(arr, 85) - np.percentile(arr, 15)), float(np.median(arr))
+
+
+def ocr_render_scale(page_w: float, page_h: float) -> float:
+    """Choose a raster render scale that keeps A4/A3 crisp (2.0) without bloating 300-DPI-as-pt scans."""
+    longest = max(float(page_w), float(page_h), 1.0)
+    if longest <= 1200.0:
+        return 2.0
+    return round(max(0.75, min(2.0, 2400.0 / longest)), 4)
+
+
 def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
     """Dewarp, deskew, and deshadow a phone photo; clean scans pass straight through."""
     if os.getenv("FIDELPDF_PHOTO_PREPROCESS", "1") == "0":
@@ -589,16 +614,24 @@ def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
 
     gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
     step = max(1.0, float(max(h, w)) / 640.0)
-    thumb = cv2.resize(gray, (max(8, int(round(w / step))), max(8, int(round(h / step))))) if step > 1.0 else gray
+    tw, th = max(8, int(round(w / step))), max(8, int(round(h / step)))
+    thumb = cv2.resize(gray, (tw, th)) if step > 1.0 else gray
+    rgb_thumb = cv2.resize(arr, (tw, th), interpolation=cv2.INTER_AREA) if step > 1.0 else arr
+    hsv_thumb = cv2.cvtColor(rgb_thumb, cv2.COLOR_RGB2HSV)
+    sat_frac = float(np.mean(hsv_thumb[:, :, 1] > 45))
     p25, p75, block_std = _block_luma_stats(thumb)
+    border_std, _border_spr, border_med = _border_luma_stats(thumb)
     angle = estimate_skew_angle(thumb)
 
-    clean_scan = (
-        not did_dewarp
-        and p75 >= _PHOTO_CLEAN_P75
-        and (p75 - p25) <= _PHOTO_CLEAN_SPREAD
-        and block_std <= _PHOTO_CLEAN_BLOCK_STD
-        and (angle is None or abs(angle) < _PHOTO_CLEAN_ANGLE)
+    is_flat_unskewed = not did_dewarp and (angle is None or abs(angle) < _PHOTO_CLEAN_ANGLE)
+    clean_scan = is_flat_unskewed and (
+        (
+            p75 >= _PHOTO_UNIFORM_MIN_P75
+            and (p75 - p25) <= _PHOTO_CLEAN_SPREAD
+            and block_std <= _PHOTO_CLEAN_BLOCK_STD
+        )
+        or (border_std <= 12.0 and border_med >= _PHOTO_UNIFORM_MIN_P75)
+        or sat_frac >= 0.12
     )
     if clean_scan:
         return pil_img, 0.0
@@ -617,7 +650,13 @@ def preprocess_photo_image(pil_img: Image.Image) -> tuple[Image.Image, float]:
         )
         applied = float(angle)
 
-    if block_std > _PHOTO_CLEAN_BLOCK_STD or p75 < _PHOTO_DESHADOW_P75:
+    skip_deshadow_color = is_flat_unskewed and sat_frac >= 0.12
+    if not skip_deshadow_color and (
+        border_std > 12.0
+        or block_std > _PHOTO_CLEAN_BLOCK_STD
+        or (p75 - p25) > _PHOTO_CLEAN_SPREAD
+        or p75 < _PHOTO_UNIFORM_MIN_P75
+    ):
         lab = cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
         l_norm, _gain = _normalized_luma(l_ch)
@@ -671,14 +710,21 @@ def _estimate_fg_bg_rgb(
     bg_rgb = (int(round(bg_med[0])), int(round(bg_med[1])), int(round(bg_med[2])))
 
     dist2 = np.sum((core - bg_med) ** 2, axis=1)
-    thresh = float(np.percentile(dist2, 85))
-    if thresh < 400.0:
+    min_ink_hi = max(6, int(len(core) * 0.01))
+    min_ink_lo = max(6, int(len(core) * 0.008))
+    ink_mask = dist2 >= 400.0
+    if int(np.sum(ink_mask)) < min_ink_hi:
+        ink_mask = dist2 >= 225.0
+    if int(np.sum(ink_mask)) < min_ink_lo:
         # Flat patch without distinct strokes: pick contrasting fallback
         lum = (bg_rgb[0] + bg_rgb[1] + bg_rgb[2]) / 3.0
         fg_rgb = (255, 255, 255) if lum < 128.0 else (0, 0, 0)
         return fg_rgb, bg_rgb
-    fg_px = core[dist2 >= thresh]
-    fg_med = np.median(fg_px, axis=0)
+    ink_px = core[ink_mask]
+    ink_d2 = dist2[ink_mask]
+    core_cut = float(np.percentile(ink_d2, 50))
+    core_strokes = ink_px[ink_d2 >= core_cut]
+    fg_med = np.median(core_strokes if core_strokes.size else ink_px, axis=0)
     fg_rgb = (int(round(fg_med[0])), int(round(fg_med[1])), int(round(fg_med[2])))
     return fg_rgb, bg_rgb
 
@@ -1036,6 +1082,7 @@ def extract_ocr_blocks_from_pil(
     from fidelpdf.passes.pass3_layout import _TextLine, cluster_lines_into_blocks
 
     cands: list[dict[str, Any]] = []
+    max_fs = round(max(72.0, float(page_h) * 0.16), 2)
     for i, (quad, txt) in enumerate(zip(boxes, txts)):
         sc = float(scores[i]) if scores is not None and i < len(scores) else 1.0
         clean = str(txt or "").strip()
@@ -1054,7 +1101,7 @@ def extract_ocr_blocks_from_pil(
             continue
         h_true = _quad_line_height(quad, sx, sy, vh)
         h_cal = _estimate_ink_height_pt(rgb_arr, px0, py0, px1, py1, sy, h_true)
-        fs = round(max(6.0, min(h_cal * 0.76, 48.0)), 2)
+        fs = round(max(6.0, min(h_cal * 0.76, max_fs)), 2)
         fg_rgb, bg_rgb = _estimate_fg_bg_rgb(rgb_arr, px0, py0, px1, py1)
         cands.append(
             {
@@ -1105,7 +1152,7 @@ def extract_ocr_blocks_from_pil(
         ocr_lines.append(ln)
 
     blocks: list[BlockIR] = []
-    median_fs = round(max(6.0, min(page_med_h * 0.76, 48.0)), 2)
+    median_fs = round(max(6.0, min(page_med_h * 0.76, max_fs)), 2)
     if ocr_lines:
         _harmonize_ocr_font_sizes(ocr_lines)
         median_fs = statistics.median(ln.font_size for ln in ocr_lines)
@@ -1307,14 +1354,55 @@ def inpaint_page_image(
         if sub.size > 0:
             bg_med, bg_frac = _dominant_bg_color(sub.reshape(-1, 3))
         sub_d = np.sqrt(np.sum((sub - bg_med) ** 2, axis=2)) if sub.size > 0 else d[ty0:ty1, tx0:tx1]
-        if bg_frac >= 0.30:
-            bgr[y0 + ty0 : y0 + ty1, x0 + tx0 : x0 + tx1] = np.clip(np.round(bg_med), 0, 255).astype(np.uint8)
+        ry0, ry1, rx0, rx1 = y0 + ty0, y0 + ty1, x0 + tx0, x0 + tx1
+        if bg_frac >= 0.30 and sub.size > 0:
+            # Sample a 3px outer border ring around the box so local paper tone/grain matches seamlessly.
+            oy0, oy1 = max(0, ry0 - 3), min(img_h, ry1 + 3)
+            ox0, ox1 = max(0, rx0 - 3), min(img_w, rx1 + 3)
+            ring_parts: list[np.ndarray] = []
+            if oy0 < ry0:
+                ring_parts.append(orig_bgr[oy0:ry0, ox0:ox1].reshape(-1, 3))
+            if ry1 < oy1:
+                ring_parts.append(orig_bgr[ry1:oy1, ox0:ox1].reshape(-1, 3))
+            if ox0 < rx0:
+                ring_parts.append(orig_bgr[ry0:ry1, ox0:rx0].reshape(-1, 3))
+            if rx1 < ox1:
+                ring_parts.append(orig_bgr[ry0:ry1, rx1:ox1].reshape(-1, 3))
+            bg_ref = bg_med
+            bg_is_flat = False
+            if ring_parts:
+                ring_px = np.concatenate(ring_parts, axis=0).astype(np.float32)
+                ring_med, ring_frac = _dominant_bg_color(ring_px)
+                if ring_frac >= 0.55 and float(np.linalg.norm(ring_med - bg_med)) <= 26.0:
+                    bg_ref = ring_med
+            sub_d = np.sqrt(np.sum((sub - bg_ref) ** 2, axis=2))
+            bg_px = sub.reshape(-1, 3)[sub_d.reshape(-1) <= 16.0]
+            if bg_px.size >= 12 and float(np.mean(np.std(bg_px, axis=0))) <= 1.5:
+                bg_is_flat = True
+            sub_h, sub_w = sub.shape[:2]
+            stroke = (sub_d > 16.0).astype(np.uint8) * 255
+            k = max(3, min(7, (int(round(min(sub_h, sub_w) * 0.06)) | 1)))
+            stroke = cv2.dilate(stroke, np.ones((k, k), np.uint8), iterations=1)
+            stroke_cov = float(np.mean(stroke > 0))
+            if not bg_is_flat and stroke_cov < 0.78:
+                if np.any(stroke):
+                    pad = 6
+                    cy0, cy1 = max(0, ry0 - pad), min(img_h, ry1 + pad)
+                    cx0, cx1 = max(0, rx0 - pad), min(img_w, rx1 + pad)
+                    crop_mask = np.zeros((cy1 - cy0, cx1 - cx0), dtype=np.uint8)
+                    crop_mask[ry0 - cy0 : ry1 - cy0, rx0 - cx0 : rx1 - cx0] = stroke
+                    crop_in = bgr[cy0:cy1, cx0:cx1]
+                    crop_out = cv2.inpaint(crop_in, crop_mask, 3, cv2.INPAINT_TELEA)
+                    sel = stroke > 0
+                    bgr[ry0:ry1, rx0:rx1][sel] = crop_out[ry0 - cy0 : ry1 - cy0, rx0 - cx0 : rx1 - cx0][sel]
+            else:
+                bgr[ry0:ry1, rx0:rx1] = np.clip(np.round(bg_ref), 0, 255).astype(np.uint8)
         else:
             d_flat = sub_d.reshape(-1)
             stroke = (sub_d > max(28.0, float(np.percentile(d_flat, 72)))).astype(np.uint8) * 255
             stroke = cv2.dilate(stroke, np.ones((3, 3), np.uint8), iterations=1)
-            tex_mask[y0 + ty0 : y0 + ty1, x0 + tx0 : x0 + tx1] = np.maximum(
-                tex_mask[y0 + ty0 : y0 + ty1, x0 + tx0 : x0 + tx1],
+            tex_mask[ry0:ry1, rx0:rx1] = np.maximum(
+                tex_mask[ry0:ry1, rx0:rx1],
                 stroke,
             )
 

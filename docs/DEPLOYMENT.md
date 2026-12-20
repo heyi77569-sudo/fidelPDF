@@ -60,6 +60,11 @@ FIDELPDF_LLM_TIMEOUT=90
 FIDELPDF_MAX_CONCURRENCY=8
 FIDELPDF_DISABLE_THINKING=1
 
+# 可选：持久化译文库与缓存模式（多次回归省 Token）
+# corpus/_cache/tm.sqlite = 启用跨任务复用；off/none/0 = 禁用
+FIDELPDF_TM_PATH=off
+FIDELPDF_CACHE_MODE=reuse              # reuse | replay | strict
+
 # 可选：视觉通道开关（"1" 启用 / "0" 降级关闭）
 FIDELPDF_VISION_OCR=1
 FIDELPDF_VISION_LAYOUT=1
@@ -161,6 +166,35 @@ location / {
     client_max_body_size 100m;
 }
 ```
+
+### 5.5 本地 / 私有化大模型部署（零 Token 测试 & 内网离线）
+
+FidelPDF 通过标准 OpenAI `/v1/chat/completions` 协议接入推理服务，可零改动切换本地模型：
+
+1. **macOS（Apple Silicon，如 M4 Pro 24GB）— `mlx-lm`（推荐开发/回归）**：
+   ```bash
+   # 安装（MIT 协议）
+   .venv/bin/pip install mlx-lm
+
+   # 启动本地 OpenAI 兼容服务（示例使用 Qwen3-8B-MLX-4bit）
+   .venv/bin/mlx_lm.server \
+     --model ~/.cache/fidelpdf_models/Qwen3-8B-MLX-4bit \
+     --host 127.0.0.1 --port 11434 \
+     --max-tokens 4096 \
+     --chat-template-args '{"enable_thinking":false}'
+   ```
+   对应 `.env` 配置（本地推理建议并发设为 `1~2`，超时调大至 `180`）：
+   ```dotenv
+   FIDELPDF_BASE_URL=http://127.0.0.1:11434/v1
+   FIDELPDF_API_KEY=local
+   FIDELPDF_MODEL=/Users/heyi/.cache/fidelpdf_models/Qwen3-8B-MLX-4bit
+   FIDELPDF_MAX_CONCURRENCY=2
+   FIDELPDF_LLM_TIMEOUT=180
+   ```
+2. **Linux GPU 服务器（生产私有化）— `vLLM` / `SGLang`（Apache-2.0）**：
+   - 24GB 显存（4090 / L4）：推荐 `Qwen2.5-14B` / `Qwen3-14B`（AWQ/FP8），并发 `4~8`；
+   - 48GB+ 显存（L40S / A100）：推荐 `Qwen2.5-32B` / `Qwen3-32B`；
+   - 建议开启推理引擎的 **Prefix Caching**，配合 Pass 6 的静态 System Prompt 前缀可显著降低首字延迟与显存计算开销。
 
 ---
 

@@ -5,22 +5,46 @@ from __future__ import annotations
 import decimal
 import gc
 import io
+import logging
+import os
 from pathlib import Path
 from typing import Any, Optional
 
 import pikepdf
 from PIL import Image
 
+from fidelpdf.errors import WARN_OUTLINED_INK_RESIDUAL
 from fidelpdf.geometry import Matrix, bbox_ioa, pdf_to_visual_bbox, visual_to_pdf_point
-from fidelpdf.ir.schema import BlockIR, PageIR, StreamOpRef, TJSliceItem
+from fidelpdf.ir.schema import BlockIR, OutlinedInkReport, PageIR, StreamOpRef, TJSliceItem
+from fidelpdf.passes.outlined_ink import (
+    InkEraseStats,
+    erase_page_ink,
+    ink_erase_gate_pages,
+    inspect_page_ink,
+)
 from fidelpdf.passes.pass2_parser import is_pdf_number
 from fidelpdf.pdfium_guard import render_page_png
 from fidelpdf.vision.ocr_inpaint import (
     erase_red_seal_from_raster,
     inpaint_page_image,
+    ocr_render_scale,
     preprocess_photo_image,
     replace_page_with_raster_image,
 )
+
+log = logging.getLogger(__name__)
+
+ENV_OUTLINED_ERASE = "FIDELPDF_OUTLINED_ERASE"
+ENV_OUTLINED_GATE = "FIDELPDF_OUTLINED_GATE"
+
+
+def _outlined_ink_enabled() -> bool:
+    """Kill switch for vector-outline erasure; `FIDELPDF_OUTLINED_ERASE=0` restores v1.3 behaviour."""
+    return os.getenv(ENV_OUTLINED_ERASE, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _outlined_ink_gate_enabled() -> bool:
+    return os.getenv(ENV_OUTLINED_GATE, "1").strip().lower() not in ("0", "false", "off", "no")
 
 
 def _split_string_element(
@@ -649,12 +673,15 @@ def strip_page_in_pdf(
     ref_counts: dict[tuple[int, int], int],
     use_base_locked: bool = True,
     source_ref_path: Optional[Path | str] = None,
-) -> None:
-    """Mutate one page in `pdf` in place to strip unlocked blocks, inpaint OCR raster pages, and mount math XObjects."""
+) -> Optional[InkEraseStats]:
+    """Mutate one page in `pdf` in place to strip unlocked blocks, inpaint OCR raster pages, and mount math XObjects.
+
+    Returns the vector-outline erasure stats for this page (``None`` when erasure did not apply).
+    """
     if page_ir.preflight.route_channel == "ocr_inpainted":
         if source_ref_path is None:
-            return
-        png_bytes = render_page_png(source_ref_path, page_idx, scale=2.0)
+            return None
+        png_bytes = render_page_png(source_ref_path, page_idx, scale=ocr_render_scale(page_ir.width, page_ir.height))
         with Image.open(io.BytesIO(png_bytes)) as src_img:
             # Identical deterministic preprocess as Pass 3 OCR so boxes and raster stay pixel aligned.
             photo_img, _skew = preprocess_photo_image(src_img)
@@ -670,9 +697,9 @@ def strip_page_in_pdf(
             for rel in page_ir.foreground_overlays:
                 clean_img = erase_red_seal_from_raster(clean_img, overlay_dir / rel)
         replace_page_with_raster_image(pdf, page_idx, clean_img, page_ir)
-        return
+        return None
     if page_ir.preflight.route_channel != "native_vector":
-        return
+        return None
     page = pdf.pages[page_idx]
     _mount_inline_math_xobjects(pdf, page, page_ir)
     _strip_link_underline_annots(page, page_ir, use_base_locked=use_base_locked)
@@ -693,8 +720,13 @@ def strip_page_in_pdf(
         not (b.base_locked if use_base_locked else b.locked) and b.source_layer == "ocr_image"
         for b in page_ir.blocks
     )
-    if not per_stream and not faux_bold_ops and not has_ocr_patches:
-        return
+    # Outlined-copy pages need a second eraser: their text operators paint nothing, so the TJ
+    # surgery above is a no-op on pixels. The scan follows Do into Form XObjects and checks the
+    # hollow-Type3 / Tr-3 text signal, not subpath counts alone (see outlined_ink.py).
+    ink_scan = inspect_page_ink(page, page_ir, use_base_locked) if _outlined_ink_enabled() else None
+    ink_candidate = bool(ink_scan is not None and ink_scan.candidate)
+    if not per_stream and not faux_bold_ops and not has_ocr_patches and not ink_candidate:
+        return None
 
     if "main" in per_stream or faux_bold_ops:
         new_main = _apply_deletions_to_stream(
@@ -719,6 +751,17 @@ def strip_page_in_pdf(
     if has_ocr_patches:
         _apply_embedded_ocr_patches(pdf, page, page_ir, use_base_locked=use_base_locked)
 
+    if not ink_candidate:
+        return None
+
+    def _writable(stream_id: str) -> Optional[pikepdf.Stream]:
+        if stream_id == "main":
+            return page.Contents
+        return _resolve_writable_form(pdf, page, stream_id, ref_counts, cloned_set)
+
+    ink_stats = erase_page_ink(pdf, page, page_ir, _writable, use_base_locked=use_base_locked)
+    return ink_stats
+
 
 def run_pass5_clean_base(
     source_ref_path: Path | str,
@@ -730,8 +773,16 @@ def run_pass5_clean_base(
         ref_counts = _count_form_refs(pdf)
         ocr_pages_done = 0
         total = len(pages_ir)
+        ink_pages: list[PageIR] = []
         for p_ir in pages_ir:
-            strip_page_in_pdf(pdf, p_ir.page_index, p_ir, ref_counts, use_base_locked=True, source_ref_path=source_ref_path)
+            ink_stats = strip_page_in_pdf(
+                pdf, p_ir.page_index, p_ir, ref_counts, use_base_locked=True, source_ref_path=source_ref_path
+            )
+            if ink_stats is not None:
+                # Every candidate page is pixel-verified, including ones that dropped nothing: that
+                # is precisely the pre-fix failure mode (TJ surgery deleted invisible operators).
+                p_ir.outlined_ink = _report_from_stats(ink_stats)
+                ink_pages.append(p_ir)
             if p_ir.preflight.route_channel == "ocr_inpainted":
                 ocr_pages_done += 1
                 # Inpainting allocates a full-page raster per OCR page; force a collection
@@ -739,7 +790,115 @@ def run_pass5_clean_base(
                 if ocr_pages_done % 20 == 0 and p_ir.page_index < total - 1:
                     gc.collect()
         pdf.save(clean_base_path)
+
+    if ink_pages and _outlined_ink_gate_enabled():
+        _verify_ink_erasure(source_ref_path, clean_base_path, ink_pages)
+        failed = [p for p in ink_pages if p.outlined_ink is not None and p.outlined_ink.gate == "fail"]
+        if failed:
+            _raster_fallback_pages(source_ref_path, clean_base_path, failed)
     return Path(clean_base_path)
+
+
+def _report_from_stats(stats: InkEraseStats) -> OutlinedInkReport:
+    return OutlinedInkReport(
+        streams=stats.streams,
+        subpaths=stats.subpaths,
+        dropped=stats.dropped,
+        kept=stats.kept,
+        mixed_paths=stats.mixed_paths,
+        kept_rect=stats.kept_rect,
+        kept_clip=stats.kept_clip,
+    )
+
+
+def _apply_gate_result(report: OutlinedInkReport, effect: Optional[dict[str, Any]]) -> None:
+    if not effect:
+        report.gate = "skipped"
+        return
+    report.changed_ratio = effect.get("changed_ratio")
+    report.residual_ratio = effect.get("residual_ratio")
+    report.blocks_total = int(effect.get("blocks_total", 0))
+    report.blocks_evaluated = int(effect.get("blocks_evaluated", 0))
+    report.stalled_blocks = list(effect.get("stalled_blocks") or [])
+    report.stalled_share = float(effect.get("stalled_share", 0.0))
+    if not report.blocks_evaluated:
+        report.gate = "skipped"
+    elif report.stalled_blocks:
+        report.gate = "fail"
+    else:
+        report.gate = "ok"
+
+
+def _verify_ink_erasure(
+    source_ref_path: Path | str,
+    clean_base_path: Path | str,
+    ink_pages: list[PageIR],
+) -> None:
+    """Prove the erase on pixels, per block.
+
+    A single page-wide average lies on mixed pages: stripping one real-font heading changes >1% of
+    the page area and would mark a page "ok" while every outlined body block still sits untouched.
+    So the gate requires that no measurable block stayed visually identical to its source.
+
+    Failed pages are flagged ``WARN_OUTLINED_INK_RESIDUAL`` and handed to `_raster_fallback_pages`.
+    """
+    try:
+        effects = ink_erase_gate_pages(source_ref_path, clean_base_path, ink_pages, use_base_locked=True)
+    except Exception as exc:
+        log.warning("outlined-ink pixel gate could not open the PDFs: %s", exc)
+        return
+    for p_ir in ink_pages:
+        if p_ir.outlined_ink is None:
+            continue
+        _apply_gate_result(p_ir.outlined_ink, effects.get(p_ir.page_index))
+        if p_ir.outlined_ink.gate == "fail" and WARN_OUTLINED_INK_RESIDUAL not in p_ir.runtime_warnings:
+            p_ir.runtime_warnings.append(WARN_OUTLINED_INK_RESIDUAL)
+
+
+def _raster_fallback_pages(
+    source_ref_path: Path | str,
+    target_base_path: Path | str,
+    pages_ir: list[PageIR],
+    scale: float = 2.0,
+) -> None:
+    """Rasterise + inpaint pages whose vector outline ink survived the erase.
+
+    Inpainted pages are the conservative trunk: they lose vector crispness on that page but never
+    ship a double-printed one. Callers pass no lock flags: the fallback only runs on a page whose
+    unlocked blocks could not be cleared, and a locked block's ink stays in the rendered raster.
+    """
+    if not pages_ir:
+        return
+    from fidelpdf.pdfium_guard import PDFIUM_LOCK
+
+    prepared: dict[int, Any] = {}
+    for p_ir in pages_ir:
+        png_bytes = render_page_png(
+            source_ref_path,
+            p_ir.page_index,
+            scale=min(scale, ocr_render_scale(p_ir.width, p_ir.height)),
+        )
+        with Image.open(io.BytesIO(png_bytes)) as src_img:
+            # Identical deterministic preprocess as Pass 3 OCR so boxes and raster stay pixel aligned.
+            photo_img, _skew = preprocess_photo_image(src_img)
+            clean_img = inpaint_page_image(photo_img, p_ir.width, p_ir.height, p_ir.blocks, use_base_locked=True)
+            prepared[p_ir.page_index] = clean_img
+
+    with pikepdf.open(target_base_path, allow_overwriting_input=True) as pdf:
+        for p_ir in pages_ir:
+            clean_img = prepared[p_ir.page_index]
+            replace_page_with_raster_image(pdf, p_ir.page_index, clean_img, p_ir)
+            # Same normalisation the Parse stage applies to OCR pages: visual coordinates, no rotation.
+            norm_box = [0.0, 0.0, round(float(p_ir.width), 2), round(float(p_ir.height), 2)]
+            p_ir.media_box = list(norm_box)
+            p_ir.crop_box = list(norm_box)
+            p_ir.page_rotation = 0
+            p_ir.preflight.route_channel = "ocr_inpainted"
+            if p_ir.outlined_ink is not None:
+                p_ir.outlined_ink.gate = "fallback_raster"
+                p_ir.outlined_ink.fallback = "raster_inpaint"
+            p_ir.runtime_warnings = [w for w in p_ir.runtime_warnings if w != WARN_OUTLINED_INK_RESIDUAL]
+        pdf.save(target_base_path)
 
 
 def rebuild_single_page_base(
@@ -747,10 +906,28 @@ def rebuild_single_page_base(
     target_base_path: Path | str,
     page_ir: PageIR,
 ) -> Path:
-    """Fast (<30ms/page) single-page re-strip from source_ref.pdf onto target_base_path."""
+    """Single-page re-strip from source_ref.pdf onto target_base_path (CoW lock toggle).
+
+    Keeps the outline-ink telemetry honest: stats are recorded, the pixel gate is applied to this
+    page only, and the raster fallback runs here too if vector erase cannot clear the block.
+    """
     with pikepdf.open(source_ref_path) as src_pdf, pikepdf.open(target_base_path, allow_overwriting_input=True) as dst_pdf:
         ref_counts = _count_form_refs(src_pdf)
-        strip_page_in_pdf(src_pdf, page_ir.page_index, page_ir, ref_counts, use_base_locked=False, source_ref_path=source_ref_path)
+        ink_stats = strip_page_in_pdf(
+            src_pdf, page_ir.page_index, page_ir, ref_counts, use_base_locked=False, source_ref_path=source_ref_path
+        )
         dst_pdf.pages[page_ir.page_index] = src_pdf.pages[page_ir.page_index]
         dst_pdf.save(target_base_path)
+    if ink_stats is not None:
+        page_ir.outlined_ink = _report_from_stats(ink_stats)
+        if _outlined_ink_gate_enabled():
+            try:
+                effects = ink_erase_gate_pages(source_ref_path, target_base_path, [page_ir], use_base_locked=False)
+                _apply_gate_result(page_ir.outlined_ink, effects.get(page_ir.page_index))
+            except Exception as exc:
+                log.warning("outlined-ink single-page gate failed for page %s: %s", page_ir.page_index, exc)
+            if page_ir.outlined_ink.gate == "fail":
+                if WARN_OUTLINED_INK_RESIDUAL not in page_ir.runtime_warnings:
+                    page_ir.runtime_warnings.append(WARN_OUTLINED_INK_RESIDUAL)
+                _raster_fallback_pages(source_ref_path, target_base_path, [page_ir])
     return Path(target_base_path)

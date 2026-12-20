@@ -15,7 +15,7 @@ from fidelpdf.fonts.resolver import FontSpec, resolve_font
 from fidelpdf.geometry import visual_dimensions, visual_to_pdf_text_matrix
 from fidelpdf.ir.schema import BlockIR, IRDocument, OutlineNode, PageIR
 from fidelpdf.langs import has_ltr_strong, mirror_rtl_punctuation
-from fidelpdf.passes.pass7_typesetter import expand_display_tokens
+from fidelpdf.passes.pass7_typesetter import expand_display_tokens, project_spans_to_expanded
 
 
 def _hex_gid_bytes(gids: list[int]) -> bytes:
@@ -44,32 +44,19 @@ def _color_cmd(color_rgb: Optional[list[int]], color_cmyk: Optional[list[float]]
     return f"{_format_num(r)} {_format_num(g)} {_format_num(b)} rg\n"
 
 
-def _span_runs_for_block(blk: BlockIR) -> list[tuple[int, int, bool, bool, list[int]]]:
-    """Valid translated style runs of a block, expressed as [dst_start, dst_end) offsets."""
+def _span_text_and_runs(blk: BlockIR) -> tuple[str, list[tuple[int, int, bool, bool, list[int]]]]:
+    """Return (text_in_run_coords, valid_runs) for a block, expanding plain-text {{KEEP_n}} tokens."""
     spans = getattr(blk, "spans", None) or []
-    if not spans or blk.protected_tokens:
-        return []
     text = blk.dst_text if blk.dst_text is not None else blk.src_text
-    out: list[tuple[int, int, bool, bool, list[int]]] = []
-    for sp in spans:
-        s, e = sp.get("dst_start"), sp.get("dst_end")
-        if s is None or e is None:
-            continue
-        try:
-            si, ei = int(s), int(e)
-        except (TypeError, ValueError):
-            return []
-        si, ei = max(0, min(si, len(text))), max(0, min(ei, len(text)))
-        if ei <= si:
-            continue
-        out.append((si, ei, bool(sp.get("is_bold")), bool(sp.get("is_italic")), list(sp.get("color_rgb") or [])))
-    out.sort(key=lambda r: r[0])
-    prev = 0
-    for r in out:
-        if r[0] < prev:
-            return []
-        prev = r[1]
-    return out
+    if not spans or not text:
+        return text, []
+    return project_spans_to_expanded(text, blk.protected_tokens or {}, spans)
+
+
+def _span_runs_for_block(blk: BlockIR) -> list[tuple[int, int, bool, bool, list[int]]]:
+    """Valid translated style runs of a block, expressed in expanded-text coordinates."""
+    _exp, runs = _span_text_and_runs(blk)
+    return runs
 
 
 def _style_at(
@@ -121,6 +108,7 @@ def _draw_tj(
     cbox_t: tuple[float, float, float, float],
     page_rot: int,
     block_rot: float,
+    horiz_scale: float = 100.0,
 ) -> tuple[str, float]:
     """Emit one TJ run at (cur_vx, cur_vy); return (pdf chunk, advance_pt)."""
     run = handle.shape_line(text, letter_spacing_em=ls)
@@ -137,8 +125,10 @@ def _draw_tj(
         adj = handle.default_widths_1000.get(gid, 1000) - x_adv_em
         if abs(adj) >= 0.5:
             parts.append(f"{adj:.2f}")
-    chunk = f"BT /{handle.resource_name.lstrip('/')} 1 Tf {tm_str} [{' '.join(parts)}] TJ ET\n"
-    return chunk, (run.total_advance_em / 1000.0) * fs
+    tz_prefix = f"{horiz_scale:.1f} Tz " if horiz_scale < 99.5 else ""
+    tz_suffix = " 100 Tz" if horiz_scale < 99.5 else ""
+    chunk = f"BT /{handle.resource_name.lstrip('/')} 1 Tf {tz_prefix}{tm_str} [{' '.join(parts)}] TJ{tz_suffix} ET\n"
+    return chunk, (run.total_advance_em / 1000.0) * fs * (horiz_scale / 100.0)
 
 
 def _locate_token(text: str, tok: str, pos: int) -> tuple[int, int]:
@@ -183,14 +173,18 @@ def _locate_token(text: str, tok: str, pos: int) -> tuple[int, int]:
     return start, i
 
 
-def _align_token_offsets(blk: BlockIR, tok_lines: list[list[str]]) -> list[list[int]]:
+def _align_token_offsets(
+    blk: BlockIR,
+    tok_lines: list[list[str]],
+    base_text: Optional[str] = None,
+) -> list[list[int]]:
     """Explicit character offset of every rendered token inside `dst_text` (D3).
 
     The wrapper splits CJK per character and collapses whitespace runs, so
     `sum(len(tok))` drifts away from the real offset. Walking both sequences once gives
     exact starts, which is what per-span bold/italic/colour slicing needs.
     """
-    text = blk.dst_text if blk.dst_text is not None else blk.src_text
+    text = base_text if base_text is not None else (blk.dst_text if blk.dst_text is not None else blk.src_text)
     pos = 0
     out: list[list[int]] = []
     for line in tok_lines:
@@ -234,7 +228,10 @@ def _build_page_overlay_bytes(
 
         raw_full = blk.dst_text if blk.dst_text is not None else blk.src_text
         plain_for_font = "".join(v for k, v in expand_display_tokens(blk, raw_full) if k == "text")
-        spec = resolve_font(blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain_for_font or raw_full)
+        use_cond = bool(getattr(tr, "use_condensed", False))
+        spec = resolve_font(
+            blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain_for_font or raw_full, condensed=use_cond
+        )
         handle = font_handles.get((spec.path, spec.font_number))
         if handle is None:
             continue
@@ -250,13 +247,18 @@ def _build_page_overlay_bytes(
             y0_base = ly0 + fs * ascent
 
         # G5: per-span bold/italic/colour runs (empty unless translated span offsets are valid).
-        runs = _span_runs_for_block(blk)
+        span_text, runs = _span_text_and_runs(blk)
         span_handles: dict[tuple[bool, bool], Optional[EmbeddedFontHandle]] = {}
         if runs:
+            def_style = (bool(blk.style.is_bold), bool(blk.style.is_italic))
+            span_handles[def_style] = handle
+            has_cjk_blk = any("\u4e00" <= ch <= "\u9fff" for ch in plain_for_font)
             for s, e, bold, italic, _rgb in runs:
                 if (bold, italic) in span_handles:
                     continue
-                sample = (blk.dst_text or "")[s:e] or plain_for_font
+                sample = span_text[s:e] or plain_for_font
+                if has_cjk_blk and not any("\u4e00" <= ch <= "\u9fff" for ch in sample):
+                    sample = f"{sample}\u4e2d"
                 spec_s = resolve_font(blk.style.font_family, bold, italic, sample)
                 span_handles[(bold, italic)] = font_handles.get((spec_s.path, spec_s.font_number))
 
@@ -298,7 +300,7 @@ def _build_page_overlay_bytes(
 
         chunks.append(default_color_cmd)
         default_style = (bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3]))
-        tok_offsets = _align_token_offsets(blk, tok_lines)
+        tok_offsets = _align_token_offsets(blk, tok_lines, base_text=span_text if runs else None)
         # Q12: an RTL paragraph is laid out right-to-left, so the *token sequence* must be
         # emitted in visual (reversed) order while every token keeps its logical dst_text
         # offset. Each token is still shaped by HarfBuzz with its own direction, so Latin
@@ -343,6 +345,13 @@ def _build_page_overlay_bytes(
                     else:
                         line_w += (handle.shape_line(tok, ls).total_advance_em / 1000.0) * fs
                 measure_off += len(tok)
+
+            line_hz = 100.0
+            if blk.table_cell_ref is not None and not rotated:
+                line_hz = float(getattr(tr, "horiz_scale", 100.0) or 100.0)
+                if line_w * (line_hz / 100.0) > box_w * 1.005 and box_w > 0 and line_w > 0:
+                    line_hz = min(line_hz, max(55.0, min(100.0, (box_w / line_w) * 98.0)))
+                line_w = line_w * (line_hz / 100.0)
 
             if rotated:
                 # Visual down basis after clockwise rotation: (-sin_r, cos_r)
@@ -421,7 +430,7 @@ def _build_page_overlay_bytes(
                     if seg_rgb is not None:
                         chunks.append(_color_cmd(seg_rgb))
                     chunk, adv = _draw_tj(
-                        seg_text, use_handle, fs, ls, cur_vx, cur_vy, cbox_t, rot, blk.rotation
+                        seg_text, use_handle, fs, ls, cur_vx, cur_vy, cbox_t, rot, blk.rotation, horiz_scale=line_hz
                     )
                     if chunk:
                         chunks.append(chunk)
@@ -690,7 +699,10 @@ def run_pass9_write(
                     continue
                 raw_full = blk.dst_text if blk.dst_text is not None else blk.src_text
                 plain = "".join(v for k, v in expand_display_tokens(blk, raw_full) if k == "text")
-                spec = resolve_font(blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain or raw_full)
+                use_cond = bool(getattr(blk.typeset_result, "use_condensed", False))
+                spec = resolve_font(
+                    blk.style.font_family, blk.style.is_bold, blk.style.is_italic, plain or raw_full, condensed=use_cond
+                )
                 key = (spec.path, spec.font_number)
                 bucket = texts_by_spec.setdefault(key, (spec, []))
                 tok_lines = blk.typeset_result.line_tokens or [[ln] for ln in blk.typeset_result.lines]
@@ -712,6 +724,31 @@ def run_pass9_write(
                         if ptok.text and ptok.text not in bucket[1]:
                             bucket[1].append(ptok.text)
 
+        # G5: collect bold/italic span glyph samples BEFORE subsetting so reused bold/italic
+        # faces include inline-span glyphs as well (avoids <0000> tofu in mixed-style blocks).
+        for page_ir in ir.pages:
+            if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+                continue
+            for blk in page_ir.blocks:
+                if blk.locked or blk.typeset_result is None:
+                    continue
+                span_text, runs = _span_text_and_runs(blk)
+                if not runs:
+                    continue
+                has_cjk_blk = any("\u4e00" <= ch <= "\u9fff" for ch in span_text)
+                for s, e, bold, italic, _rgb in runs:
+                    sample = span_text[s:e]
+                    if not sample:
+                        continue
+                    if (bold, italic) == (bool(blk.style.is_bold), bool(blk.style.is_italic)):
+                        continue
+                    sample_res = f"{sample}\u4e2d" if (has_cjk_blk and not any("\u4e00" <= ch <= "\u9fff" for ch in sample)) else sample
+                    vspec = resolve_font(blk.style.font_family, bold, italic, sample_res)
+                    vkey = (vspec.path, vspec.font_number)
+                    sbucket = texts_by_spec.setdefault(vkey, (vspec, []))
+                    if sample not in sbucket[1]:
+                        sbucket[1].append(sample)
+
         font_handles: dict[tuple[str, int], EmbeddedFontHandle] = {}
         for idx, (key, (spec, texts)) in enumerate(texts_by_spec.items()):
             font_handles[key] = subset_and_embed_font(
@@ -720,31 +757,6 @@ def run_pass9_write(
                 texts or [" "],
                 resource_name=f"/FidelF{idx}",
             )
-
-        # G5: span runs may need bold/italic variants the block's main spec never referenced.
-        # Register those faces up-front so the writer can emit real bold/italic glyph runs.
-        for page_ir in ir.pages:
-            if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
-                continue
-            for blk in page_ir.blocks:
-                if blk.locked or blk.typeset_result is None:
-                    continue
-                runs = _span_runs_for_block(blk)
-                for s, e, bold, italic, _rgb in runs:
-                    sample = (blk.dst_text or "")[s:e]
-                    if not sample:
-                        continue
-                    if (bold, italic) == (bool(blk.style.is_bold), bool(blk.style.is_italic)):
-                        continue
-                    vspec = resolve_font(blk.style.font_family, bold, italic, sample)
-                    vkey = (vspec.path, vspec.font_number)
-                    if vkey not in font_handles:
-                        font_handles[vkey] = subset_and_embed_font(
-                            mono_pdf,
-                            vspec,
-                            [sample],
-                            resource_name=f"/FidelF{len(font_handles)}",
-                        )
 
         # Render overlay per native_vector page
         for page_ir in ir.pages:

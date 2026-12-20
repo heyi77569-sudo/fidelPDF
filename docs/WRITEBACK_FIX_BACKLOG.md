@@ -8,6 +8,7 @@
 - [x] **D1** — 基线锚定改用字体真实 ascender（不再写死 `0.85 * fs`）— ✅ 2026-12-14
 - [x] **D9** — 大模型压缩兜底（可读性下限 0.85/9pt + 两轮闭环 + 可回滚）— ✅ 2026-12-14
 - [x] **D10** — 全局字号一致性求解（已落地，默认关闭；吸收 D6）
+- [x] **D11** — 窄表格中译英水平穿格溢出、词内硬拆（`Gr/ade`）与无空格造词（`GenCompCrse`）— ✅ 2026-12-20 已落地（自适应 padding + 真窄体 + 防造词 prompt + `Tz`/Web `scaleX` 同步）
 
 ---
 
@@ -194,3 +195,27 @@ class BlockIR:
 | **D3** | `pass9_writer._align_token_offsets` + `_locate_token`：按「跳过连续空白、逐字符匹配」一次性对齐每行 token 的字符偏移，替换原 `dst_text.find(probe)` 启发式；`_split_by_style` 改用显式 offset | `test_writeback_fixes.py::test_token_offsets_*`、`test_span_style_uses_explicit_offsets_not_find` |
 | **D1** | `EmbeddedFontHandle` 暴露 `ascent_em` / `descent_em`（取子集字体 `hhea`）；`pass9_writer` 三个 valign 分支与竖排分支改用 `fs * ascent_em`，缺失回退 0.85 | `test_embedded_handle_exposes_real_ascent`、`test_baseline_uses_handle_ascent` |
 | **D9** | `shorten_text_with_llm` 新增 `box_w / box_h / font_size / glossary` 参数：prompt 注入「框尺寸 + 术语表 + 不得增删事实/专名」；`pipeline._shorten_one` 改为「压缩 → 复测 → 收紧字数再压」两轮闭环；`BlockIR` 新增 `dst_text_origin` / `llm_compressed` 支持回滚 | `test_shorten_prompt_includes_box_and_glossary`、`test_shorten_rejects_glossary_violation`、`test_compression_metadata_fields_round_trip` |
+
+
+---
+
+## D11：窄表格中译英水平穿格溢出、词内硬拆与同列译法不统一 — 📝 2026-12-19 待修
+
+**实测样本**：`corpus/01_tables_reports/shandong_city_service_college_transcript_zh.pdf`（中译英成绩单）
+
+**现象**：
+1. **穿格压邻列**：`GenCompCrse` 越出「课程性质」列右界直接压住相邻成绩/学分 `2.0`；`Credits`、`Medium` 贴边甚至压框。
+2. **词内硬劈**：表头 `Grade` 被直接拆成两行 `Gr / ade`，而不是优先微缩收进单行。
+3. **造词与译法分裂**：同列枚举项出现 `Public Compulsory` / `Public Req` / `GenCompCrse` / `GenComp` / `Gen req` 等多种写法，且无空格驼峰词导致无法按空格换行。
+4. **超宽短词未走缩句**：长度 `< 18` 字符的英文窄格译文被 `pipeline.py` 跳过 Tier-4 缩句。
+
+**根因**：
+1. [pass7_typesetter.py](../src/fidelpdf/passes/pass7_typesetter.py) 最小字号锁死在 `0.65 * orig_fs` 且 [pass9_writer.py](../src/fidelpdf/passes/pass9_writer.py) 无 PDF 水平缩放（`Tz`），导致单个超宽词在 `0.65x` 下仍大于列宽时直接画出格线；
+2. 表格行高够两行时 `allow_break=True` 在 Stage 0 即允许词内硬切，优先级高于缩字/压窄；
+3. [pipeline.py](../src/fidelpdf/pipeline.py#L445) 按字符数 `< 18` 过滤缩句候选，未按 `max_lw > box_w * 1.35` 判断横向严重超宽。
+
+**待实施修复方案**：
+1. **Pass 9 引入水平压窄 `Tz`（`70~98 Tz`）**：表格单元格行宽 `line_w > box_w` 时优先按 `max(70, box_w / line_w * 98)` 水平压窄，保字高与清晰度；
+2. **Pass 7 表格不穿格兜底 & 优先级调整**：单英文词优先缩字 + `Tz` 单行容纳，其次按空格换行，最后才词内断行；若 `Tz=70%` 仍超宽，允许 `table_cell` 进一步按比例收紧字号至 `max_lw <= box_w`（下限 4.5pt），物理保证不越界；
+3. **窄格字体优先 Condensed**：`table_cell` 目标为拉丁语系时优先选用窄体无衬线（`Noto Sans Condensed` / `Roboto Condensed`，OFL/Apache-2.0）；
+4. **翻译与缩句联动**：窄单元格 prompt 禁止无空格粘连造词（使用带空格或标准简称），`pipeline.py` 放开「横向超宽 `max_lw > box_w * 1.35`」短块走缩写重试。

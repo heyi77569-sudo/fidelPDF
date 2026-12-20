@@ -59,6 +59,16 @@ DEFAULT_ARM_B_ENV: dict[str, str] = {
 
 # 单页硬缺陷阈值：这些指标非 0 即视为该页异常（与 A/B 差值无关，绝对质量问题）
 _ABS_ISSUE_KEYS = ("ghost_chars", "rendered_glyph_collisions", "width_oob_blocks")
+_TM_UNSET: Any = object()
+
+
+def _resolve_tm_path(tm_arg: Optional[str], provider: str) -> Optional[Path]:
+    raw = (tm_arg or "").strip()
+    if raw.lower() in ("none", "off", "0"):
+        return None
+    if raw:
+        return Path(raw)
+    return Path("corpus/_cache/tm.sqlite") if provider == "openai" else None
 
 
 def _parse_kv_list(items: Optional[list[str]]) -> dict[str, str]:
@@ -226,6 +236,8 @@ def _run_arm(
     glossary: Optional[dict[str, str]],
     env_overrides: dict[str, str],
     shared_cache: Path,
+    tm_path: Optional[Path] = None,
+    cache_mode: str = "reuse",
 ) -> tuple[DocQAReport, IRDocument, float]:
     if ws_arm_dir.exists():
         shutil.rmtree(ws_arm_dir, ignore_errors=True)
@@ -237,7 +249,14 @@ def _run_arm(
     prov = build_provider(provider_name=provider_name, target_lang=lang, model=model)
     t0 = time.perf_counter()
     with _patched_env(env_overrides):
-        engine.translate_lang(ws_arm_dir, lang, prov, user_glossary=glossary)
+        engine.translate_lang(
+            ws_arm_dir,
+            lang,
+            prov,
+            user_glossary=glossary,
+            tm_path=tm_path,
+            cache_mode=cache_mode,
+        )
         out_pdf.parent.mkdir(parents=True, exist_ok=True)
         engine.render(ws_arm_dir, lang, out_pdf, mode="mono")
     render_sec = time.perf_counter() - t0
@@ -457,6 +476,8 @@ def run_ab(
     dump_ir: str = "issue",
     keep_workspace: Optional[Path] = None,
     only: Optional[str] = None,
+    tm_path: Any = _TM_UNSET,
+    cache_mode: str = "reuse",
 ) -> dict[str, Any]:
     """Run Arm A vs Arm B across all PDFs in `corpus_dir` and write summary + HTML report.
 
@@ -495,6 +516,12 @@ def run_ab(
 
     manifest = _load_manifest(corpus_dir)
     shared_cache = corpus_dir / "_cache" / "tx_cache.json"
+    if tm_path is _TM_UNSET:
+        eff_tm: Optional[Path] = Path("corpus/_cache/tm.sqlite") if provider == "openai" else None
+    elif tm_path is None:
+        eff_tm = None
+    else:
+        eff_tm = Path(tm_path)
     pdf_dir = report_dir / "pdfs"
     pdf_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
@@ -532,11 +559,33 @@ def run_ab(
                 out_b = pdf_dir / f"{stem}__armB.pdf"
                 stage = "arm_a"
                 rep_a, ir_a, sec_a = _run_arm(
-                    pdf_path, ws_base, tmp_path / "arm_a", out_a, eff_lang, provider, model, glossary, env_a, shared_cache
+                    pdf_path,
+                    ws_base,
+                    tmp_path / "arm_a",
+                    out_a,
+                    eff_lang,
+                    provider,
+                    model,
+                    glossary,
+                    env_a,
+                    shared_cache,
+                    tm_path=eff_tm,
+                    cache_mode=cache_mode,
                 )
                 stage = "arm_b"
                 rep_b, ir_b, sec_b = _run_arm(
-                    pdf_path, ws_base, tmp_path / "arm_b", out_b, eff_lang, provider, model, glossary, env_b, shared_cache
+                    pdf_path,
+                    ws_base,
+                    tmp_path / "arm_b",
+                    out_b,
+                    eff_lang,
+                    provider,
+                    model,
+                    glossary,
+                    env_b,
+                    shared_cache,
+                    tm_path=eff_tm,
+                    cache_mode=cache_mode,
                 )
                 rep_a.parse_seconds = rep_b.parse_seconds = parse_sec
                 rep_a.parse_sec_per_page = round(parse_sec / max(rep_a.pages_evaluated, 1), 4)
@@ -566,6 +615,8 @@ def run_ab(
                     "lang": eff_lang,
                     "a": rep_a.model_dump(),
                     "b": rep_b.model_dump(),
+                    "translation_stats_a": ir_a.doc_meta.translation_stats,
+                    "translation_stats_b": ir_b.doc_meta.translation_stats,
                     "render_sec_a": round(sec_a, 3),
                     "render_sec_b": round(sec_b, 3),
                     "total_sec": round(time.perf_counter() - t_doc, 3),
@@ -620,6 +671,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--max-pages", type=int, default=3, help="0 = 全部页")
     ap.add_argument("--provider", choices=("mock", "openai"), default="mock")
     ap.add_argument("--model", default=None)
+    ap.add_argument(
+        "--tm",
+        default=None,
+        help="SQLite TM path (default corpus/_cache/tm.sqlite for openai; 'none' disables)",
+    )
+    ap.add_argument("--cache-mode", choices=("reuse", "replay", "strict"), default="reuse")
     ap.add_argument("--arm-a-env", action="append", default=[])
     ap.add_argument("--arm-b-env", action="append", default=[])
     ap.add_argument("--debug-bundle", action="store_true", help="异常页落 IR JSON + bbox 叠加图")
@@ -646,6 +703,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         dump_ir=args.dump_ir,
         keep_workspace=args.keep_workspace,
         only=args.only,
+        tm_path=_resolve_tm_path(args.tm, args.provider),
+        cache_mode=args.cache_mode,
     )
     if args.fail_on_regression and summary["regressed"] > 0:
         return 1
