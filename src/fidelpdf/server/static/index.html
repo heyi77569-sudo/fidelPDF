@@ -852,8 +852,12 @@ function drawPageOverlay(p) {
     db.className = "dst-box" + (hasWarn && !b.locked ? " warn" : "") + (b.locked ? " locked" : "") + (selectedBlock && selectedBlock.id === b.id ? " selected" : "");
     db.dataset.blockId = b.id;
     db.style.left = (b.layout_bbox[0] * viewScale) + "px"; db.style.top = (b.layout_bbox[1] * viewScale) + "px";
-    db.style.width = ((b.layout_bbox[2] - b.layout_bbox[0]) * viewScale) + "px";
-    db.style.height = ((b.layout_bbox[3] - b.layout_bbox[1]) * viewScale) + "px";
+    const wPx = (b.layout_bbox[2] - b.layout_bbox[0]) * viewScale;
+    const hPx = (b.layout_bbox[3] - b.layout_bbox[1]) * viewScale;
+    db.style.width = wPx + "px";
+    db.style.height = hPx + "px";
+    const rotDeg = Number(b.rotation || 0);
+    const isRot90 = Math.abs(Math.abs(rotDeg) - 90) <= 1;
 
     const txt = document.createElement("div");
     txt.className = "dst-text-preview";
@@ -873,7 +877,17 @@ function drawPageOverlay(p) {
     txt.style.lineHeight = String(lh || 1.15);
     txt.style.letterSpacing = (b.typeset_result && b.typeset_result.letter_spacing) ? (b.typeset_result.letter_spacing + "em") : "normal";
     const linesCount = (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) ? b.typeset_result.lines.length : 1;
-    if (b.style.valign === "middle" || (linesCount === 1 && (b.layout_bbox[3] - b.layout_bbox[1]) < fittedFs * 1.45)) {
+    const stackSpanPt = isRot90 ? (b.layout_bbox[2] - b.layout_bbox[0]) : (b.layout_bbox[3] - b.layout_bbox[1]);
+    if (isRot90) {
+      txt.style.inset = "auto";
+      txt.style.width = hPx + "px";
+      txt.style.height = wPx + "px";
+      txt.style.left = rotDeg < 0 ? "0px" : (wPx + "px");
+      txt.style.top = rotDeg < 0 ? (hPx + "px") : "0px";
+      txt.style.transformOrigin = "0 0";
+      txt.style.overflow = "visible";
+    }
+    if (b.style.valign === "middle" || (linesCount === 1 && stackSpanPt < fittedFs * 1.45)) {
       txt.style.display = "flex";
       txt.style.flexDirection = "column";
       txt.style.justifyContent = "center";
@@ -904,7 +918,16 @@ function drawPageOverlay(p) {
     };
     rov.appendChild(db);
     const irHz = (b.typeset_result && typeof b.typeset_result.horiz_scale === "number") ? b.typeset_result.horiz_scale : 100;
-    if (!b.locked && irHz < 99.5) {
+    if (isRot90) {
+      const baseRot = rotDeg < 0 ? "rotate(-90deg)" : "rotate(90deg)";
+      if (!b.locked && irHz < 99.5) {
+        const sx = Math.max(0.55, Math.min(1.0, irHz / 100));
+        txt.style.transform = `${baseRot} scaleX(${sx.toFixed(4)})`;
+      } else {
+        txt.style.transform = baseRot;
+      }
+      txt.style.overflow = "visible";
+    } else if (!b.locked && irHz < 99.5) {
       const sx = Math.max(0.55, Math.min(1.0, irHz / 100));
       txt.style.transformOrigin = (b.style.align === "right" ? "right top" : b.style.align === "center" ? "center top" : "left top");
       txt.style.transform = `scaleX(${sx.toFixed(4)})`;

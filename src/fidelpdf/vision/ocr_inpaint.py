@@ -1562,6 +1562,65 @@ _NON_LATIN_EMBED_RE = re.compile(
 )
 
 
+def _filter_embedded_ocr_cands(cands: list[BlockIR], allow_short_titles: bool) -> list[BlockIR]:
+    kept: list[BlockIR] = []
+    for blk in cands:
+        if blk.locked:
+            continue
+        txt = blk.src_text.strip()
+        cjk_cnt = sum(1 for c in txt if "\u4e00" <= c <= "\u9fff")
+        if allow_short_titles:
+            alpha_cnt = sum(1 for c in txt if c.isalpha())
+            is_prose = (
+                (len(txt) >= 32 and len(txt.split()) >= 5)
+                or len(_NON_LATIN_EMBED_RE.findall(txt)) >= 2
+                or (len(txt) >= 8 and len(txt.split()) >= 2)
+                or (alpha_cnt >= 4 and len(txt) >= 4)
+            )
+        else:
+            is_prose = (len(txt) >= 32 and len(txt.split()) >= 5) or cjk_cnt >= 14
+        if is_prose:
+            kept.append(blk)
+    return kept
+
+
+def _orient_horiz_char_score(blks: list[BlockIR]) -> int:
+    score = 0
+    for b in blks:
+        bw = b.src_bbox[2] - b.src_bbox[0]
+        bh = b.src_bbox[3] - b.src_bbox[1]
+        if bw >= bh * 0.9:
+            score += sum(1 for c in b.src_text if c.isalnum() or ("\u4e00" <= c <= "\u9fff"))
+    return score
+
+
+def _map_rotated_crop_bbox(
+    bbox: list[float],
+    rot_deg: float,
+    cw: float,
+    ch: float,
+    ox: float,
+    oy: float,
+    ix0: float,
+    iy0: float,
+    ix1: float,
+    iy1: float,
+) -> list[float]:
+    rx0, ry0, rx1, ry1 = bbox[0], bbox[1], bbox[2], bbox[3]
+    if abs(rot_deg + 90.0) <= 1.0:
+        px0, py0, px1, py1 = ox + ry0, oy + (ch - rx1), ox + ry1, oy + (ch - rx0)
+    elif abs(rot_deg - 90.0) <= 1.0:
+        px0, py0, px1, py1 = ox + (cw - ry1), oy + rx0, ox + (cw - ry0), oy + rx1
+    else:
+        px0, py0, px1, py1 = ox + rx0, oy + ry0, ox + rx1, oy + ry1
+    return [
+        round(max(ix0, min(ix1, min(px0, px1))), 2),
+        round(max(iy0, min(iy1, min(py0, py1))), 2),
+        round(max(ix0, min(ix1, max(px0, px1))), 2),
+        round(max(iy0, min(iy1, max(py0, py1))), 2),
+    ]
+
+
 def extract_embedded_image_prose_blocks(
     pil_img: Image.Image,
     page_index: int,
@@ -1617,41 +1676,54 @@ def extract_embedded_image_prose_blocks(
             include_bg=True,
             is_full_page=False,
         )
+        best_rot = 0.0
+        best_kept = _filter_embedded_ocr_cands(cands, allow_short_titles)
+        upright_score = _orient_horiz_char_score(best_kept)
+        tall_non_cjk = sum(
+            1
+            for b in best_kept
+            if (b.src_bbox[3] - b.src_bbox[1]) > (b.src_bbox[2] - b.src_bbox[0]) * 1.4
+            and not any("\u4e00" <= c <= "\u9fff" for c in b.src_text)
+        )
+        should_probe_rot = upright_score < 40 or (bool(best_kept) and tall_non_cjk * 2 > len(best_kept))
+        if should_probe_rot:
+            best_rot_score = 0
+            best_rot_cand: Optional[tuple[float, list[BlockIR]]] = None
+            for rot_deg in (-90.0, 90.0):
+                r_crop = crop.rotate(int(rot_deg), expand=True)
+                r_cands = extract_ocr_blocks_from_pil(
+                    r_crop,
+                    page_index,
+                    ch,
+                    cw,
+                    source_layer="ocr_image",
+                    include_bg=True,
+                    is_full_page=False,
+                )
+                r_kept = _filter_embedded_ocr_cands(r_cands, allow_short_titles)
+                r_score = _orient_horiz_char_score(r_kept)
+                if r_score > best_rot_score:
+                    best_rot_score = r_score
+                    best_rot_cand = (rot_deg, r_kept)
+            if best_rot_cand is not None and best_rot_score >= max(30, upright_score * 2):
+                best_rot, best_kept = best_rot_cand
+
+        from fidelpdf.passes.pass3_layout import _resolve_block_overlaps
+
+        if best_kept:
+            _resolve_block_overlaps(best_kept)
 
         kept: list[BlockIR] = []
-        for blk in cands:
-            if blk.locked:
-                continue
-            txt = blk.src_text.strip()
-            cjk_cnt = sum(1 for c in txt if "\u4e00" <= c <= "\u9fff")
-            if allow_short_titles:
-                is_prose = (
-                    (len(txt) >= 32 and len(txt.split()) >= 5)
-                    or len(_NON_LATIN_EMBED_RE.findall(txt)) >= 2
-                    or (len(txt) >= 8 and len(txt.split()) >= 2)
-                )
-            else:
-                is_prose = (len(txt) >= 32 and len(txt.split()) >= 5) or cjk_cnt >= 14
-            if not is_prose:
-                continue
-            bx = [
-                round(max(ix0, min(ix1, blk.src_bbox[0] + ox)), 2),
-                round(max(iy0, min(iy1, blk.src_bbox[1] + oy)), 2),
-                round(max(ix0, min(ix1, blk.src_bbox[2] + ox)), 2),
-                round(max(iy0, min(iy1, blk.src_bbox[3] + oy)), 2),
-            ]
+        for blk in best_kept:
+            bx = _map_rotated_crop_bbox(blk.src_bbox, best_rot, cw, ch, ox, oy, ix0, iy0, ix1, iy1)
             if any(bbox_ioa(bx, eb.src_bbox) >= 0.30 for eb in existing_blocks):
                 continue
             blk.src_bbox = bx
             blk.layout_bbox = list(bx)
+            blk.rotation = best_rot
             if blk.ocr_line_bboxes:
                 blk.ocr_line_bboxes = [
-                    [
-                        round(max(ix0, min(ix1, lb[0] + ox)), 2),
-                        round(max(iy0, min(iy1, lb[1] + oy)), 2),
-                        round(max(ix0, min(ix1, lb[2] + ox)), 2),
-                        round(max(iy0, min(iy1, lb[3] + oy)), 2),
-                    ]
+                    _map_rotated_crop_bbox(lb, best_rot, cw, ch, ox, oy, ix0, iy0, ix1, iy1)
                     for lb in blk.ocr_line_bboxes
                 ]
             kept.append(blk)
@@ -1659,12 +1731,11 @@ def extract_embedded_image_prose_blocks(
         min_total = 4 if allow_short_titles else 40
         if sum(len(b.src_text.strip()) for b in kept) < min_total:
             continue
-        from fidelpdf.passes.pass3_layout import _resolve_block_overlaps
-
         # 多个图片框覆盖同一片文字时，OCR 会对同一块内容产出重复块（实测 4 对/页）。
         # 先按「同一位置 + 同一文本」合并，再做重叠消解。
         kept = _drop_ocr_blocks_already_covered(kept, out) if out else kept
-        _resolve_block_overlaps(kept)
+        if abs(best_rot) <= 1.0:
+            _resolve_block_overlaps(kept)
         for blk in kept:
             blk.id = f"p{page_index}_b{cur_idx}"
             blk.reading_order = cur_idx

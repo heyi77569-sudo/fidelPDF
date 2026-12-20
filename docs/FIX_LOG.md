@@ -31,6 +31,8 @@
    - 同格多块若字号悬殊（`max(orig_fs) / min(orig_fs) > 1.45`）**必须**跳过 `cell_fs` 的 `min` 同步，防止小标签压垮大标题。
    - 行字号同步须同时校验宽度上限 `w_cap` 并重算 `horiz_scale`。
    - 多行 `_fits_height()` 容差收紧为 `max_h * 1.01`；非表格 CJK/假名块留 `0.98` 宽度余量。
+   - `_SPAN_STYLE_CACHE` 键必须包含脚本 `(fam, bold, italic, eff_script)`；`_wrap_spans()` 传入块级 `block_script`，并在 `cjk`/`rtl` 缺对应字符时补 `\u4e2d`/`\u0627` 探测，禁止首字符 ASCII 空格缓存西文字体导致中文宽度低估 ~36% 跨栏溢出。
+   - `typeset_page()` 对 `abs(abs(rotation)-90)<=1` 走 `_fit_rotated_90_block()`（交换宽高且不改 `layout_bbox`）；`pass9_writer.py` 的 `-90°` 自下而上文本原点取 `(lx0+stack_pad+fs*ascent, ly1)`。
 
 5. **`pass3_layout.py` & `pass3_vision_fusion.py`（版面与视觉融合）**
    - `_detect_table_grids(..., page_size=...)` 须将超大 `<=2x2` 刀线/包装框降级为 `frame_boxes`，不建 `TableGrid`。
@@ -45,7 +47,8 @@
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
    - `pipeline.py`（OCR 解析）与 `pass5_clean_base.py`（底板擦除）**必须**使用**完全相同**的 `ocr_render_scale(w, h)` 和 `preprocess_photo_image()`，否则框与底图错位。
-   - 满幅底图且可见字符稀疏的混合页（`max_image_coverage>=0.85` 且 `visible_non_ws_chars<220`），若全页 OCR 扫出 `>=3` 个未覆盖有意义块，须按同一 `ocr_render_scale` + `preprocess_photo_image` 升级为 `ocr_inpainted`；`extract_embedded_image_prose_blocks()` 仅在用户显式勾选 `translate_images`（`allow_short_titles=True`）时放行短标题/图注。
+   - 满幅底图且可见字符稀疏的混合页（`max_image_coverage>=0.85` 且 `visible_non_ws_chars<220`），若全页 OCR 扫出 `>=3` 个未覆盖有意义块，须按同一 `ocr_render_scale` + `preprocess_photo_image` 升级为 `ocr_inpainted`；`extract_embedded_image_prose_blocks()` 仅在用户显式勾选 `translate_images`（`allow_short_titles=True`）时放行短标题/图注，且正立 OCR 弱/竖条占比高时探测 `±90°` 旋转并在正立坐标系去重后反算 `src_bbox`/`rotation`。
+   - `pass5_clean_base.py` 的 `_find_text_drop_shadow_image_ops()` 仅移除紧贴未锁 `vector_text` 块且可见像素单色的 `/SMask` 投影图 `Do`（保留彩色图标/插画）；`_apply_embedded_ocr_patches()` 对旋转 `ocr_image` 块按 `ocr_line_bboxes` 紧缩 `0.5pt` 擦除以保护表格线。
    - 平整无倾斜的彩色图文扫描页（`border_std <= 22` 且 `border_spr <= 35` 或 `sat_frac >= 0.12`）**禁止**跑 `_normalized_luma` 去阴影，避免照片过曝偏色。
    - `dewarp_photo_quad()` 须满足至少 2 个角点位于画幅内侧且至少 3 条外边含暗背景（`>=25%`），防止全出血人像/插画页被误裁切并连锁触发去阴影漂白。
    - `inpaint_page_image()` 在 `bg_is_flat`（`std <= 1.5`）或 `stroke_cov >= 0.78` 时保持零模型纯色填充（保护 `test_lama_inpainter_plugin_invocation_and_telea_fallback`）；有渐变/颗粒纸面仅用 `dist > 16` 笔画掩码做局部 TELEA，配合外圈 `3px` 纸色 `ring_med`；收尾须用 `_build_external_rule_preserve_mask()` 还原延伸出框外的细横/竖表格线（不保框内填空下划线）。
@@ -96,6 +99,9 @@
 | `FIX-026` | 12-20 | A3 工程图重测仍有 `C.` 压住 `2.`（`job_e6c0bbc15e` P1 `p0_b14` `lay_y=[701.7,700.9]` 反转）、`5.` 微压 `6.` 及 `A.`/`B.` 合并 | 释放画布框后 `±2pt` 容差把 `C.` 吸进下方 `r8_c1`；`_make_block` `cell_multi=True` 用 `max(cell.bbox[1]+pt, y0)` 把行下推并反转 bbox；`_LIST_START_RE` 未覆盖 `A. `/`B. ` | `pass3_layout.py` | 先严格包含匹配且禁止画布内行回退 `±2pt`；`cell_multi=True` 时 `ly0=y0` 且防反转；句末/列表后的 `_ALPHA_DOT_LIST_RE` 拆段 | `test_table_translation_regressions.py` |
 | `FIX-027` | 12-20 | 曲字规格表表格线断开且冒出 13 处 `______` 假下划线并跨列合并（`nanlite_forza_150` `job_3845f55ca8` P2 `______ CRI`/`2M ______ 3M`） | `_merge_fill_blank_ocr_lines` 把连续表格横线误判成填空下划线并扩框吞掉竖线；`inpaint_page_image` 擦文字时把贯穿框外的细灰表格线一并擦除 | `ocr_inpaint.py` | 新增 `_rule_continues_under_box` 拦截连续表格横线；`_build_external_rule_preserve_mask` 在纯色/TELEA 后还原延伸出框外的细横竖线（不保框内下划线） | `test_milestone3_ocr_inpaint.py` |
 | `FIX-028` | 12-20 | 缺少覆盖 `FIX-001~027` 真实样卷的 0-Token 自动回归门禁 | 原 `qa_gate.py` 盲区覆盖不到反转框、目标语混字、假下划线、表格线擦断与扫描页漂白，只能人工翻页 | `qa_gate.py`, `scripts/golden_gate.py`, `scripts/gate.sh`, `corpus/golden_manifest.json`, `corpus/golden_baseline.json` | `_evaluate_ocr_pixel_fidelity` 必须按 `ocr_render_scale` 渲染并复用 `_build_external_rule_preserve_mask`；`_count_wrong_script_blocks` 跳过 `dst==src`/回退块防误报 TM 未命中 | `test_golden_gate.py`, `./scripts/gate.sh l2-only` |
+| `FIX-029` | 12-20 | 四栏规则书中文大量右溢跨栏重叠（`spirit_island` `job_3bfa3e1f73` P1/P2 `p0_b11` 宽 `171pt` 竟渲到 `x=301.9`） | `pass7_typesetter._SPAN_STYLE_CACHE` 仅按 `(fam, bold, italic)` 缓存；`_wrap_spans` 首测 `" "` 把西文字体永久缓存，后续中文按 `.notdef` 窄宽低估 ~36% | `pass7_typesetter.py` | 缓存键加 `eff_script` 并补 `\u4e2d`/`\u0627` 探测；`_style_at` 默认取块自身粗斜体；实测 P1 碰撞 `39→0`、P2 `50→0` | `test_spirit_island_fixes.py`, 实测 `p0_b11` `x1=191.9` |
+| `FIX-030` | 12-20 | 蓝底标题后残留英文虚影（`OF PLAY [p8]`、`DEFEAT [p12]`、`ANDS [p13]`） | 原文档在矢量标题下叠了纯黑 `/SMask` 柔光投影小图（`/Image42,44,47...`），TJ 擦字不删 `/Image` XObject | `pass5_clean_base.py` | `_find_text_drop_shadow_image_ops` 仅丢弃紧贴未锁矢量文字且 `/SMask` 可见像素单色（`std<=12`）的 `Do`；P1 保留全部 10 个彩标/Logo | `test_spirit_island_fixes.py`, 实测 P1 `Do 30→10` |
+| `FIX-031` | 12-20 | 内嵌逆时针旋转 90° 难度表漏译且乱码（`spirit_island` P4 `p3_img6` / P8 `p7_img5` 仅出 4 条 `THENG GOM`） | `extract_embedded_image_prose_blocks` 仅跑正立 OCR；`pass7_typesetter` 未交换 ±90° 宽高；`pass9_writer` `-90°` 起点误取顶部 `ly0`；前端缺旋转预览 | `ocr_inpaint.py`, `pass5_clean_base.py`, `pass7_typesetter.py`, `pass9_writer.py`, `index.html` | 弱/竖条占比高时探测 `±90°` 并在正立帧去重后反算 bbox；`pass5` 紧缩 `0.5pt` 按行擦；`pass7/9/index.html` 对齐 `-90°/+90°` | `test_spirit_island_fixes.py`, 实测 P4 `33` 块 `0` 越界 |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

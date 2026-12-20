@@ -347,13 +347,43 @@ def _build_page_overlay_bytes(
                 measure_off += len(tok)
 
             line_hz = 100.0
-            if blk.table_cell_ref is not None and not rotated:
+            is_rot90 = rotated and abs(abs(rot_deg) - 90.0) <= 1.0
+            if is_rot90:
+                rot_line_span = max(ly1 - ly0, 10.0)
+                rot_stack_span = max(lx1 - lx0, 4.0)
+                line_hz = float(getattr(tr, "horiz_scale", 100.0) or 100.0)
+                if line_w * (line_hz / 100.0) > rot_line_span * 1.005 and rot_line_span > 0 and line_w > 0:
+                    line_hz = min(line_hz, max(55.0, min(100.0, (rot_line_span / line_w) * 98.0)))
+                line_w = line_w * (line_hz / 100.0)
+            elif blk.table_cell_ref is not None and not rotated:
                 line_hz = float(getattr(tr, "horiz_scale", 100.0) or 100.0)
                 if line_w * (line_hz / 100.0) > box_w * 1.005 and box_w > 0 and line_w > 0:
                     line_hz = min(line_hz, max(55.0, min(100.0, (box_w / line_w) * 98.0)))
                 line_w = line_w * (line_hz / 100.0)
 
-            if rotated:
+            if is_rot90:
+                stack_pad = (
+                    max(0.0, (rot_stack_span - total_h) * 0.5)
+                    if (blk.style.valign == "middle" or len(tok_lines) == 1)
+                    else 0.0
+                )
+                if rot_deg < 0:
+                    origin_vx = lx0 + stack_pad + fs * ascent
+                    origin_vy = ly1
+                else:
+                    origin_vx = lx1 - stack_pad - fs * ascent
+                    origin_vy = ly0
+                line_vx = origin_vx - li * fs * lh * sin_r
+                line_vy = origin_vy + li * fs * lh * cos_r
+                if blk.style.align == "center":
+                    align_off = (rot_line_span - line_w) * 0.5
+                elif blk.style.align == "right":
+                    align_off = rot_line_span - line_w
+                else:
+                    align_off = 0.0
+                cur_vx = line_vx + align_off * cos_r
+                cur_vy = line_vy + align_off * sin_r
+            elif rotated:
                 # Visual down basis after clockwise rotation: (-sin_r, cos_r)
                 line_vx = lx0 - li * fs * lh * sin_r
                 line_vy = y0_base + li * fs * lh * cos_r

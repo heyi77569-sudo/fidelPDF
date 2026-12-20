@@ -7,9 +7,11 @@ import gc
 import io
 import logging
 import os
+import warnings
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
 import pikepdf
 from PIL import Image
 
@@ -99,18 +101,23 @@ def _apply_deletions_to_stream(
     op_deletions: dict[int, list[TJSliceItem]],
     neutralize_paint_ops: set[int] | None = None,
     parsed_ops: list[Any] | None = None,
+    drop_ops: set[int] | None = None,
 ) -> bytes | None:
     """Apply glyph-level deletions + -Width compensation (and faux-bold path neutralization)."""
-    if not op_deletions and not neutralize_paint_ops:
+    if not op_deletions and not neutralize_paint_ops and not drop_ops:
         return None
     ops = parsed_ops if parsed_ops is not None else pikepdf.parse_content_stream(stream_source)
     new_ops: list[tuple[list[Any], pikepdf.Operator]] = []
     modified = False
     neutralize = neutralize_paint_ops or set()
+    drop = drop_ops or set()
 
     for op_idx, inst in enumerate(ops):
         op_name = str(inst.operator)
         args = list(inst.operands)
+        if op_idx in drop:
+            modified = True
+            continue
         if op_idx in neutralize and not op_deletions.get(op_idx):
             new_ops.append(([], pikepdf.Operator("n")))
             modified = True
@@ -576,6 +583,100 @@ def _find_faux_bold_paint_ops(
     return neutralize
 
 
+def _is_monochrome_smask_image(xobj: Any) -> bool:
+    """True when an /Image XObject carries an /SMask and its visible base pixels are monochrome."""
+    if not isinstance(xobj, pikepdf.Stream) or str(xobj.get("/Subtype", "")) != "/Image":
+        return False
+    if "/SMask" not in xobj:
+        return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pil = pikepdf.PdfImage(xobj).as_pil_image()
+        if pil.mode == "RGBA":
+            arr = np.asarray(pil, dtype=np.float32)
+            vis = arr[arr[:, :, 3] > 8.0][:, :3]
+            rgb_px = vis if vis.shape[0] > 0 else arr[:, :, :3].reshape(-1, 3)
+        else:
+            rgb_px = np.asarray(pil.convert("RGB"), dtype=np.float32).reshape(-1, 3)
+        if rgb_px.shape[0] == 0:
+            return False
+        return float(np.mean(np.std(rgb_px, axis=0))) <= 12.0
+    except Exception:
+        return False
+
+
+def _find_text_drop_shadow_image_ops(
+    ops: list[Any],
+    page_ir: PageIR,
+    xobjs: Any,
+    use_base_locked: bool,
+) -> set[int]:
+    """Identify `Do` ops drawing monochrome /SMask drop-shadow strips tightly behind unlocked vector text."""
+    if not ops or not isinstance(xobjs, pikepdf.Dictionary):
+        return set()
+    unlocked_boxes: list[tuple[float, float, float, float, float]] = []
+    for blk in page_ir.blocks:
+        is_locked = blk.base_locked if use_base_locked else blk.locked
+        if is_locked or blk.source_layer != "vector_text" or len(blk.src_bbox) < 4:
+            continue
+        bx0, by0, bx1, by1 = [float(v) for v in blk.src_bbox[:4]]
+        unlocked_boxes.append((bx0, by0, bx1, by1, max(by1 - by0, 4.0)))
+    if not unlocked_boxes:
+        return set()
+
+    cbox = (
+        page_ir.crop_box[0],
+        page_ir.crop_box[1],
+        page_ir.crop_box[2],
+        page_ir.crop_box[3],
+    )
+    rot = page_ir.page_rotation
+    ctm = Matrix.identity()
+    stack: list[Matrix] = []
+    mono_cache: dict[str, bool] = {}
+    drop_ops: set[int] = set()
+
+    for op_idx, inst in enumerate(ops):
+        op_name = str(inst.operator)
+        args = inst.operands
+        if op_name == "q":
+            stack.append(ctm)
+        elif op_name == "Q":
+            if stack:
+                ctm = stack.pop()
+        elif op_name == "cm" and len(args) == 6:
+            ctm = Matrix(*(float(x) for x in args)).matmul(ctm)
+        elif op_name == "Do" and len(args) >= 1:
+            xname = str(args[0])
+            pts = [ctm.transform_point(px, py) for px, py in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0))]
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            ix0, iy0, ix1, iy1 = pdf_to_visual_bbox((min(xs), min(ys), max(xs), max(ys)), cbox, rot)
+            ih = iy1 - iy0
+            matched = False
+            for bx0, by0, bx1, by1, bh in unlocked_boxes:
+                if min(ix1, bx1) - max(ix0, bx0) <= 0.5 or min(iy1, by1) - max(iy0, by0) <= 0.5:
+                    continue
+                if ih > max(bh * 3.0, 26.0):
+                    continue
+                if iy0 < by0 - max(bh * 1.6, 10.0) or iy1 > by1 + max(bh * 1.6, 10.0):
+                    continue
+                if ix0 < bx0 - max(bh * 2.2, 14.0) or ix1 > bx1 + max(bh * 2.2, 14.0):
+                    continue
+                matched = True
+                break
+            if not matched:
+                continue
+            is_shadow = mono_cache.get(xname)
+            if is_shadow is None:
+                is_shadow = _is_monochrome_smask_image(xobjs.get(xname))
+                mono_cache[xname] = is_shadow
+            if is_shadow:
+                drop_ops.add(op_idx)
+    return drop_ops
+
+
 def _collect_page_deletions(page_ir: PageIR, use_base_locked: bool) -> dict[str, dict[int, list[TJSliceItem]]]:
     """Group StreamOpRefs to delete by stream_id -> op_index -> list[TJSliceItem]."""
     per_stream: dict[str, dict[int, list[TJSliceItem]]] = {}
@@ -608,19 +709,23 @@ def _apply_embedded_ocr_patches(
         is_locked = blk.base_locked if use_base_locked else blk.locked
         if is_locked or blk.source_layer != "ocr_image":
             continue
-        vx0 = max(0.0, blk.src_bbox[0] - 1.5)
-        vy0 = max(0.0, blk.src_bbox[1] - 1.5)
-        vx1 = min(page_ir.width, blk.src_bbox[2] + 1.5)
-        vy1 = min(page_ir.height, blk.src_bbox[3] + 1.5)
-        p0 = visual_to_pdf_point(vx0, vy0, cbox_t, rot)
-        p1 = visual_to_pdf_point(vx1, vy1, cbox_t, rot)
-        px0, py0 = min(p0[0], p1[0]), min(p0[1], p1[1])
-        pw, ph = abs(p1[0] - p0[0]), abs(p1[1] - p0[1])
-        if pw <= 0.5 or ph <= 0.5:
-            continue
+        is_rot = abs(float(blk.rotation or 0.0)) > 1.0
+        target_boxes = (blk.ocr_line_bboxes or [blk.src_bbox]) if is_rot else [blk.src_bbox]
+        pad = 0.5 if is_rot else 1.5
         bg = blk.style.bg_color_rgb or [255, 255, 255]
         r, g, b = [max(0.0, min(1.0, float(c) / 255.0)) for c in bg[:3]]
-        cmds.append(f"q {r:.4f} {g:.4f} {b:.4f} rg {px0:.3f} {py0:.3f} {pw:.3f} {ph:.3f} re f Q\n")
+        for tb in target_boxes:
+            vx0 = max(0.0, tb[0] - pad)
+            vy0 = max(0.0, tb[1] - pad)
+            vx1 = min(page_ir.width, tb[2] + pad)
+            vy1 = min(page_ir.height, tb[3] + pad)
+            p0 = visual_to_pdf_point(vx0, vy0, cbox_t, rot)
+            p1 = visual_to_pdf_point(vx1, vy1, cbox_t, rot)
+            px0, py0 = min(p0[0], p1[0]), min(p0[1], p1[1])
+            pw, ph = abs(p1[0] - p0[0]), abs(p1[1] - p0[1])
+            if pw <= 0.5 or ph <= 0.5:
+                continue
+            cmds.append(f"q {r:.4f} {g:.4f} {b:.4f} rg {px0:.3f} {py0:.3f} {pw:.3f} {ph:.3f} re f Q\n")
     if cmds:
         page.contents_add(pdf.make_stream("".join(cmds).encode("ascii")))
 
@@ -715,6 +820,12 @@ def strip_page_in_pdf(
     faux_bold_ops = _find_faux_bold_paint_ops(
         main_ops, page_ir, use_base_locked=use_base_locked, has_hollow_type3=hollow_t3, ext_gs=ext_gs
     )
+    shadow_img_ops = _find_text_drop_shadow_image_ops(
+        main_ops,
+        page_ir,
+        res.get("/XObject") if isinstance(res, pikepdf.Dictionary) else None,
+        use_base_locked=use_base_locked,
+    )
 
     has_ocr_patches = any(
         not (b.base_locked if use_base_locked else b.locked) and b.source_layer == "ocr_image"
@@ -725,15 +836,16 @@ def strip_page_in_pdf(
     # hollow-Type3 / Tr-3 text signal, not subpath counts alone (see outlined_ink.py).
     ink_scan = inspect_page_ink(page, page_ir, use_base_locked) if _outlined_ink_enabled() else None
     ink_candidate = bool(ink_scan is not None and ink_scan.candidate)
-    if not per_stream and not faux_bold_ops and not has_ocr_patches and not ink_candidate:
+    if not per_stream and not faux_bold_ops and not shadow_img_ops and not has_ocr_patches and not ink_candidate:
         return None
 
-    if "main" in per_stream or faux_bold_ops:
+    if "main" in per_stream or faux_bold_ops or shadow_img_ops:
         new_main = _apply_deletions_to_stream(
             page,
             per_stream.get("main", {}),
             neutralize_paint_ops=faux_bold_ops,
             parsed_ops=main_ops if main_ops else None,
+            drop_ops=shadow_img_ops,
         )
         if new_main is not None:
             page.Contents = pdf.make_stream(new_main)
