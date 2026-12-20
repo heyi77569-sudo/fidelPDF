@@ -62,11 +62,17 @@ class _TextLine:
 
 
 def _merge_superscript_bands(ybands: list[tuple[float, list[CharMap]]]) -> list[tuple[float, list[CharMap]]]:
-    """Fold small superscript/subscript bands into overlapping parent text lines."""
+    """Fold small superscript/subscript clusters into overlapping parent text lines.
+
+    Multiple superscripts on the same baseline (e.g. author affiliation numbers across a
+    full row, or `Ctsk^{Spp1} Spp1^{f/f}` genotypes) share one y-band; splitting that band
+    into horizontal short clusters first ensures each superscript folds onto its parent line
+    instead of rejecting the entire band and leaving floating orphan blocks.
+    """
     if len(ybands) < 2:
         return ybands
     ordered = sorted(ybands, key=lambda b: b[0])
-    meta: list[tuple[float, float, float, float, float, int]] = []
+    meta: list[tuple[float, float, float, float, float, float, int]] = []
     for by, grp in ordered:
         nws = [c for c in grp if not c.char.isspace()] or grp
         fs_m = statistics.median(c.font_size for c in nws)
@@ -76,32 +82,91 @@ def _merge_superscript_bands(ybands: list[tuple[float, list[CharMap]]]) -> list[
             min(c.src_bbox[0] for c in nws),
             max(c.src_bbox[2] for c in nws),
             min(c.src_bbox[1] for c in nws),
+            max(c.src_bbox[3] for c in nws),
             len(nws),
         ))
-    y1s = [max(c.src_bbox[3] for c in ([ch for ch in grp if not ch.char.isspace()] or grp)) for _, grp in ordered]
-    merged_into: dict[int, int] = {}
-    for i, (by_i, fs_i, x0_i, x1_i, y0_i, cnt_i) in enumerate(meta):
-        best_j = -1
-        best_dy = 1e9
-        for j in range(max(0, i - 3), min(len(meta), i + 4)):
-            if i == j or j in merged_into:
+
+    def _split_clusters(chars: list[CharMap], fs_band: float) -> list[list[CharMap]]:
+        xs = sorted(chars, key=lambda c: c.src_bbox[0])
+        clusters: list[list[CharMap]] = []
+        last_nws: Optional[CharMap] = None
+        gap_lim = max(fs_band * 1.5, 6.0)
+        for ch in xs:
+            if not clusters:
+                clusters.append([ch])
+                if not ch.char.isspace():
+                    last_nws = ch
                 continue
-            by_j, fs_j, x0_j, x1_j, y0_j, _ = meta[j]
-            if fs_i >= fs_j * 0.85 or fs_j > 24.0 or cnt_i > 8 or (x1_i - x0_i) > fs_j * 5.0:
+            if ch.char.isspace():
+                clusters[-1].append(ch)
                 continue
-            dy = abs(by_i - by_j)
-            v_ov = min(y1s[i], y1s[j]) - max(y0_i, y0_j)
-            h_ov = min(x1_i, x1_j + fs_j * 0.6) - max(x0_i, x0_j - fs_j * 0.6)
-            if h_ov > 0 and (v_ov > 0.5 or dy <= fs_j * 0.52) and dy < best_dy:
-                best_dy = dy
-                best_j = j
-        if best_j >= 0:
-            merged_into[i] = best_j
-    for i, target in merged_into.items():
-        while target in merged_into:
-            target = merged_into[target]
-        ordered[target][1].extend(ordered[i][1])
-    return [ordered[idx] for idx in range(len(ordered)) if idx not in merged_into]
+            if last_nws is not None and (ch.src_bbox[0] - last_nws.src_bbox[2]) > gap_lim:
+                clusters.append([ch])
+            else:
+                clusters[-1].append(ch)
+            last_nws = ch
+        return clusters
+
+    absorbed_all: set[int] = set()
+    kept_override: dict[int, list[CharMap]] = {}
+    parent_additions: dict[int, list[CharMap]] = {}
+
+    for i, (_by_i, fs_i, _x0_i, _x1_i, _y0_i, _y1_i, _cnt_i) in enumerate(meta):
+        # Only try to fold bands that are genuinely smaller than at least one neighboring band.
+        has_bigger_neighbor = any(
+            j != i and meta[j][1] <= 24.0 and fs_i < meta[j][1] * 0.85
+            for j in range(max(0, i - 4), min(len(meta), i + 5))
+        )
+        if not has_bigger_neighbor:
+            continue
+        clusters = _split_clusters(ordered[i][1], fs_i)
+        unmerged: list[CharMap] = []
+        moved_any = False
+        for cl in clusters:
+            nws = [c for c in cl if not c.char.isspace()]
+            if not nws:
+                unmerged.extend(cl)
+                continue
+            c_cnt = len(nws)
+            cx0 = min(c.src_bbox[0] for c in nws)
+            cx1 = max(c.src_bbox[2] for c in nws)
+            cy0 = min(c.src_bbox[1] for c in nws)
+            cy1 = max(c.src_bbox[3] for c in nws)
+            c_by = statistics.median(c.baseline_y for c in nws)
+            best_j = -1
+            best_dy = 1e9
+            for j in range(max(0, i - 4), min(len(meta), i + 5)):
+                if i == j or j in absorbed_all:
+                    continue
+                by_j, fs_j, x0_j, x1_j, y0_j, y1_j, _ = meta[j]
+                if fs_i >= fs_j * 0.85 or fs_j > 24.0 or c_cnt > 14 or (cx1 - cx0) > fs_j * 7.5:
+                    continue
+                dy = abs(c_by - by_j)
+                v_ov = min(cy1, y1_j) - max(cy0, y0_j)
+                h_ov = min(cx1, x1_j + fs_j * 0.8) - max(cx0, x0_j - fs_j * 0.8)
+                if h_ov > 0 and (v_ov > 0.5 or dy <= fs_j * 0.58) and dy < best_dy:
+                    best_dy = dy
+                    best_j = j
+            if best_j >= 0:
+                parent_additions.setdefault(best_j, []).extend(cl)
+                moved_any = True
+            else:
+                unmerged.extend(cl)
+        if moved_any:
+            if not [c for c in unmerged if not c.char.isspace()]:
+                absorbed_all.add(i)
+            else:
+                kept_override[i] = unmerged
+
+    out: list[tuple[float, list[CharMap]]] = []
+    for idx in range(len(ordered)):
+        if idx in absorbed_all:
+            continue
+        by, grp = ordered[idx]
+        base = kept_override.get(idx, grp)
+        extra = parent_additions.get(idx)
+        out.append((by, (base + extra) if extra else base))
+    return out
 
 
 # 同一 y 带内允许的最大字号比。超过即视为不同排版元素（巨型序号 / 图注 / 脚注），

@@ -16,7 +16,8 @@
 
 2. **`pass4_guard.py`（占位符打码）**
    - 每次修改 `text`（上标 / 行内公式 / 正则 `{{KEEP_n}}`）**必须**同步调用 `_remap_spans_on_replace` 更新 `blk.spans` 的 `src_start/src_end`；触发过度打码熔断时必须还原 `orig_spans`。
-   - `_superscript_runs()` 跳过全大写工程行（字符 `>=8` 且命中 `>35%`）及长度过长/纯字母 run。
+   - `_superscript_runs()` 跳过全大写工程行（字符 `>=8` 且命中 `>35%`）、纯数字/编号小块（防 `1,2,10` 自嵌套）及长度过长/纯字母 run。
+   - `_block_chars_from_page()` 须经 `_sort_chars_reading_order()` 按基线+左到右重排；`_char_positions()` 跳过空白并限制前向窗口（`pos+24`），防连字/控制符跳飞后续上标；替换前校验 `text[start:end] == run_txt` 并禁止拆开邮编/数字（如 `400016`、`350017`）。
 
 3. **`pass6_translator.py`（翻译、术语表与本地模型）**
    - `_looks_translatable()` **必须**使用 `_NON_LATIN_SCRIPT_RE`（覆盖假名/谚文/西里尔/阿拉伯/泰文等），**不得**退回仅查汉字的 `_CJK_RE`（`_CJK_RE` 仅用于汉字专属检查）。
@@ -34,6 +35,7 @@
    - `_detect_table_grids(..., page_size=...)` 须将超大 `<=2x2` 刀线/包装框降级为 `frame_boxes`，不建 `TableGrid`。
    - `_detect_centered_titles(blocks, page_w)` **必须**同时在 `rebuild_page_blocks()` 和 `cluster_lines_into_blocks()` 调用（否则扫描封面页失效）；同行兄弟判定用 Y 重叠 `> 35%` 而非 `> 2pt`。
    - `_infer_align()` 须保留多行内部居中判定（保护居中序言）。
+   - `_merge_superscript_bands()` 须按水平间距切分短簇后逐簇折叠回下方正文行，禁止对整条 `yband` 一刀切拒绝（防止同行多个作者编号/基因型上标变成悬浮幽灵块）。
    - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框，避免误锁正文。
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
@@ -77,6 +79,7 @@
 | `FIX-016` | 12-20 | 扫描标题卡死 `48pt`、彩字变黑、擦除有白块/色差 | 硬编码上限、85 分位采到背景、纯色整块覆盖 | `ocr_inpaint.py` | `max_fs` 按页高；离群笔画采样；`bg_is_flat` 保纯色快路径 | `test_scan_fidelity_fixes.py`, `test_milestone3_ocr_inpaint.py` |
 | `FIX-017` | 12-20 | 前端拖动滚动条无法左右对照同步滑动 | 改版后 `onscroll` 仍绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`，真正滚动容器是 `#leftBody`/`#rightBody` | `index.html` | 左右同步滚动必须绑在 `#leftBody`/`#rightBody` 并用 `requestAnimationFrame` 防回弹 | `test_index_html_binds_scroll_sync_to_pane_bodies` |
 | `FIX-018` | 12-20 | 扫描书 P22 人像照片仍过曝偏色且裁切（`job_b17de53e6b`） | 右侧书脊暗边使 `dewarp_photo_quad` 误判梯形，设 `did_dewarp=True` 后跳过保护并触发 `_normalized_luma` 漂白 | `ocr_inpaint.py` | 透视矫正须有内侧角点（`>=2`）与三边暗背景（`>=25%`）；平整无倾斜去阴影阈值 `border_std>22` 或 `border_spr>35` | `test_dewarp_skips_full_bleed_portrait_with_one_dark_edge` |
+| `FIX-019` | 12-20 | 学术论文作者编号悬空撞字、邮编错抬、`Ctsk^{Spp1}/Spp1^{f/f}` 与 `0.5%^{47}` 错位（*Cancer Cell* `job_3597bae4d2`） | `_merge_superscript_bands` 整行拒绝多上标带；Pass 4 未重排字符且 `_char_positions` 无界跳飞，缺数字中间保护与自嵌套防护 | `pass3_layout.py`, `pass4_guard.py`, `index.html` | 上标逐簇折叠；`_block_chars_from_page` 重排；`_char_positions` 限窗；禁拆邮编/纯数块；前端 `<sup>` 渲染 | `test_superscript_folding.py` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

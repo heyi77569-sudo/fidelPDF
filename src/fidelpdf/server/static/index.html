@@ -626,6 +626,7 @@ function expandWithSpanMap(b, rawText) {
   const keys = Object.keys(tokens);
   if (!keys.length || !text) return { text, map: null };
   const map = new Array(text.length + 1).fill(0);
+  const supRanges = [];
   let out = "";
   let cursor = 0;
   const re = /\{\{KEEP_\d+\}\}/g;
@@ -639,6 +640,9 @@ function expandWithSpanMap(b, rawText) {
     const rep = ptok ? String(ptok.text ?? m[0]) : m[0];
     const startOut = out.length;
     out += rep;
+    if (ptok && ptok.kind === "superscript" && rep.length) {
+      supRanges.push({ s: startOut, e: startOut + rep.length });
+    }
     map[m.index] = startOut;
     for (let i = m.index + 1; i < m.index + m[0].length; i++) map[i] = startOut;
     cursor = m.index + m[0].length;
@@ -648,7 +652,7 @@ function expandWithSpanMap(b, rawText) {
     out += text[i];
   }
   map[text.length] = out.length;
-  return { text: out, map };
+  return { text: out, map, supRanges };
 }
 function isFlowParagraph(b) {
   return b.block_type === "paragraph"
@@ -668,8 +672,8 @@ function spanRuns(b) {
   if (!b.spans || !b.spans.length) return { text: expandTokenText(b, b.dst_text ?? ""), runs: [] };
   const raw = b.dst_text ?? "";
   const hasGraphic = Object.values(b.protected_tokens || {}).some(pt => pt && (pt.kind === "inline_formula" || pt.kind === "superscript"));
-  const { text: exp, map } = expandWithSpanMap(b, raw);
-  if (hasGraphic) return { text: exp, runs: [] };
+  const { text: exp, map, supRanges } = expandWithSpanMap(b, raw);
+  if (hasGraphic) return { text: exp, runs: [], supRanges: supRanges || [] };
   const out = [];
   for (const sp of b.spans) {
     const s = sp.dst_start, e = sp.dst_end;
@@ -685,40 +689,53 @@ function spanRuns(b) {
   }
   out.sort((a, b2) => a.s - b2.s);
   let prev = 0;
-  for (const r of out) { if (r.s < prev) return { text: exp, runs: [] }; prev = r.e; }
-  return { text: exp, runs: out };
+  for (const r of out) { if (r.s < prev) return { text: exp, runs: [], supRanges: supRanges || [] }; prev = r.e; }
+  return { text: exp, runs: out, supRanges: supRanges || [] };
 }
 function buildStyledPreview(b) {
   const holder = document.createDocumentFragment();
+  const rawDst = b.dst_text ?? "";
+  const { supRanges: expSup } = expandWithSpanMap(b, rawDst);
   const { text: expDst, runs } = spanRuns(b);
+  const supRanges = expSup || [];
   const flow = isFlowParagraph(b);
   const lines = (b.typeset_result && b.typeset_result.lines && b.typeset_result.lines.length)
     ? b.typeset_result.lines.map(ln => expandTokenText(b, ln)) : [expDst];
   const pushStyled = (target, chunk, off) => {
     if (!chunk) return;
-    if (!runs.length) { target.appendChild(document.createTextNode(chunk)); return; }
+    if (!runs.length && !supRanges.length) { target.appendChild(document.createTextNode(chunk)); return; }
     let i = 0;
     while (i < chunk.length) {
       const abs = off + i;
       const hit = runs.find(r => abs >= r.s && abs < r.e);
+      const sup = supRanges.find(r => abs >= r.s && abs < r.e);
       let j = i + 1;
       while (j < chunk.length) {
         const a2 = off + j;
         const h2 = runs.find(r => a2 >= r.s && a2 < r.e);
-        if ((h2 ? h2.s : -1) !== (hit ? hit.s : -1)) break;
+        const s2 = supRanges.find(r => a2 >= r.s && a2 < r.e);
+        if ((h2 ? h2.s : -1) !== (hit ? hit.s : -1) || (s2 ? s2.s : -1) !== (sup ? sup.s : -1)) break;
         j++;
       }
       const seg = chunk.slice(i, j);
+      let node = document.createTextNode(seg);
       if (hit && (hit.bold || hit.italic || hit.color)) {
         const sp = document.createElement("span");
         if (hit.bold) sp.className += " sp-b";
         if (hit.italic) sp.className += " sp-i";
         if (hit.color && hit.color.length >= 3) sp.style.color = `rgb(${hit.color[0]},${hit.color[1]},${hit.color[2]})`;
-        sp.textContent = seg;
-        target.appendChild(sp);
-      } else {
-        target.appendChild(document.createTextNode(seg));
+        sp.appendChild(node);
+        node = sp;
       }
+      if (sup) {
+        const se = document.createElement("sup");
+        se.style.fontSize = "0.72em";
+        se.style.verticalAlign = "super";
+        se.style.lineHeight = "0";
+        se.appendChild(node);
+        node = se;
+      }
+      target.appendChild(node);
       i = j;
     }
   };

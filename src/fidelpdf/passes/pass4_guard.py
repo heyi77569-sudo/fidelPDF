@@ -85,6 +85,52 @@ def _chars_to_refs(chars: list[CharMap]) -> list[StreamOpRef]:
     return [StreamOpRef(stream_id=sid, op_indices=[op], tj_slice=items) for (sid, op), items in by_op.items()]
 
 
+def _sort_chars_reading_order(chars: list[CharMap]) -> list[CharMap]:
+    """Cluster main-sized chars into lines first, attach smaller sup/sub chars, and sort L->R."""
+    non_ws = [c for c in chars if not c.char.isspace()]
+    if len(non_ws) < 2:
+        return list(chars)
+    max_fs = max(c.font_size for c in non_ws)
+    main_chars = [c for c in chars if c.font_size >= max_fs * 0.72] or list(chars)
+    small_chars = [c for c in chars if c.font_size < max_fs * 0.72] if main_chars is not chars else []
+    main_nws = [c for c in main_chars if not c.char.isspace()] or main_chars
+    fs_med = statistics.median(c.font_size for c in main_nws)
+    tol = max(fs_med * 0.55, 2.5)
+    lines: list[list[CharMap]] = []
+    for ch in sorted(main_chars, key=lambda c: (c.baseline_y, c.src_bbox[0])):
+        if lines:
+            l_by = statistics.median(c.baseline_y for c in lines[-1])
+            if abs(ch.baseline_y - l_by) <= tol:
+                lines[-1].append(ch)
+                continue
+        lines.append([ch])
+    line_bys = [statistics.median(c.baseline_y for c in ln) for ln in lines]
+    attach_tol = max(fs_med * 0.65, 4.5)
+    for ch in small_chars:
+        best_idx = -1
+        best_score = 1e9
+        for li, l_by in enumerate(line_bys):
+            diff = l_by - ch.baseline_y
+            dist = abs(diff)
+            if dist <= attach_tol:
+                # Prefer the baseline below for raised superscripts.
+                score = dist if 0.0 <= diff <= fs_med * 0.65 else dist + 1.5
+                if score < best_score:
+                    best_score = score
+                    best_idx = li
+        if best_idx >= 0:
+            lines[best_idx].append(ch)
+        else:
+            lines.append([ch])
+            line_bys.append(ch.baseline_y)
+    ordered_pairs = sorted(zip(line_bys, lines), key=lambda p: p[0])
+    out: list[CharMap] = []
+    for _by, ln in ordered_pairs:
+        ln.sort(key=lambda c: c.src_bbox[0])
+        out.extend(ln)
+    return out
+
+
 def _block_chars_from_page(blk: BlockIR, page_chars: list[CharMap]) -> list[CharMap]:
     x0, y0, x1, y1 = blk.src_bbox
     out: list[CharMap] = []
@@ -93,7 +139,7 @@ def _block_chars_from_page(blk: BlockIR, page_chars: list[CharMap]) -> list[Char
         cy = (ch.src_bbox[1] + ch.src_bbox[3]) * 0.5
         if (x0 - 2.0) <= cx <= (x1 + 2.0) and (y0 - 2.0) <= cy <= (y1 + 2.0):
             out.append(ch)
-    return out
+    return _sort_chars_reading_order(out)
 
 
 def _char_positions(chars: list[CharMap], text: str) -> dict[int, tuple[int, int]]:
@@ -106,7 +152,10 @@ def _char_positions(chars: list[CharMap], text: str) -> dict[int, tuple[int, int
     pos_of: dict[int, tuple[int, int]] = {}
     pos = 0
     for ch in chars:
-        idx = text.find(ch.char, pos)
+        if not ch.char or ch.char.isspace():
+            continue
+        # Bound the forward window so a single ligature/artifact glyph cannot jump past the rest of the paragraph.
+        idx = text.find(ch.char, pos, pos + 24)
         if idx < 0:
             continue
         pos_of[id(ch)] = (idx, idx + len(ch.char))
@@ -124,6 +173,9 @@ def _superscript_runs(chars: list[CharMap]) -> list[tuple[list[CharMap], float, 
     """
     non_ws = [c for c in chars if not c.char.isspace()]
     if len(non_ws) < 3:
+        return []
+    # Standalone numeric/affiliation index blocks (e.g. "1,2,10") must never self-nest superscripts.
+    if re.fullmatch(r"[\d,.\-\u2013\u2014+*;\s]+", "".join(c.char for c in non_ws)):
         return []
     fs_med = statistics.median(c.font_size for c in non_ws)
     if fs_med <= 0:
@@ -303,6 +355,13 @@ def apply_pass4_guard(
                 if start < 0 or end <= start:
                     continue
                 run_txt = "".join(c.char for c in run)
+                if text[start:end] != run_txt:
+                    continue
+                # Never carve digits out of the middle/end of a postcode or number (e.g. 400016, 350017).
+                if re.fullmatch(r"[\d,]+", run_txt) and (
+                    (start > 0 and text[start - 1].isdigit()) or (end < len(text) and text[end].isdigit())
+                ):
+                    continue
                 key = f"{{{{KEEP_{keep_idx}}}}}"
                 tokens[key] = ProtectedToken(
                     text=run_txt,
