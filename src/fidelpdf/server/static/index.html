@@ -102,7 +102,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 #workspaceMain.true-pdf-right .dst-box.dragging{border-color:#818cf8;background:rgba(99,102,241,.14)}
 .dst-text-preview .sp-b{font-weight:700}
 .dst-text-preview .sp-i{font-style:italic}
-.handle{display:none;position:absolute;width:7px;height:7px;border:1.5px solid #fff;border-radius:50%;background:var(--brand);box-shadow:0 1px 3px rgba(2,6,23,.5);z-index:3}
+.handle{display:none;position:absolute;width:7px;height:7px;border:1.5px solid #fff;border-radius: 50%;background:var(--brand);box-shadow:0 1px 3px rgba(2,6,23,.5);z-index:3}
 .dst-box.selected:not(.locked)>.handle{display:block}
 .dst-box.compact-h>.h-n,.dst-box.compact-h>.h-s{display:none!important}
 .dst-box.compact-w>.h-w,.dst-box.compact-w>.h-e{display:none!important}
@@ -182,6 +182,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <select id="preset"><option value="general">通用文档</option><option value="brochure_manual">外贸画册/说明书</option><option value="academic">学术论文</option><option value="contract_finance">合同/财报</option></select>
       <input type="text" id="pagesSpec" placeholder="页码 1-3" style="width:96px" />
       <button id="btnStart" class="primary">解析并翻译</button>
+      <button id="btnSwitchLang" class="secondary" style="display:none" title="复用当前已剥离底板，直接翻译为所选语言">复用底板译此语种</button>
     </div>
 
     <span class="tb-sep"></span>
@@ -1319,48 +1320,106 @@ document.getElementById("btnStart").onclick = async () => {
     drawAllOverlays();
     setProgress(0, job.page_count);
     rememberJob();
-    setStatus(`底板就绪 (${job.page_count} 页)，正在启动翻译...`, "live");
-
-    const donePages = new Set();
-    const es = new EventSource(`/api/v1/jobs/${jobId}/events?lang=${encodeURIComponent(dstLang)}`);
-    activeES = es;
-    es.addEventListener("stage_changed", (ev) => {
-      const st = JSON.parse(ev.data).stage;
-      const map = { prescan_glossary: "正在抽取文档术语表...", translating_pages: "正在并发翻译各页...", pass6_translate: "正在初始化翻译队列..." };
-      if (map[st]) setStatus(map[st], "live");
-    });
-    es.addEventListener("page_ready", (ev) => {
-      const d = JSON.parse(ev.data); donePages.add(d.page_index);
-      if (irDoc && irDoc.pages && d.page) {
-        const idx = irDoc.pages.findIndex(p => p.page_index === d.page_index);
-        if (idx >= 0) irDoc.pages[idx] = d.page;
-        drawPageOverlay(d.page);
-        if (truePdfRightEnabled()) refreshRightPageImage(d.page_index);
-        updateWarnBadge();
-      }
-      setProgress(donePages.size, job.page_count);
-      setStatus(`已完成翻译 ${donePages.size} / ${job.page_count} 页`, "live");
-    });
-    es.addEventListener("job_completed", async () => {
-      es.close(); activeES = null;
-      irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
-      drawAllOverlays();
-      if (truePdfRightEnabled()) refreshAllRightPageImages();
-      setProgress(1, 1);
-      document.getElementById("btnExport").disabled = false;
-      document.getElementById("btnStart").disabled = false;
-      setStatus("翻译完成，点击左右任意文本即可编辑", "done");
-    });
-    es.addEventListener("error", (ev) => {
-      if (ev.data) {
-        es.close(); activeES = null;
-        document.getElementById("btnStart").disabled = false;
-        setStatus("翻译出错: " + ev.data, "err");
-      }
-    });
+    document.getElementById("btnSwitchLang").style.display = "inline-flex";
+    setStatus(
+      job.reused_base
+        ? `已命中历史底板缓存（跳过剥离，${job.page_count} 页），正在启动翻译...`
+        : `底板就绪 (${job.page_count} 页)，正在启动翻译...`,
+      "live"
+    );
+    subscribeJobEvents(jobId, dstLang, job.page_count);
   } catch (err) {
     document.getElementById("btnStart").disabled = false;
     setStatus("请求异常: " + err.message, "err");
+  }
+};
+
+function subscribeJobEvents(targetJobId, targetLang, pageCount) {
+  const donePages = new Set();
+  const es = new EventSource(`/api/v1/jobs/${targetJobId}/events?lang=${encodeURIComponent(targetLang)}`);
+  activeES = es;
+  const unlockBtns = () => {
+    document.getElementById("btnStart").disabled = false;
+    document.getElementById("btnSwitchLang").disabled = false;
+  };
+  es.addEventListener("stage_changed", (ev) => {
+    const st = JSON.parse(ev.data).stage;
+    const map = { prescan_glossary: "正在抽取文档术语表...", translating_pages: "正在并发翻译各页...", pass6_translate: "正在初始化翻译队列..." };
+    if (map[st]) setStatus(map[st], "live");
+  });
+  es.addEventListener("page_ready", (ev) => {
+    const d = JSON.parse(ev.data); donePages.add(d.page_index);
+    if (irDoc && irDoc.pages && d.page) {
+      const idx = irDoc.pages.findIndex(p => p.page_index === d.page_index);
+      if (idx >= 0) irDoc.pages[idx] = d.page;
+      drawPageOverlay(d.page);
+      if (truePdfRightEnabled()) refreshRightPageImage(d.page_index);
+      updateWarnBadge();
+    }
+    setProgress(donePages.size, pageCount);
+    setStatus(`已完成翻译 ${donePages.size} / ${pageCount} 页`, "live");
+  });
+  es.addEventListener("job_completed", async () => {
+    es.close(); activeES = null;
+    irDoc = await (await fetch(`/api/v1/jobs/${targetJobId}/ir?lang=${encodeURIComponent(targetLang)}`)).json();
+    drawAllOverlays();
+    if (truePdfRightEnabled()) refreshAllRightPageImages();
+    setProgress(1, 1);
+    document.getElementById("btnExport").disabled = false;
+    unlockBtns();
+    setStatus("翻译完成，点击左右任意文本即可编辑", "done");
+  });
+  es.addEventListener("error", (ev) => {
+    if (ev.data) {
+      es.close(); activeES = null;
+      unlockBtns();
+      setStatus("翻译出错: " + ev.data, "err");
+    }
+  });
+}
+
+document.getElementById("btnSwitchLang").onclick = async () => {
+  if (!jobId) return;
+  const targetLang = document.getElementById("dstLang").value;
+  if (activeES) { activeES.close(); activeES = null; }
+  closeInspector();
+  document.getElementById("btnStart").disabled = true;
+  document.getElementById("btnSwitchLang").disabled = true;
+  document.getElementById("btnExport").disabled = true;
+  setProgress(0, 1);
+  setStatus(`正在复用底板切换至 ${targetLang}...`, "live");
+  try {
+    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/translate`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dst_lang: targetLang }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      document.getElementById("btnStart").disabled = false;
+      document.getElementById("btnSwitchLang").disabled = false;
+      setStatus("切换语种失败: " + (data.message || data.detail || res.status), "err");
+      return;
+    }
+    if (data.cached) {
+      await openJob(jobId, targetLang);
+      document.getElementById("btnStart").disabled = false;
+      document.getElementById("btnSwitchLang").disabled = false;
+      setStatus(`已直接切换至 ${targetLang}（复用底板与已有译文）`, "done");
+      return;
+    }
+    dstLang = targetLang;
+    pagesMetaCache = data.pages_meta || pagesMetaCache;
+    buildPageContainers(pagesMetaCache, rightBody, "right", rightImageVariant());
+    irDoc = await (await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
+    drawAllOverlays();
+    rememberJob();
+    setProgress(0, data.page_count);
+    setStatus(`已复用底板跳过剥离，正在翻译为 ${targetLang}...`, "live");
+    subscribeJobEvents(jobId, dstLang, data.page_count);
+  } catch (err) {
+    document.getElementById("btnStart").disabled = false;
+    document.getElementById("btnSwitchLang").disabled = false;
+    setStatus("切换语种异常: " + err.message, "err");
   }
 };
 
@@ -1442,6 +1501,19 @@ async function loadHistory() {
       const stamp = isNaN(when.getTime()) ? "-" : when.toLocaleString();
       metaEl.textContent = `${j.page_count || 0} 页 · ${j.job_id} · ${stamp}`;
       main.appendChild(nameEl); main.appendChild(metaEl);
+      if (j.langs && j.langs.length) {
+        const pills = document.createElement("div");
+        pills.style.cssText = "display:flex;gap:4px;margin-top:4px;flex-wrap:wrap";
+        for (const lg of j.langs) {
+          const pill = document.createElement("button");
+          pill.className = "secondary";
+          pill.style.cssText = "padding:1px 6px;font-size:10px;height:18px;border-radius:5px";
+          pill.textContent = lg.toUpperCase();
+          pill.onclick = (ev) => { ev.stopPropagation(); openJob(j.job_id, lg); };
+          pills.appendChild(pill);
+        }
+        main.appendChild(pills);
+      }
       main.onclick = () => openJob(j.job_id, (j.langs && j.langs[0]) || j.dst_lang || dstLang);
 
       const del = document.createElement("button");
@@ -1486,6 +1558,7 @@ function resetToEmptyState() {
   rightBody.innerHTML = "";
   document.getElementById("inspector").classList.remove("open");
   document.getElementById("btnExport").disabled = true;
+  document.getElementById("btnSwitchLang").style.display = "none";
   document.getElementById("btnWarn").style.display = "none";
   setProgress(0, 1);
   dropzoneEl.classList.remove("hidden");
@@ -1522,6 +1595,7 @@ async function openJob(targetId, lang) {
     buildPageContainers(pagesMetaCache, rightBody, "right", rightImageVariant());
     drawAllOverlays();
     document.getElementById("btnExport").disabled = false;
+    document.getElementById("btnSwitchLang").style.display = "inline-flex";
     setProgress(1, 1);
     rememberJob();
     setStatus(`已恢复任务 ${targetId}（${pagesMetaCache.length} 页）`, "done");

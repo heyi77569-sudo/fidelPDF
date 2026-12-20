@@ -143,6 +143,92 @@ class ExportRequest(BaseModel):
     slice_only: bool = False
 
 
+class TranslateJobLangRequest(BaseModel):
+    dst_lang: str = "zh"
+    provider: str = "openai"
+    model: Optional[str] = None
+    glossary: Optional[dict[str, str]] = None
+    force: bool = False
+
+
+def _compute_parse_key(
+    pdf_bytes: bytes,
+    src_lang: str,
+    preset: str,
+    pages: Optional[str],
+    translate_images: bool,
+) -> str:
+    """Stable hash for reusing Pass 0-5 parsed artifacts across target languages."""
+    h = hashlib.sha256()
+    h.update(pdf_bytes)
+    meta = json.dumps(
+        [src_lang or "auto", preset or "general", pages or "", bool(translate_images)],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    h.update(b"\x00")
+    h.update(meta)
+    return h.hexdigest()[:24]
+
+
+def _find_reusable_parse_workspace(
+    ws_root: Path,
+    parse_key: str,
+    exclude_dir: Optional[Path] = None,
+) -> Optional[Path]:
+    """Find newest existing workspace whose Pass 0-5 parse matches `parse_key`."""
+    candidates: list[tuple[float, Path]] = []
+    try:
+        entries = list(ws_root.iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        if exclude_dir is not None and entry.resolve() == exclude_dir.resolve():
+            continue
+        meta_file = entry / "parse_meta.json"
+        if not (
+            meta_file.is_file()
+            and (entry / "base_ir.json").is_file()
+            and (entry / "clean_base.pdf").is_file()
+            and (entry / "source_ref.pdf").is_file()
+        ):
+            continue
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            if meta.get("parse_key") == parse_key:
+                candidates.append((entry.stat().st_mtime, entry))
+        except Exception:
+            continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def _clone_parsed_workspace(src_dir: Path, dst_dir: Path, new_job_id: str) -> Any:
+    """Clone Pass 0-5 artifacts into a fresh job workspace so delete isolation is preserved."""
+    for name in ("source_ref.pdf", "clean_base.pdf", "parse_meta.json"):
+        sp = src_dir / name
+        if sp.is_file():
+            shutil.copy2(sp, dst_dir / name)
+    for ov in src_dir.glob("seal_*.png"):
+        shutil.copy2(ov, dst_dir / ov.name)
+    src_ws = JobWorkspace(src_dir)
+    base_ir = src_ws.load_base_ir()
+    for p in base_ir.pages:
+        for rel in p.foreground_overlays or []:
+            sp = src_dir / rel
+            if sp.is_file():
+                dp = dst_dir / rel
+                dp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sp, dp)
+    base_ir.job_id = new_job_id
+    dst_ws = JobWorkspace(dst_dir)
+    dst_ws.save_base_ir(base_ir)
+    return base_ir
+
+
 def _page_preview_signature(page_ir: PageIR, clean_base_path: Path) -> str:
     """Short content signature for caching a single-page true-PDF preview."""
     try:
@@ -204,9 +290,10 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
     ws_root.mkdir(parents=True, exist_ok=True)
     engine = FidelPDFEngine()
 
-    # Per-job SSE event history + condition for replay + live in-memory IR cache
-    event_logs: dict[str, list[tuple[str, dict[str, Any]]]] = {}
-    event_conds: dict[str, asyncio.Condition] = {}
+    # Per-(job_id, lang) SSE event history + condition for replay + live in-memory IR cache
+    event_logs: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+    event_conds: dict[tuple[str, str], asyncio.Condition] = {}
+    latest_job_lang: dict[str, str] = {}
     live_irs: dict[tuple[str, str], Any] = {}
 
     def _ttl_hours() -> float:
@@ -246,12 +333,45 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
 
     app = FastAPI(title="FidelPDF Workbench API", version="1.2", lifespan=_lifespan)
 
-    async def push_event(job_id: str, ev: str, data: dict[str, Any]) -> None:
-        event_logs.setdefault(job_id, []).append((ev, data))
-        cond = event_conds.get(job_id)
+    async def push_event(job_id: str, lang: str, ev: str, data: dict[str, Any]) -> None:
+        key = (job_id, lang)
+        event_logs.setdefault(key, []).append((ev, data))
+        cond = event_conds.get(key)
         if cond is not None:
             async with cond:
                 cond.notify_all()
+
+    def _start_bg_translate(
+        job_id: str,
+        job_dir: Path,
+        dst_lang: str,
+        provider_name: str,
+        model: Optional[str],
+        user_gloss: Optional[dict[str, str]],
+    ) -> None:
+        key = (job_id, dst_lang)
+        event_logs[key] = []
+        event_conds[key] = asyncio.Condition()
+        latest_job_lang[job_id] = dst_lang
+
+        async def _run() -> None:
+            try:
+                prov = build_provider(provider_name=provider_name, target_lang=dst_lang, model=model)
+                await engine.translate_lang_async(
+                    job_dir,
+                    dst_lang,
+                    prov,
+                    user_glossary=user_gloss,
+                    on_event=lambda ev, data: asyncio.create_task(push_event(job_id, dst_lang, ev, data)),
+                    on_ir_init=lambda ir_obj: live_irs.__setitem__(key, ir_obj),
+                )
+                live_irs.pop(key, None)
+                await push_event(job_id, dst_lang, "job_completed", {"job_id": job_id, "lang": dst_lang})
+            except Exception as exc:
+                live_irs.pop(key, None)
+                await push_event(job_id, dst_lang, "error", {"message": str(exc), "lang": dst_lang})
+
+        asyncio.create_task(_run())
 
     @app.exception_handler(FidelPDFError)
     async def fidel_err_handler(_, exc: FidelPDFError) -> JSONResponse:
@@ -292,10 +412,13 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         if not target.is_dir():
             raise FidelPDFError(ERR_JOB_NOT_FOUND, f"Job {job_id} not found", 404)
         await asyncio.to_thread(shutil.rmtree, target, True)
-        event_logs.pop(job_id, None)
-        event_conds.pop(job_id, None)
+        for key in [k for k in event_logs if k[0] == job_id]:
+            event_logs.pop(key, None)
+        for key in [k for k in event_conds if k[0] == job_id]:
+            event_conds.pop(key, None)
         for key in [k for k in live_irs if k[0] == job_id]:
             live_irs.pop(key, None)
+        latest_job_lang.pop(job_id, None)
         return {"deleted": job_id, "existed": True}
 
     @app.post("/api/v1/jobs")
@@ -309,6 +432,7 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         provider: str = Form("openai"),
         model: Optional[str] = Form(None),
         translate_images: bool = Form(False),
+        force_reparse: bool = Form(False),
     ) -> dict[str, Any]:
         job_id = f"job_{uuid.uuid4().hex[:10]}"
         job_dir = ws_root / job_id
@@ -318,48 +442,49 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         input_path.write_bytes(content)
 
         user_gloss = json.loads(glossary_json) if glossary_json else None
-        event_logs[job_id] = []
-        event_conds[job_id] = asyncio.Condition()
+        key = (job_id, dst_lang)
+        event_logs[key] = []
+        event_conds[key] = asyncio.Condition()
+        latest_job_lang[job_id] = dst_lang
         loop = asyncio.get_running_loop()
 
         def sync_emit(ev: str, data: dict[str, Any]) -> None:
-            loop.call_soon_threadsafe(lambda: asyncio.create_task(push_event(job_id, ev, data)))
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(push_event(job_id, dst_lang, ev, data)))
 
-        # Run Pass 0..5 synchronously first so page_count and invalid/encrypted errors return immediately
-        base_ir = await asyncio.to_thread(
-            engine.parse,
-            input_path,
-            job_dir,
-            job_id=job_id,
-            src_lang=src_lang,
-            preset=preset,
-            pages_spec=pages,
-            on_event=sync_emit,
-            translate_images=translate_images,
-        )
+        parse_key = _compute_parse_key(content, src_lang, preset, pages, translate_images)
+        reused_src = None if force_reparse else _find_reusable_parse_workspace(ws_root, parse_key, exclude_dir=job_dir)
+        reused_base = False
+        if reused_src is not None:
+            base_ir = await asyncio.to_thread(_clone_parsed_workspace, reused_src, job_dir, job_id)
+            reused_base = True
+        else:
+            # Run Pass 0..5 synchronously first so page_count and invalid/encrypted errors return immediately
+            base_ir = await asyncio.to_thread(
+                engine.parse,
+                input_path,
+                job_dir,
+                job_id=job_id,
+                src_lang=src_lang,
+                preset=preset,
+                pages_spec=pages,
+                on_event=sync_emit,
+                translate_images=translate_images,
+            )
+            meta_payload = {
+                "parse_key": parse_key,
+                "original_filename": file.filename or "upload.pdf",
+                "translate_images": bool(translate_images),
+            }
+            (job_dir / "parse_meta.json").write_text(
+                json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8"
+            )
 
-        async def run_bg_translate() -> None:
-            try:
-                prov = build_provider(provider_name=provider, target_lang=dst_lang, model=model)
-                await engine.translate_lang_async(
-                    job_dir,
-                    dst_lang,
-                    prov,
-                    user_glossary=user_gloss,
-                    on_event=lambda ev, data: asyncio.create_task(push_event(job_id, ev, data)),
-                    on_ir_init=lambda ir_obj: live_irs.__setitem__((job_id, dst_lang), ir_obj),
-                )
-                live_irs.pop((job_id, dst_lang), None)
-                await push_event(job_id, "job_completed", {"job_id": job_id, "lang": dst_lang})
-            except Exception as exc:
-                live_irs.pop((job_id, dst_lang), None)
-                await push_event(job_id, "error", {"message": str(exc)})
-
-        asyncio.create_task(run_bg_translate())
+        _start_bg_translate(job_id, job_dir, dst_lang, provider, model, user_gloss)
         return {
             "job_id": job_id,
             "page_count": base_ir.doc_meta.page_count,
             "dst_lang": dst_lang,
+            "reused_base": reused_base,
             "pages_meta": [
                 {
                     "page_index": p.page_index,
@@ -371,21 +496,55 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
             ],
         }
 
+    @app.post("/api/v1/jobs/{job_id}/translate")
+    async def translate_job_lang(job_id: str, body: TranslateJobLangRequest) -> dict[str, Any]:
+        """Translate an already-parsed job into another language without re-running Pass 0-5."""
+        ws = _get_ws(job_id)
+        if not ws.base_ir_path.is_file() or not ws.shared_clean_base_path.is_file():
+            raise HTTPException(status_code=404, detail="Parsed base_ir.json or clean_base.pdf not found")
+        base_ir = ws.load_base_ir()
+        pages_meta = [
+            {
+                "page_index": p.page_index,
+                "width": p.width,
+                "height": p.height,
+                "page_type": p.preflight.page_type,
+            }
+            for p in base_ir.pages
+        ]
+        if not body.force and ws.lang_ir_path(body.dst_lang).is_file():
+            return {
+                "job_id": job_id,
+                "dst_lang": body.dst_lang,
+                "cached": True,
+                "reused_base": True,
+                "page_count": base_ir.doc_meta.page_count,
+                "pages_meta": pages_meta,
+            }
+        _start_bg_translate(job_id, ws.root, body.dst_lang, body.provider, body.model, body.glossary)
+        return {
+            "job_id": job_id,
+            "dst_lang": body.dst_lang,
+            "cached": False,
+            "reused_base": True,
+            "page_count": base_ir.doc_meta.page_count,
+            "pages_meta": pages_meta,
+        }
 
     @app.get("/api/v1/jobs/{job_id}/events")
     async def job_events(job_id: str, lang: Optional[str] = Query(None)) -> EventSourceResponse:
         _get_ws(job_id)
+        use_lang = lang or latest_job_lang.get(job_id) or "zh"
+        ev_key = (job_id, use_lang)
 
         async def gen():
             sent = 0
-            cond = event_conds.setdefault(job_id, asyncio.Condition())
+            cond = event_conds.setdefault(ev_key, asyncio.Condition())
             while True:
-                logs = event_logs.get(job_id, [])
+                logs = event_logs.get(ev_key, [])
                 while sent < len(logs):
                     ev, data = logs[sent]
                     sent += 1
-                    if lang and "lang" in data and data["lang"] != lang:
-                        continue
                     yield {"event": ev, "data": json.dumps(data, ensure_ascii=False)}
                     if ev in ("job_completed", "error"):
                         return
