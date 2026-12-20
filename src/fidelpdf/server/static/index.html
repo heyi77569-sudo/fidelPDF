@@ -87,24 +87,29 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .page-badge.ink-ok{background:rgba(21,94,59,.86);color:#dcfce7}
 .page-badge.ink-bad{background:rgba(153,27,27,.92);color:#fff;pointer-events:auto;cursor:help}
 .overlay-layer{position:absolute;inset:0;pointer-events:none}
-.src-box{position:absolute;border:1px dashed rgba(56,189,248,.5);background:rgba(56,189,248,.05);border-radius:2px;pointer-events:auto;cursor:pointer;transition:background .12s,border-color .12s}
-.src-box:hover,.src-box.active{border-color:rgba(56,189,248,.95);background:rgba(56,189,248,.12)}
+.src-box{position:absolute;border:1px solid transparent;background:transparent;border-radius:2px;pointer-events:auto;cursor:pointer;transition:background .12s,border-color .12s}
+.show-boxes .src-box{border:1px dashed rgba(56,189,248,.45);background:rgba(56,189,248,.04)}
+.src-box:hover,.src-box.active{border:1px dashed rgba(56,189,248,.95);background:rgba(56,189,248,.12)}
 .dst-box{position:absolute;border:1px solid transparent;border-radius:2px;pointer-events:auto;cursor:move;transition:border-color .12s,box-shadow .12s}
-.show-boxes .dst-box{border-color:rgba(99,102,241,.45)}
+.show-boxes .dst-box{border-color:rgba(99,102,241,.42)}
 .dst-box:hover{border-color:rgba(99,102,241,.85);box-shadow:0 0 0 1px rgba(99,102,241,.25)}
 .dst-box.selected{border-color:#818cf8;box-shadow:0 0 0 2px rgba(129,140,248,.35)}
-.dst-box.warn{border-color:rgba(251,191,36,.75)}
+.dst-box.warn::after{content:"";position:absolute;right:1px;top:1px;width:5px;height:5px;border-radius:50%;background:rgba(251,191,36,.85);pointer-events:none}
+.show-boxes .dst-box.warn,.dst-box.warn:hover,.dst-box.warn.selected{border-color:rgba(251,191,36,.8)}
 .dst-box.locked{cursor:default}
 .dst-text-preview{position:absolute;inset:0;white-space:pre-wrap;overflow:hidden;pointer-events:none;color:#0f172a}
 #workspaceMain.true-pdf-right .dst-text-preview{opacity:0;pointer-events:none}
 #workspaceMain.true-pdf-right .dst-box.dragging{border-color:#818cf8;background:rgba(99,102,241,.14)}
 .dst-text-preview .sp-b{font-weight:700}
 .dst-text-preview .sp-i{font-style:italic}
-.handle{position:absolute;width:9px;height:9px;border:2px solid #fff;border-radius: 50%;background:var(--brand);box-shadow:0 1px 4px rgba(2,6,23,.5);z-index:2}
-.h-nw{left:-5px;top:-5px;cursor:nwse-resize}.h-ne{right:-5px;top:-5px;cursor:nesw-resize}
-.h-sw{left:-5px;bottom:-5px;cursor:nesw-resize}.h-se{right:-5px;bottom:-5px;cursor:nwse-resize}
-.h-n{left:50%;top:-5px;margin-left:-4.5px;cursor:ns-resize}.h-s{left:50%;bottom:-5px;margin-left:-4.5px;cursor:ns-resize}
-.h-w{left:-5px;top:50%;margin-top:-4.5px;cursor:ew-resize}.h-e{right:-5px;top:50%;margin-top:-4.5px;cursor:ew-resize}
+.handle{display:none;position:absolute;width:7px;height:7px;border:1.5px solid #fff;border-radius:50%;background:var(--brand);box-shadow:0 1px 3px rgba(2,6,23,.5);z-index:3}
+.dst-box.selected:not(.locked)>.handle{display:block}
+.dst-box.compact-h>.h-n,.dst-box.compact-h>.h-s{display:none!important}
+.dst-box.compact-w>.h-w,.dst-box.compact-w>.h-e{display:none!important}
+.h-nw{left:-4px;top:-4px;cursor:nwse-resize}.h-ne{right:-4px;top:-4px;cursor:nesw-resize}
+.h-sw{left:-4px;bottom:-4px;cursor:nesw-resize}.h-se{right:-4px;bottom:-4px;cursor:nwse-resize}
+.h-n{left:50%;top:-4px;margin-left:-3.5px;cursor:ns-resize}.h-s{left:50%;bottom:-4px;margin-left:-3.5px;cursor:ns-resize}
+.h-w{left:-4px;top:50%;margin-top:-3.5px;cursor:ew-resize}.h-e{right:-4px;top:50%;margin-top:-3.5px;cursor:ew-resize}
 
 #dropzone{position:fixed;inset:0;z-index:70;display:grid;place-items:center;background:rgba(11,17,32,.78);backdrop-filter:blur(10px);opacity:0;pointer-events:none;transition:opacity .15s}
 #dropzone.dragover{opacity:1;pointer-events:auto}
@@ -947,10 +952,14 @@ function drawPageOverlay(p) {
       txt.appendChild(buildStyledPreview(b));
     }
     db.appendChild(txt);
-    for (const hc of ["h-nw", "h-ne", "h-sw", "h-se", "h-n", "h-s", "h-w", "h-e"]) {
-      const h = document.createElement("div"); h.className = "handle " + hc;
-      h.onmousedown = (ev) => startDragOrResize(ev, b, db, hc);
-      db.appendChild(h);
+    db.classList.toggle("compact-h", hPx < 18);
+    db.classList.toggle("compact-w", wPx < 36);
+    if (selectedBlock && selectedBlock.id === b.id && !b.locked) {
+      for (const hc of ["h-nw", "h-ne", "h-sw", "h-se", "h-n", "h-s", "h-w", "h-e"]) {
+        const h = document.createElement("div"); h.className = "handle " + hc;
+        h.onmousedown = (ev) => startDragOrResize(ev, b, db, hc);
+        db.appendChild(h);
+      }
     }
     db.onmouseenter = () => sb.classList.add("active");
     db.onmouseleave = () => { if (!selectedBlock || selectedBlock.id !== b.id) sb.classList.remove("active"); };
@@ -1021,6 +1030,16 @@ function selectBlock(b) {
   drawAllOverlays();
 }
 function closeInspector() { selectedBlock = null; syncInspector(null); drawAllOverlays(); }
+[leftBody, rightBody].forEach((paneEl) => {
+  paneEl.addEventListener("click", (ev) => {
+    if (!selectedBlock) return;
+    if (ev.target.closest(".src-box, .dst-box, #inspector")) return;
+    closeInspector();
+  });
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && selectedBlock) closeInspector();
+});
 function startDragOrResize(ev, b, el, mode) {
   ev.stopPropagation();
   const sx = ev.clientX, sy = ev.clientY, orig = [...b.layout_bbox];

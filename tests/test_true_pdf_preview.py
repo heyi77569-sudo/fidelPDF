@@ -104,3 +104,13 @@ def test_index_html_enables_true_pdf_preview_by_default() -> None:
     assert "function refreshRightPageImage(" in html
     assert "refreshAllRightPageImages()" in html
     assert 'el.classList.add("dragging")' in html
+
+
+def test_index_html_hides_handles_unless_selected_and_clears_default_boxes() -> None:
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    assert ".handle{display:none;" in html
+    assert ".dst-box.selected:not(.locked)>.handle{display:block}" in html
+    assert ".src-box{position:absolute;border:1px solid transparent;background:transparent;" in html
+    assert ".show-boxes .src-box{" in html
+    assert "if (selectedBlock && selectedBlock.id === b.id && !b.locked)" in html
+    assert 'e.key === "Escape" && selectedBlock' in html

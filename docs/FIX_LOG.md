@@ -63,6 +63,7 @@
    - 顶栏 `#chkTranslateImages` 默认不勾选（`translate_images=false`）。
    - 左右同步滚动**必须**绑定在真正滚动容器 `#leftBody`/`#rightBody`（`.pane-body`），禁止绑在 `overflow:hidden` 的 `#leftPane`/`#rightPane`。
    - 右栏默认启用 `#chkTruePdfRight`（`true-pdf-right`，请求 `variant=translated` 单页真实 Pass 9 PDF 渲染 PNG，与导出 `max_diff=0` 像素一致），上层 `.dst-box` 透明作为交互热区；`page_ready`/`job_completed`/`sendPatch`/重译必须调用 `refreshRightPageImage` 无闪烁刷新，同时保留 DOM 文本预览辅助函数作为可切换回退模式。
+   - **纯净阅读态（`FIX-034`）**：`.src-box`/`.dst-box` 默认全透明无框（勾选「显示框线」或悬停/选中时高亮）；`.handle` 默认 `display:none` 且仅在 `selectedBlock && !b.locked` 时懒挂载（`7px` 小圆点，极矮/窄块自动隐藏中点手柄）；支持点空白处或按 `Esc` 收起。
 
 8. **测试与 `.env` 隔离**
    - 任何断言 mock LLM 调用次数的单测，必须 `monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)` 并隔离 `load_dotenv_file`，防止本地 `.env` 的 `corpus/_cache/tm.sqlite` 命中缓存掩盖调用断言。
@@ -106,6 +107,7 @@
 | `FIX-031` | 12-20 | 内嵌逆时针旋转 90° 难度表漏译且乱码（`spirit_island` P4 `p3_img6` / P8 `p7_img5` 仅出 4 条 `THENG GOM`） | `extract_embedded_image_prose_blocks` 仅跑正立 OCR；`pass7_typesetter` 未交换 ±90° 宽高；`pass9_writer` `-90°` 起点误取顶部 `ly0`；前端缺旋转预览 | `ocr_inpaint.py`, `pass5_clean_base.py`, `pass7_typesetter.py`, `pass9_writer.py`, `index.html` | 弱/竖条占比高时探测 `±90°` 并在正立帧去重后反算 bbox；`pass5` 紧缩 `0.5pt` 按行擦；`pass7/9/index.html` 对齐 `-90°/+90°` | `test_spirit_island_fixes.py`, 实测 P4 `33` 块 `0` 越界 |
 | `FIX-032` | 12-20 | 前端 HTML 模拟排版与导出 PDF 存在字宽/断行/样式漂移（`FIX-012/020/021` 类根因） | 右栏用浏览器 CSS 字体重新排版，与后端 HarfBuzz + 嵌入子集字体双端不一致 | `pass9_writer.py`, `app.py`, `index.html` | 抽取 `_collect_texts_by_spec`/`_overlay_page_in_pdf` 并新增原子 `render_single_page_pdf`；API `variant=translated` 按页内容 SHA-1 缓存；右栏默认 `#chkTruePdfRight` + 透明 `.dst-box` 热区，保留 DOM 回退模式 | `test_true_pdf_preview.py`, 实测 P1 与导出 `max_diff=0` |
 | `FIX-033` | 12-20 | Pass 3 依赖全局启发式拼凑，CAD/包装外框反复粘连建表且各板式参数互打架 | `_detect_table_grids` 在整页矢量上无界聚类；无页型路由；视觉正文框内遇长 URL/单词前的短行仍过早断开 | `pass3_vision_fusion.py`, `pass3_layout.py` | 新增 `PageLayoutProfile`/`classify_page_archetype`/`clip_vectors_to_bbox` 与 `_detect_tables_with_vision`（无视觉自动回退）；框外仅放行 `>=3×3` 非图非画布真表 | `test_pass3_vision_skeleton.py`, `./scripts/gate.sh l2-only`（`apc_mge` 溢出 `7→3`） |
+| `FIX-034` | 12-20 | 前端满屏紫色圆点手柄完全遮挡译文（120 块 ≈ 960 个常驻 `.handle`）且左栏默认满屏虚线框 | `.handle` 未限定选中态且无条件创建 DOM；`.src-box`/`.dst-box.warn` 默认画框 | `index.html` | 手柄改为仅选中未锁块懒挂载并缩至 `7px`（`compact-h`/`compact-w` 隐藏中点）；左右默认纯净阅读态，预警改 `5px` 角标；支持点空白/`Esc` 取消选中 | `test_true_pdf_preview.py` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。
