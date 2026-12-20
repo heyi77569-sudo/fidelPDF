@@ -48,7 +48,8 @@
    - 满幅底图且可见字符稀疏的混合页（`max_image_coverage>=0.85` 且 `visible_non_ws_chars<220`），若全页 OCR 扫出 `>=3` 个未覆盖有意义块，须按同一 `ocr_render_scale` + `preprocess_photo_image` 升级为 `ocr_inpainted`；`extract_embedded_image_prose_blocks()` 仅在用户显式勾选 `translate_images`（`allow_short_titles=True`）时放行短标题/图注。
    - 平整无倾斜的彩色图文扫描页（`border_std <= 22` 且 `border_spr <= 35` 或 `sat_frac >= 0.12`）**禁止**跑 `_normalized_luma` 去阴影，避免照片过曝偏色。
    - `dewarp_photo_quad()` 须满足至少 2 个角点位于画幅内侧且至少 3 条外边含暗背景（`>=25%`），防止全出血人像/插画页被误裁切并连锁触发去阴影漂白。
-   - `inpaint_page_image()` 在 `bg_is_flat`（`std <= 1.5`）或 `stroke_cov >= 0.78` 时保持零模型纯色填充（保护 `test_lama_inpainter_plugin_invocation_and_telea_fallback`）；有渐变/颗粒纸面仅用 `dist > 16` 笔画掩码做局部 TELEA，配合外圈 `3px` 纸色 `ring_med`。
+   - `inpaint_page_image()` 在 `bg_is_flat`（`std <= 1.5`）或 `stroke_cov >= 0.78` 时保持零模型纯色填充（保护 `test_lama_inpainter_plugin_invocation_and_telea_fallback`）；有渐变/颗粒纸面仅用 `dist > 16` 笔画掩码做局部 TELEA，配合外圈 `3px` 纸色 `ring_med`；收尾须用 `_build_external_rule_preserve_mask()` 还原延伸出框外的细横/竖表格线（不保框内填空下划线）。
+   - `_merge_fill_blank_ocr_lines()` 须用 `_rule_continues_under_box()` 拦截横线贯穿文字底部的表格边框，禁止误插 `______` 或跨列合并（如 `CRI`/`2M`/`3M`）。
    - `_estimate_fg_bg_rgb()` 须先筛离群笔画像素（`dist2 >= 400`，不足放宽至 `225`）再取前 50% 中位数，避免细体彩字退化为纯黑。
    - OCR 字号上限保持按页高自适应 `max(72.0, page_h * 0.16)`，禁止写死 `48.0pt`。
 
@@ -93,6 +94,7 @@
 | `FIX-024` | 12-20 | 扫描画册 P2 残缺英文文字层骗过预检，`工厂全貌`/设备中文名全漏翻（`job_9d4136bdf0` P2） | `max_img_cov=1.00` 但残留 121 字符使预检判 `native_mixed`；嵌入图片 OCR 过滤 `<14` 汉字且忽略整页底图 | `pipeline.py`, `ocr_inpaint.py` | 满幅稀疏页（`cov>=0.85`, `chars<220`）用同尺预处理 OCR 探测升级 `ocr_inpainted`；`allow_short_titles=bool(translate_images)` 放行短标题 | `test_bilingual_and_partial_scan_fixes.py` |
 | `FIX-025` | 12-20 | A3 工程图左下角注释行距重叠、字号被撑大且跨栏粘连（`apc_mge` `job_02ee3291d9` P1 `MARK FOR 1. ASSEMBLY...`/`PALLETS A. USE ONLY...`/`305 305 305`、P6 `70 8.5 20...`） | 外框图签把整张画布建为 `colspan=21` 合并单元格；`_emit_grid` 的 `merged_cell and same_baseline` 无视横向间距与字号强行粘合远距标注/尺寸 | `pass3_layout.py` | 超大合并画布格（`colspan>=3` 且 `>=50% W × >=18% H`）降级 `frame_boxes`；合并格改用 `merge_same_row_lines(..., max_gap_mult=3.0)` 仅缝合 `检|验` 等近距同字号碎字；`nxt_y0` 按水平重叠计算 | `test_table_translation_regressions.py` |
 | `FIX-026` | 12-20 | A3 工程图重测仍有 `C.` 压住 `2.`（`job_e6c0bbc15e` P1 `p0_b14` `lay_y=[701.7,700.9]` 反转）、`5.` 微压 `6.` 及 `A.`/`B.` 合并 | 释放画布框后 `±2pt` 容差把 `C.` 吸进下方 `r8_c1`；`_make_block` `cell_multi=True` 用 `max(cell.bbox[1]+pt, y0)` 把行下推并反转 bbox；`_LIST_START_RE` 未覆盖 `A. `/`B. ` | `pass3_layout.py` | 先严格包含匹配且禁止画布内行回退 `±2pt`；`cell_multi=True` 时 `ly0=y0` 且防反转；句末/列表后的 `_ALPHA_DOT_LIST_RE` 拆段 | `test_table_translation_regressions.py` |
+| `FIX-027` | 12-20 | 曲字规格表表格线断开且冒出 13 处 `______` 假下划线并跨列合并（`nanlite_forza_150` `job_3845f55ca8` P2 `______ CRI`/`2M ______ 3M`） | `_merge_fill_blank_ocr_lines` 把连续表格横线误判成填空下划线并扩框吞掉竖线；`inpaint_page_image` 擦文字时把贯穿框外的细灰表格线一并擦除 | `ocr_inpaint.py` | 新增 `_rule_continues_under_box` 拦截连续表格横线；`_build_external_rule_preserve_mask` 在纯色/TELEA 后还原延伸出框外的细横竖线（不保框内下划线） | `test_milestone3_ocr_inpaint.py` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

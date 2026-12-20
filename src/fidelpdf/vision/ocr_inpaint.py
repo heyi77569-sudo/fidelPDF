@@ -957,6 +957,78 @@ def _find_baseline_rule_run(
     return (px0 + best[1], px0 + best[2], best[3])
 
 
+def _rule_continues_under_box(gray: np.ndarray, ry: int, bx0: int, bx1: int) -> bool:
+    """True when a continuous horizontal rule runs directly beneath `[bx0, bx1]` (table border)."""
+    bx0 = max(0, bx0)
+    bx1 = min(gray.shape[1], bx1)
+    if bx1 - bx0 < 6:
+        return False
+    strip = np.min(gray[max(0, ry - 1) : min(gray.shape[0], ry + 2), bx0:bx1], axis=0) < 185.0
+    return float(np.mean(strip)) >= 0.65
+
+
+def _build_external_rule_preserve_mask(
+    orig_bgr: np.ndarray,
+    boxes_px: list[tuple[int, int, int, int, bool]],
+    sx: float,
+    sy: float,
+) -> np.ndarray:
+    """Mask thin horizontal/vertical table rules that extend outside intersecting OCR boxes."""
+    img_h, img_w = orig_bgr.shape[:2]
+    preserve = np.zeros((img_h, img_w), dtype=np.uint8)
+    if not boxes_px:
+        return preserve
+    gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY)
+    lh = max(45, int(round(36.0 * sx)))
+    lv = max(45, int(round(36.0 * sy)))
+
+    bh_h = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 9)))
+    th_h = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 9)))
+    h_mask = cv2.bitwise_or(
+        cv2.morphologyEx((bh_h >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (lh, 1))),
+        cv2.morphologyEx((th_h >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (lh, 1))),
+    )
+
+    bh_v = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)))
+    th_v = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)))
+    v_mask = cv2.bitwise_or(
+        cv2.morphologyEx((bh_v >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, lv))),
+        cv2.morphologyEx((th_v >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, lv))),
+    )
+
+    if np.any(h_mask):
+        num_h, labels_h, stats_h, _ = cv2.connectedComponentsWithStats(h_mask, connectivity=8)
+        for cid in range(1, num_h):
+            lx0 = int(stats_h[cid, cv2.CC_STAT_LEFT])
+            lx1 = lx0 + int(stats_h[cid, cv2.CC_STAT_WIDTH])
+            ly0 = int(stats_h[cid, cv2.CC_STAT_TOP])
+            ly1 = ly0 + int(stats_h[cid, cv2.CC_STAT_HEIGHT])
+            for x0, y0, x1, y1, _is_tbl in boxes_px:
+                if not (lx0 < x0 - 6 or lx1 > x1 + 6):
+                    continue
+                ix0, iy0 = max(lx0, x0), max(ly0, y0)
+                ix1, iy1 = min(lx1, x1), min(ly1, y1)
+                if ix1 > ix0 and iy1 > iy0:
+                    preserve[iy0:iy1, ix0:ix1][labels_h[iy0:iy1, ix0:ix1] == cid] = 255
+
+    if np.any(v_mask):
+        num_v, labels_v, stats_v, _ = cv2.connectedComponentsWithStats(v_mask, connectivity=8)
+        for cid in range(1, num_v):
+            lx0 = int(stats_v[cid, cv2.CC_STAT_LEFT])
+            lx1 = lx0 + int(stats_v[cid, cv2.CC_STAT_WIDTH])
+            ly0 = int(stats_v[cid, cv2.CC_STAT_TOP])
+            ly1 = ly0 + int(stats_v[cid, cv2.CC_STAT_HEIGHT])
+            for x0, y0, x1, y1, _is_tbl in boxes_px:
+                if not (ly0 < y0 - 4 or ly1 > y1 + 4):
+                    continue
+                ix0, iy0 = max(lx0, x0), max(ly0, y0)
+                ix1, iy1 = min(lx1, x1), min(ly1, y1)
+                if ix1 > ix0 and iy1 > iy0:
+                    preserve[iy0:iy1, ix0:ix1][labels_v[iy0:iy1, ix0:ix1] == cid] = 255
+
+    return preserve
+
+
 def _merge_fill_blank_ocr_lines(
     cands: list[dict[str, Any]],
     rgb_arr: np.ndarray,
@@ -1024,6 +1096,10 @@ def _merge_fill_blank_ocr_lines(
             if hit is None:
                 continue
             _rx0, _rx1, ry = hit
+            if _rule_continues_under_box(gray, ry, a["px"][0], a["px"][2]) or _rule_continues_under_box(
+                gray, ry, b["px"][0], b["px"][2]
+            ):
+                continue
             ny1 = max(ay1, by1, (ry + 3) * sy)
             apx, bpx = a["px"], b["px"]
             a["clean"] = f"{a['clean']} ______ {b['clean']}"
@@ -1062,6 +1138,8 @@ def _merge_fill_blank_ocr_lines(
         if hit is None:
             continue
         rx0, _rx1, ry = hit
+        if _rule_continues_under_box(gray, ry, c["px"][0], c["px"][2]):
+            continue
         vx0_new = max(search_x0, (rx0 - 2) * sx)
         vy1_new = max(cy1, (ry + 3) * sy)
         c["bbox"] = (min(cx0, vx0_new), cy0, cx1, vy1_new)
@@ -1320,6 +1398,7 @@ def inpaint_page_image(
 
     bgr = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2BGR)
     orig_bgr = bgr.copy()
+    rule_preserve = _build_external_rule_preserve_mask(orig_bgr, boxes_px, sx, sy)
     tex_mask = np.zeros((img_h, img_w), dtype=np.uint8)
     for x0, y0, x1, y1, is_tbl in boxes_px:
         patch = orig_bgr[y0:y1, x0:x1].astype(np.float32)
@@ -1439,6 +1518,9 @@ def inpaint_page_image(
             used_lama = False
         if not used_lama:
             bgr = cv2.inpaint(bgr, tex_mask, 3, cv2.INPAINT_TELEA)
+
+    if np.any(rule_preserve):
+        bgr[rule_preserve > 0] = orig_bgr[rule_preserve > 0]
 
     out_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     return Image.fromarray(out_rgb)

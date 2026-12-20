@@ -434,6 +434,42 @@ def test_ocr_fill_blank_bridging_and_leading_underline_erasure() -> None:
     assert int(cleaned[238:241, 100:260].min()) < 80
 
 
+def test_table_grid_lines_not_bridged_as_fill_blank_and_preserved_by_inpaint() -> None:
+    from fidelpdf.ir.schema import BlockIR
+    from fidelpdf.vision.ocr_inpaint import _merge_fill_blank_ocr_lines, inpaint_page_image
+
+    img = Image.new("RGB", (600, 260), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    grid_rgb = (180, 180, 180)
+    for y in (40, 120, 200):
+        draw.line([(40, y), (520, y)], fill=grid_rgb, width=1)
+    for x in (40, 240, 520):
+        draw.line([(x, 40), (x, 200)], fill=grid_rgb, width=1)
+    draw.text((130, 96), "CRI", fill=(40, 40, 40))
+    draw.text((80, 176), "2M", fill=(40, 40, 40))
+    draw.text((280, 176), "3M", fill=(40, 40, 40))
+
+    arr = np.asarray(img)
+    cands = [
+        {"clean": "Model", "sc": 0.99, "px": (45, 55, 115, 76), "bbox": (45.0, 55.0, 115.0, 76.0), "h_true": 16.0, "fs": 12.0, "fg": (40, 40, 40), "bg": (255, 255, 255)},
+        {"clean": "CRI", "sc": 0.99, "px": (125, 95, 170, 121), "bbox": (125.0, 95.0, 170.0, 121.0), "h_true": 16.0, "fs": 12.0, "fg": (40, 40, 40), "bg": (255, 255, 255)},
+        {"clean": "2M", "sc": 0.99, "px": (78, 175, 120, 201), "bbox": (78.0, 175.0, 120.0, 201.0), "h_true": 16.0, "fs": 12.0, "fg": (40, 40, 40), "bg": (255, 255, 255)},
+        {"clean": "3M", "sc": 0.99, "px": (278, 175, 320, 201), "bbox": (278.0, 175.0, 320.0, 201.0), "h_true": 16.0, "fs": 12.0, "fg": (40, 40, 40), "bg": (255, 255, 255)},
+    ]
+    merged = _merge_fill_blank_ocr_lines(cands, arr, 1.0, 1.0, 600.0)
+    texts = [c["clean"] for c in merged]
+    assert "CRI" in texts and not any("______" in t for t in texts), texts
+    assert "2M" in texts and "3M" in texts, texts
+
+    blks = [
+        BlockIR(id="p0_b1", block_type="table_cell", src_bbox=[125.0, 95.0, 170.0, 123.0], layout_bbox=[125.0, 95.0, 170.0, 123.0], ocr_line_bboxes=[[125.0, 95.0, 170.0, 123.0]], src_text="CRI"),
+        BlockIR(id="p0_b2", block_type="table_cell", src_bbox=[190.0, 130.0, 290.0, 165.0], layout_bbox=[190.0, 130.0, 290.0, 165.0], ocr_line_bboxes=[[190.0, 130.0, 290.0, 165.0]], src_text="1M"),
+    ]
+    cleaned = np.asarray(inpaint_page_image(img, 600.0, 260.0, blks, use_base_locked=True))
+    assert int(cleaned[120, 125:170].max()) <= 195
+    assert int(cleaned[130:165, 240].max()) <= 195
+
+
 # ---------------------------------------------------------------------------------------
 # Wave 3 W3-4: red seal foreground overlay + phone-photo preprocessing
 # ---------------------------------------------------------------------------------------
