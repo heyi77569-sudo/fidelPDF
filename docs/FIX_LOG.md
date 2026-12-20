@@ -37,6 +37,7 @@
    - `_infer_align()` 须保留多行内部居中判定（保护居中序言）。
    - `_merge_superscript_bands()` 须按水平间距切分短簇后逐簇折叠回下方正文行，禁止对整条 `yband` 一刀切拒绝（防止同行多个作者编号/基因型上标变成悬浮幽灵块）。
    - `_build_lines_from_chars()` 行颜色与 `_make_block()` 块颜色须取众数 RGB（禁止取首字符颜色，避免引用开头整行变灰）；`_should_merge_lines()` 遇异色行若同字体/字号/字重/左边缘且共享 `>=2` 字符同色，须允许合并（防长引用链接切碎正文段）。
+   - `_VISION_PROSE_LABELS`（`text`/`abstract`/`figure_title`/`table_caption` 等）框内须先调 `merge_same_row_lines(..., max_gap_mult=2.2)` 缝合两端对齐同行碎片（禁止用于 `table` 无框表），并放宽同字号/字重的异色引用与首行缩进两行段尾判定；同时保留段间距、字号跳变、加粗/独立彩色小标题、列表项及段尾短行切分。
    - `partition_lines_with_vision()` 对 `_FIGURE_LABELS`（`image`）须释放 `>=3` 行且 `n_nws >= 55` 的长句说明框，避免误锁正文。
 
 6. **`ocr_inpaint.py` + `pipeline.py` + `pass5_clean_base.py`（扫描页对齐与无损底板）**
@@ -83,6 +84,7 @@
 | `FIX-019` | 12-20 | 学术论文作者编号悬空撞字、邮编错抬、`Ctsk^{Spp1}/Spp1^{f/f}` 与 `0.5%^{47}` 错位（*Cancer Cell* `job_3597bae4d2`） | `_merge_superscript_bands` 整行拒绝多上标带；Pass 4 未重排字符且 `_char_positions` 无界跳飞，缺数字中间保护与自嵌套防护 | `pass3_layout.py`, `pass4_guard.py`, `index.html` | 上标逐簇折叠；`_block_chars_from_page` 重排；`_char_positions` 限窗；禁拆邮编/纯数块；前端 `<sup>` 渲染 | `test_superscript_folding.py` |
 | `FIX-020` | 12-20 | 前端单行带内联样式/上标块竖向堆叠并压住下段（`bone_metastases` P12 `p11_b23`） | `FIX-012` 与 `FIX-019` 叠加：`.dst-text-preview` 为 `flex-direction:column`，而 `if (flow)` 将 `<span>`/`<sup>`/文本直接挂到根节点导致竖排 | `index.html` | `if (flow)` 必须先包进单个 `<div style="width:100%">` 再调用 `pushStyled` | `test_index_html_wraps_flow_paragraph_in_single_block_child` |
 | `FIX-021` | 12-20 | 双栏论文大量行间重叠（`pb2_adsorption` P2 碎成 35 块） | 行颜色取首字符而非众数，灰色引用开头/长引用行把整段切成黑灰交替单行块；前端单行段落走 `flow` 折成 2 行叠加 `overflow:visible` 压住下段 | `pass3_layout.py`, `index.html` | 行/块取众数 RGB；异色续行共享 `>=2` 字符允许合并；`isFlowParagraph` 限 `nLines>=2` | `test_citation_paragraph_merge.py` |
+| `FIX-022` | 12-20 | 视觉模型已框出整段但两端对齐碎片/纯色引用行/缩进两行段仍被 Pass 3 切碎乱序（`pb2_adsorption` P2 16块、P3 27块） | `merge_same_row_lines` 仅用于碎片回收，未在 `_VISION_PROSE_LABELS` 框内先行缝合；`_should_merge_lines` 对视觉框内与裸行套用同样严苛的颜色/缩进阈值 | `pass3_vision_fusion.py`, `pass3_layout.py` | `merge_same_row_lines` 新增 `max_gap_mult=2.2`（取众数 RGB，禁用在 `table`）；框内放宽样式切分但保留小标题/列表/段尾硬切分 | `test_milestone2_vision_fusion.py` |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

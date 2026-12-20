@@ -42,6 +42,20 @@ _PAGE_NUM_RE = re.compile(
 _SENTENCE_END_RE = re.compile(r"[.!?。？！:：…\"”’\)]$")
 _LIST_START_RE = re.compile(r"^(?:[•●▪■◆▲►➤]|(?:\(?[a-zA-Z]\)|\d{1,2}[\.\)])\s+)")
 _SPEC_KEY_RE = re.compile(r"^[A-Z][A-Za-z0-9 ./\-]{1,26}[:：]\s*")
+_VISION_PROSE_LABELS = frozenset(
+    {
+        "text",
+        "abstract",
+        "figure_title",
+        "table_caption",
+        "aside_text",
+        "content",
+        "footnote",
+        "vision_footnote",
+        "reference",
+        "reference_content",
+    }
+)
 
 
 @dataclass
@@ -667,9 +681,14 @@ def _should_merge_lines(
     fs_tol: float = 1.5,
     color_tol: float = 35.0,
     row_siblings: Optional[list[_TextLine]] = None,
+    vr_label: Optional[str] = None,
 ) -> bool:
     if prev.table_cell_ref != curr.table_cell_ref:
         return False
+    in_vision_prose = vr_label in _VISION_PROSE_LABELS
+    eff_col_w = max(col_width, prev.bbox[2] - prev.bbox[0])
+    prev_w = prev.bbox[2] - prev.bbox[0]
+    curr_w = curr.bbox[2] - curr.bbox[0]
     fs = max(prev.font_size, curr.font_size, 6.0)
     dy = curr.bbox[1] - prev.bbox[3]
     if dy < -fs * 0.4 or dy > fs * 0.85:
@@ -679,36 +698,56 @@ def _should_merge_lines(
     if abs(prev.font_size - curr.font_size) > fs_tol:
         return False
     if _rgb_dist(prev.fill_rgb, curr.fill_rgb) > color_tol:
-        # Allow a continuation prose line whose long inline citation link dominates its majority RGB
-        # to stay merged with adjacent lines sharing the same prose font/size/weight/edge and color.
-        same_prose_style = (
-            prev.font_family == curr.font_family
-            and abs(prev.font_size - curr.font_size) <= 0.35
-            and prev.is_bold == curr.is_bold
-            and abs(prev.bbox[0] - curr.bbox[0]) <= 4.0
-        )
-        if not same_prose_style:
-            return False
         prev_has_curr = (
             sum(1 for c in prev.chars if not c.char.isspace() and _rgb_dist(c.fill_rgb, curr.fill_rgb) <= color_tol) >= 2
         )
         curr_has_prev = (
             sum(1 for c in curr.chars if not c.char.isspace() and _rgb_dist(c.fill_rgb, prev.fill_rgb) <= color_tol) >= 2
         )
-        if not (prev_has_curr or curr_has_prev):
-            return False
+        if in_vision_prose:
+            style_ok = abs(prev.font_size - curr.font_size) <= 0.6 and (
+                prev.is_bold == curr.is_bold or vr_label in ("figure_title", "table_caption")
+            )
+            if not style_ok:
+                return False
+            is_standalone_subhead = (
+                not (prev_has_curr or curr_has_prev)
+                and bool(_SENTENCE_END_RE.search(prev.text))
+                and curr_w < eff_col_w * 0.65
+                and not curr.text.lstrip().startswith(("(", "[", "http", "www.", "doi:"))
+                and not _SENTENCE_END_RE.search(curr.text)
+            )
+            if is_standalone_subhead:
+                return False
+        else:
+            # Allow a continuation prose line whose long inline citation link dominates its majority RGB
+            # to stay merged with adjacent lines sharing the same prose font/size/weight/edge and color.
+            same_prose_style = (
+                prev.font_family == curr.font_family
+                and abs(prev.font_size - curr.font_size) <= 0.35
+                and prev.is_bold == curr.is_bold
+                and abs(prev.bbox[0] - curr.bbox[0]) <= 4.0
+            )
+            if not same_prose_style:
+                return False
+            if not (prev_has_curr or curr_has_prev):
+                return False
     if _horiz_overlap_ratio(prev.bbox, curr.bbox) < 0.60:
         # Allow centered multi-line headings if their X centers match closely
         c_prev = (prev.bbox[0] + prev.bbox[2]) * 0.5
         c_curr = (curr.bbox[0] + curr.bbox[2]) * 0.5
-        if abs(c_prev - c_curr) > fs * 1.2:
+        indent_tail = (
+            in_vision_prose
+            and 0.0 < (prev.bbox[0] - curr.bbox[0]) <= fs * 3.5
+            and curr.bbox[2] <= prev.bbox[2] + 4.0
+            and prev_w >= eff_col_w * 0.60
+        )
+        if abs(c_prev - c_curr) > fs * 1.2 and not indent_tail:
             return False
     curr_s = curr.text.strip()
     prev_s = prev.text.strip()
     if _LIST_START_RE.match(curr_s):
         return False
-    eff_col_w = max(col_width, prev.bbox[2] - prev.bbox[0])
-    prev_w = prev.bbox[2] - prev.bbox[0]
     if prev_s.endswith((":", "：")) and prev_w < eff_col_w * 0.78:
         return False
     if _SPEC_KEY_RE.match(curr_s) and (
@@ -1377,13 +1416,23 @@ def _emit_region_blocks(
     include_bg: bool = False,
     bg_map: Optional[dict[int, tuple[int, int, int]]] = None,
 ) -> None:
+    if vr_label in _VISION_PROSE_LABELS and len(reg) > 1:
+        reg = merge_same_row_lines(reg, _TextLine, max_gap_mult=2.2)
     col_x0 = min(ln.bbox[0] for ln in reg)
     col_x1 = max(ln.bbox[2] for ln in reg)
     frame_span = _enclosing_frame_x(reg, frame_boxes)
     col_w = max(col_x1 - col_x0, 20.0)
     groups: list[list[_TextLine]] = [[reg[0]]]
     for ln in reg[1:]:
-        if _should_merge_lines(groups[-1][-1], ln, col_w, fs_tol=fs_tol, color_tol=color_tol, row_siblings=free_lines):
+        if _should_merge_lines(
+            groups[-1][-1],
+            ln,
+            col_w,
+            fs_tol=fs_tol,
+            color_tol=color_tol,
+            row_siblings=free_lines,
+            vr_label=vr_label,
+        ):
             groups[-1].append(ln)
         else:
             groups.append([ln])

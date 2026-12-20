@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import re
 from typing import Any
 
@@ -229,7 +230,11 @@ def sort_blocks_xy_order(blocks: list[Any], median_fs: float, rtl: bool = False)
     return ordered
 
 
-def merge_same_row_lines(lines: list[Any], line_cls: Any) -> list[Any]:
+def merge_same_row_lines(
+    lines: list[Any],
+    line_cls: Any,
+    max_gap_mult: float | None = None,
+) -> list[Any]:
     """Sort lines into reading order and fuse segments sharing one visual row into a single line."""
     if not lines:
         return []
@@ -242,36 +247,60 @@ def merge_same_row_lines(lines: list[Any], line_cls: Any) -> list[Any]:
             rows[-1].append(ln)
         else:
             rows.append([ln])
+
+    def _emit_chain(chain: list[Any]) -> Any:
+        if len(chain) == 1:
+            return chain[0]
+        chain.sort(key=lambda ln: ln.bbox[0])
+        rep = max(chain, key=lambda ln: len(ln.chars))
+        text = chain[0].text
+        for ln in chain[1:]:
+            text = text + ("" if text.endswith(" ") else " ") + ln.text
+        all_chars = [c for ln in chain for c in ln.chars]
+        rgb_counts = Counter(c.fill_rgb for c in all_chars if not c.char.isspace())
+        fill_rgb = rgb_counts.most_common(1)[0][0] if rgb_counts else rep.fill_rgb
+        return line_cls(
+            chars=all_chars,
+            text=text,
+            bbox=(
+                min(ln.bbox[0] for ln in chain),
+                min(ln.bbox[1] for ln in chain),
+                max(ln.bbox[2] for ln in chain),
+                max(ln.bbox[3] for ln in chain),
+            ),
+            baseline_y=rep.baseline_y,
+            font_size=rep.font_size,
+            font_name=rep.font_name,
+            font_family=rep.font_family,
+            is_bold=rep.is_bold,
+            is_italic=rep.is_italic,
+            fill_rgb=fill_rgb,
+            fill_cmyk=rep.fill_cmyk,
+            table_cell_ref=getattr(rep, "table_cell_ref", None),
+        )
+
     out: list[Any] = []
     for row in rows:
-        if len(row) == 1:
-            out.append(row[0])
-            continue
         row.sort(key=lambda ln: ln.bbox[0])
-        rep = max(row, key=lambda ln: len(ln.chars))
-        text = row[0].text
-        for ln in row[1:]:
-            text = text + ("" if text.endswith(" ") else " ") + ln.text
-        out.append(
-            line_cls(
-                chars=[c for ln in row for c in ln.chars],
-                text=text,
-                bbox=(
-                    min(ln.bbox[0] for ln in row),
-                    min(ln.bbox[1] for ln in row),
-                    max(ln.bbox[2] for ln in row),
-                    max(ln.bbox[3] for ln in row),
-                ),
-                baseline_y=rep.baseline_y,
-                font_size=rep.font_size,
-                font_name=rep.font_name,
-                font_family=rep.font_family,
-                is_bold=rep.is_bold,
-                is_italic=rep.is_italic,
-                fill_rgb=rep.fill_rgb,
-                fill_cmyk=rep.fill_cmyk,
-            )
-        )
+        if max_gap_mult is None:
+            out.append(_emit_chain(row))
+            continue
+        chains: list[list[Any]] = [[row[0]]]
+        for nxt in row[1:]:
+            cur_chain = chains[-1]
+            cur = cur_chain[-1]
+            cur_x1 = max(ln.bbox[2] for ln in cur_chain)
+            min_fs = min(cur.font_size, nxt.font_size)
+            same_cell = getattr(nxt, "table_cell_ref", None) == getattr(cur, "table_cell_ref", None)
+            same_fs = abs(cur.font_size - nxt.font_size) <= max(1.5, min_fs * 0.2)
+            gap_ok = (nxt.bbox[0] - cur_x1) <= max(min_fs * max_gap_mult, 18.0)
+            if same_cell and same_fs and gap_ok:
+                cur_chain.append(nxt)
+            else:
+                chains.append([nxt])
+        for ch in chains:
+            out.append(_emit_chain(ch))
+    out.sort(key=lambda ln: (ln.baseline_y, ln.bbox[0]))
     return out
 
 

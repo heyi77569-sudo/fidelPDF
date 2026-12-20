@@ -9,7 +9,15 @@ from fidelpdf.passes.pass3_layout import rebuild_page_blocks
 from fidelpdf.vision.layout_detector import VisualRegion, detect_page_layout, vision_layout_available
 
 
-def _mk_line_chars(text: str, x0: float, y0: float, fs: float = 10.0, adv: float = 5.5) -> list[CharMap]:
+def _mk_line_chars(
+    text: str,
+    x0: float,
+    y0: float,
+    fs: float = 10.0,
+    adv: float = 5.5,
+    rgb: tuple[int, int, int] = (0, 0, 0),
+    font_name: str = "Helvetica",
+) -> list[CharMap]:
     chars: list[CharMap] = []
     cx = x0
     for idx, ch in enumerate(text):
@@ -24,9 +32,10 @@ def _mk_line_chars(text: str, x0: float, y0: float, fs: float = 10.0, adv: float
                 code_index=idx,
                 baseline_y=y0 + fs * 0.8,
                 font_size=fs,
-                font_name="Helvetica",
+                font_name=font_name,
                 font_family="sans",
                 advance_pt=adv,
+                fill_rgb=rgb,
             )
         )
         cx += adv
@@ -116,3 +125,72 @@ def test_fragment_absorption_merges_nested_inline_fragments() -> None:
     assert len(blocks) == 1
     assert "bit" in blocks[0].src_text
     assert "Third closing" in blocks[0].src_text
+
+
+def test_vision_prose_stitches_justified_same_row_fragments() -> None:
+    chars: list[CharMap] = []
+    fs = 9.5
+    chars.extend(_mk_line_chars("First normal justified line covering the full column width here", 306.0, 100.0, fs=fs, adv=3.9))
+    # Justified row with ~11.5pt gaps and slight y0 jitter (mirrors Frontiers P3)
+    chars.extend(_mk_line_chars("0.22 μm", 306.5, 113.0, fs=fs, adv=4.2))
+    chars.extend(_mk_line_chars("membrane", 347.5, 112.2, fs=fs, adv=4.5))
+    chars.extend(_mk_line_chars("filter", 399.5, 112.2, fs=fs, adv=3.4))
+    chars.extend(_mk_line_chars("at", 428.5, 113.4, fs=fs, adv=3.3))
+    chars.extend(_mk_line_chars("different", 446.6, 112.2, fs=fs, adv=3.5))
+    chars.extend(_mk_line_chars("time", 489.8, 112.8, fs=fs, adv=4.1))
+    chars.extend(_mk_line_chars("intervals", 518.1, 112.2, fs=fs, adv=3.5))
+    chars.extend(_mk_line_chars("Third closing justified line continuing the same paragraph cleanly.", 306.0, 125.0, fs=fs, adv=3.6))
+
+    vrs = [VisualRegion(label="text", score=0.96, bbox=(302.0, 96.0, 554.0, 140.0), order=0)]
+    _, blocks = rebuild_page_blocks(0, chars, [], visual_regions=vrs, page_size=(595.0, 842.0))
+    assert len(blocks) == 1
+    assert "0.22 μm membrane filter at different time intervals" in blocks[0].src_text
+
+
+def test_vision_prose_merges_pure_colored_citation_and_indented_first_line() -> None:
+    gray = (109, 111, 113)
+    black = (0, 0, 0)
+    chars: list[CharMap] = []
+    chars.extend(_mk_line_chars("Indented opening line of a paragraph with prose", 58.0, 100.0, fs=9.5, adv=4.6, rgb=black))
+    chars.extend(_mk_line_chars("(Saravanakumar et al., 2020; Zhang et al., 2020)", 45.0, 112.0, fs=9.5, adv=4.6, rgb=gray))
+    chars.extend(_mk_line_chars("continues smoothly into the next black line here.", 45.0, 124.0, fs=9.5, adv=4.6, rgb=black))
+
+    vrs = [VisualRegion(label="text", score=0.97, bbox=(41.0, 96.0, 290.0, 140.0), order=0)]
+    _, blocks = rebuild_page_blocks(0, chars, [], visual_regions=vrs, page_size=(595.0, 842.0))
+    assert len(blocks) == 1
+    assert "Saravanakumar" in blocks[0].src_text
+    assert "continues smoothly" in blocks[0].src_text
+
+
+def test_vision_prose_still_splits_subheading_list_and_paragraph_break() -> None:
+    black = (0, 0, 0)
+    blue = (0, 110, 190)
+    chars: list[CharMap] = []
+    chars.extend(_mk_line_chars("First paragraph ends short here.", 45.0, 100.0, fs=9.5, adv=4.5, rgb=black))
+    chars.extend(_mk_line_chars("Second paragraph starts cleanly on a new line here.", 45.0, 112.0, fs=9.5, adv=4.5, rgb=black))
+    chars.extend(_mk_line_chars("Methods Summary", 45.0, 124.0, fs=9.5, adv=4.5, rgb=blue, font_name="Helvetica-Bold"))
+    chars.extend(_mk_line_chars("Body text right under the bold blue subheading line.", 45.0, 136.0, fs=9.5, adv=4.5, rgb=black))
+    chars.extend(_mk_line_chars("1. First numbered list item inside text box.", 45.0, 148.0, fs=9.5, adv=4.5, rgb=black))
+    chars.extend(_mk_line_chars("2. Second numbered list item inside text box.", 45.0, 160.0, fs=9.5, adv=4.5, rgb=black))
+
+    vrs = [VisualRegion(label="text", score=0.95, bbox=(41.0, 96.0, 310.0, 178.0), order=0)]
+    _, blocks = rebuild_page_blocks(0, chars, [], visual_regions=vrs, page_size=(595.0, 842.0))
+    txts = [b.src_text for b in blocks]
+    assert len(blocks) == 6
+    assert txts[0].startswith("First paragraph")
+    assert txts[1].startswith("Second paragraph")
+    assert txts[2] == "Methods Summary"
+    assert txts[3].startswith("Body text")
+    assert txts[4].startswith("1. First")
+    assert txts[5].startswith("2. Second")
+
+
+def test_vision_prose_merges_two_line_indented_paragraph_with_short_tail() -> None:
+    chars: list[CharMap] = []
+    chars.extend(_mk_line_chars("Indented opening line filling nearly the entire column width", 60.0, 100.0, fs=9.5, adv=3.8))
+    chars.extend(_mk_line_chars("respectively.", 45.0, 112.0, fs=9.5, adv=4.3))
+
+    vrs = [VisualRegion(label="text", score=0.96, bbox=(41.0, 96.0, 295.0, 128.0), order=0)]
+    _, blocks = rebuild_page_blocks(0, chars, [], visual_regions=vrs, page_size=(595.0, 842.0))
+    assert len(blocks) == 1
+    assert blocks[0].src_text.endswith("respectively.")
