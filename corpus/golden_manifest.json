@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "FidelPDF Golden Set covering FIX-001..FIX-027 layout, visual, OCR, and bilingual regressions.",
+  "description": "FidelPDF Golden Set covering FIX-001..FIX-036 layout, visual, OCR, bilingual, 2-page spread, and 90-deg rotated chart regressions.",
   "documents": [
     {
       "path": "corpus/02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf",
@@ -55,6 +55,20 @@
       "pages": "1,2",
       "lang": "en",
       "tags": ["bilingual", "partial_scan"]
+    },
+    {
+      "id": "corpus/03_brochure_manual/mim_equipment_tianyue_catalog_en.pdf#es",
+      "path": "corpus/03_brochure_manual/mim_equipment_tianyue_catalog_en.pdf",
+      "pages": "2,3,9",
+      "lang": "es",
+      "tags": ["brochure_spread", "ocr_callouts", "zh2es"]
+    },
+    {
+      "path": "corpus/03_brochure_manual/spirit_island_rules_reference_v1_2_en.pdf",
+      "pages": "1,2,4",
+      "lang": "zh",
+      "translate_images": true,
+      "tags": ["four_col", "spans", "smask_shadow", "rotated_chart"]
     }
   ]
 }

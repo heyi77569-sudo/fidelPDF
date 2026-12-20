@@ -108,6 +108,7 @@ def _extract_doc_metrics(rep: DocQAReport) -> dict[str, Any]:
         "tofu": int(rep.total_tofu_glyphs),
         "wrong_script": int(rep.total_wrong_script_blocks),
         "ghost_underscores": int(rep.total_ghost_underscore_blocks),
+        "locked_translatable": int(rep.total_locked_translatable_blocks),
         "erased_rule_ratio": round(float(rep.max_erased_rule_ratio), 4),
         "scan_luma_drift": round(float(rep.max_scan_luma_drift), 2),
     }
@@ -130,6 +131,7 @@ def _compare_golden_baseline(
         ("ink_stalled", "未擦轮廓块"),
         ("tofu", "缺字豆腐块"),
         ("ghost_underscores", "假下划线"),
+        ("locked_translatable", "误锁可译块"),
     )
     for rel, cur in current_docs.items():
         if cur.get("inverted_boxes", 0) > 0:
@@ -198,17 +200,18 @@ def _write_html_report(out_dir: Path, rows: list[dict[str, Any]], fails: list[st
         parts.append("<ul>" + "".join(f"<li class='bad'>{html.escape(f)}</li>" for f in fails) + "</ul>")
     parts.append(
         "<table><tr><th>Document</th><th>Pages</th><th>Col</th><th>OOB</th><th>BoxOv</th><th>Inv</th>"
-        "<th>Ov</th><th>Ghost</th><th>Ink</th><th>Tofu</th><th>Script</th><th>___</th>"
+        "<th>Ov</th><th>Ghost</th><th>Ink</th><th>Tofu</th><th>Script</th><th>___</th><th>LockTr</th>"
         "<th>RuleLoss</th><th>LumaDrift</th><th>TM%</th></tr>"
     )
     for r in rows:
         m = r["metrics"]
         parts.append(
-            f"<tr><td>{html.escape(r['path'])}</td><td>{m['pages_evaluated']}</td>"
+            f"<tr><td>{html.escape(r.get('key', r['path']))}</td><td>{m['pages_evaluated']}</td>"
             f"<td>{m['net_collisions']}</td><td>{m['net_oob']}</td><td>{m['layout_overlaps']}</td>"
             f"<td>{m['inverted_boxes']}</td><td>{m['overflow']}</td><td>{m['ghost']}</td>"
             f"<td>{m['ink_stalled']}</td><td>{m['tofu']}</td><td>{m['wrong_script']}</td>"
-            f"<td>{m['ghost_underscores']}</td><td>{m['erased_rule_ratio']:.4f}</td>"
+            f"<td>{m['ghost_underscores']}</td><td>{m.get('locked_translatable', 0)}</td>"
+            f"<td>{m['erased_rule_ratio']:.4f}</td>"
             f"<td>{m['scan_luma_drift']:.2f}</td><td>{r.get('tm_hit_pct', 0):.0f}%</td></tr>"
         )
     parts.append("</table>")
@@ -236,11 +239,13 @@ def _run_doc(
     render_all: bool,
 ) -> dict[str, Any]:
     pdf_path = _REPO_ROOT / entry["path"]
+    entry_key = str(entry.get("id") or entry["path"])
     lang = str(entry.get("lang", "zh"))
     pages_spec = str(entry.get("pages", "1"))
+    translate_images = bool(entry.get("translate_images", False))
     with tempfile.TemporaryDirectory() as tmp:
         ws_dir = Path(tmp) / "ws"
-        base_ir = eng.parse(pdf_path, ws_dir, src_lang="auto", pages_spec=pages_spec, translate_images=False)
+        base_ir = eng.parse(pdf_path, ws_dir, src_lang="auto", pages_spec=pages_spec, translate_images=translate_images)
         if mode == "mock":
             provider: Any = MockTranslatorProvider(target_lang=lang)
             use_tm = None
@@ -275,7 +280,7 @@ def _run_doc(
         tm_hit_pct = min(100.0, 100.0 * hits / total_b)
         images: list[dict[str, Any]] = []
         if render_all:
-            slug = re.sub(r"[^A-Za-z0-9_]+", "_", pdf_path.stem)[:40]
+            slug = re.sub(r"[^A-Za-z0-9_]+", "_", Path(entry_key).name if "#" in entry_key else pdf_path.stem)[:40]
             img_dir = out_dir / "images"
             img_dir.mkdir(parents=True, exist_ok=True)
             for p_idx in eval_idxs:
@@ -285,7 +290,7 @@ def _run_doc(
                     if _render_pdf_page_png(src_p, p_idx, img_dir / fn, scale=1.0):
                         rec[key] = f"images/{fn}"
                 images.append(rec)
-    return {"path": entry["path"], "pages": pages_spec, "lang": lang, "metrics": metrics, "tm_hit_pct": round(tm_hit_pct, 1), "images": images}
+    return {"key": entry_key, "path": entry["path"], "pages": pages_spec, "lang": lang, "metrics": metrics, "tm_hit_pct": round(tm_hit_pct, 1), "images": images}
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -305,7 +310,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     docs = manifest.get("documents") or []
     if args.only:
-        docs = [d for d in docs if args.only.lower() in d["path"].lower()]
+        needle = args.only.lower()
+        docs = [
+            d
+            for d in docs
+            if needle in str(d.get("id", "")).lower()
+            or needle in str(d["path"]).lower()
+            or needle in str(d.get("lang", "")).lower()
+        ]
     if not docs:
         Console().print("[red]No matching documents in golden manifest.[/red]")
         return 2
@@ -343,20 +355,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     for col, just in (
         ("Document", "left"), ("P", "right"), ("Col", "right"), ("OOB", "right"), ("BoxOv", "right"),
         ("Inv", "right"), ("Ov", "right"), ("Ghost", "right"), ("Ink", "right"), ("Tofu", "right"),
-        ("Script", "right"), ("___", "right"), ("Rule%", "right"), ("Luma", "right"), ("TM%", "right"),
+        ("Script", "right"), ("___", "right"), ("LockTr", "right"), ("Rule%", "right"), ("Luma", "right"), ("TM%", "right"),
     ):
         tbl.add_column(col, justify=just)  # type: ignore[arg-type]
     for r in rows:
         m = r["metrics"]
+        disp = Path(r["path"]).name + (f"#{r['lang']}" if "#" in r.get("key", "") else "")
         tbl.add_row(
-            Path(r["path"]).name[:34], str(m["pages_evaluated"]), str(m["net_collisions"]), str(m["net_oob"]),
+            disp[:34], str(m["pages_evaluated"]), str(m["net_collisions"]), str(m["net_oob"]),
             str(m["layout_overlaps"]), str(m["inverted_boxes"]), str(m["overflow"]), str(m["ghost"]),
             str(m["ink_stalled"]), str(m["tofu"]), str(m["wrong_script"]), str(m["ghost_underscores"]),
+            str(m.get("locked_translatable", 0)),
             f"{m['erased_rule_ratio']*100:.1f}%", f"{m['scan_luma_drift']:.1f}", f"{r['tm_hit_pct']:.0f}%",
         )
     console.print(tbl)
 
-    current_map = {r["path"]: r["metrics"] for r in rows}
+    current_map = {r.get("key", r["path"]): r["metrics"] for r in rows}
     baseline_path = args.baseline if args.baseline.is_absolute() else (_REPO_ROOT / args.baseline)
     baseline_map: dict[str, dict[str, Any]] = {}
     if not args.update_baseline and baseline_path.is_file():

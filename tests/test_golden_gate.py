@@ -10,6 +10,7 @@ from fidelpdf.ir.schema import BlockIR, PageIR, PagePreflight
 from fidelpdf.qa_gate import (
     _count_ghost_underscore_blocks,
     _count_inverted_layout_boxes,
+    _count_locked_translatable_blocks,
     _count_wrong_script_blocks,
     _evaluate_ocr_pixel_fidelity,
 )
@@ -124,3 +125,42 @@ def test_compare_golden_baseline_redlines_and_ratchet() -> None:
     assert any("目标语混字" in f for f in fails)
     assert any("表格线擦断率" in f for f in fails)
     assert any("扫描页亮度漂移" in f for f in fails)
+
+
+def test_count_locked_translatable_blocks_flags_ocr_callouts_only() -> None:
+    b_cjk = _mk_blk("c1", "工厂全貌", "", layer="ocr_image")
+    b_cjk.locked = True
+    b_cjk.block_type = "caption"
+    b_lat = _mk_blk("l1", "Precision Manufacturing", "", layer="ocr_image")
+    b_lat.locked = True
+    b_lat.block_type = "caption"
+    b_hdr = _mk_blk("h1", "工厂页眉", "", layer="ocr_image")
+    b_hdr.locked = True
+    b_hdr.block_type = "header"
+    b_num = _mk_blk("n1", "03", "", layer="ocr_image")
+    b_num.locked = True
+    b_num.block_type = "caption"
+    b_math = _mk_blk("m1", "Alpha Beta", "", layer="ocr_image")
+    b_math.locked = True
+    b_math.block_type = "display_math"
+    b_open = _mk_blk("o1", "烧结炉", "Horno", layer="ocr_image")
+    b_open.locked = False
+
+    ocr_page = _mk_page([b_cjk, b_lat, b_hdr, b_num, b_math, b_open], route="ocr_inpainted")
+    assert _count_locked_translatable_blocks(ocr_page) == 2
+
+    vec_page = _mk_page([b_cjk, b_lat], route="native_vector")
+    assert _count_locked_translatable_blocks(vec_page) == 0
+
+
+def test_compare_golden_baseline_flags_locked_translatable_regression() -> None:
+    base = {
+        "m.pdf": {
+            "net_collisions": 0, "net_oob": 0, "layout_overlaps": 0, "inverted_boxes": 0,
+            "overflow": 0, "ghost": 0, "ink_stalled": 0, "tofu": 0, "wrong_script": 0,
+            "ghost_underscores": 0, "locked_translatable": 0, "erased_rule_ratio": 0.0, "scan_luma_drift": 0.0,
+        }
+    }
+    worse = {"m.pdf": {**base["m.pdf"], "locked_translatable": 3}}
+    fails = _compare_golden_baseline(worse, base, mode="tm")
+    assert any("误锁可译块" in f for f in fails)

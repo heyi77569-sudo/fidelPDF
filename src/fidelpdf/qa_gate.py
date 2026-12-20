@@ -38,10 +38,11 @@ class PageQAMetrics(BaseModel):
     ink_blocks_checked: int = 0
     # Missing-glyph (.notdef / <0000>) count emitted by /FidelF* overlay runs.
     tofu_glyphs: int = 0
-    # Extended fidelity detectors (FIX-028).
+    # Extended fidelity detectors (FIX-028, FIX-037).
     inverted_layout_boxes: int = 0
     wrong_script_blocks: int = 0
     ghost_underscore_blocks: int = 0
+    locked_translatable_blocks: int = 0
     erased_rule_ratio: float = 0.0
     scan_luma_drift: float = 0.0
 
@@ -65,6 +66,7 @@ class DocQAReport(BaseModel):
     total_inverted_boxes: int = 0
     total_wrong_script_blocks: int = 0
     total_ghost_underscore_blocks: int = 0
+    total_locked_translatable_blocks: int = 0
     max_erased_rule_ratio: float = 0.0
     max_scan_luma_drift: float = 0.0
     # 源稿**自身**就有的缺陷。真实语料里有排版本就重叠的原件
@@ -284,6 +286,29 @@ def _count_ghost_underscore_blocks(page: PageIR) -> int:
     return cnt
 
 
+_LATIN_WORD_QA_RE = re.compile(r"[A-Za-zÀ-ÿ]{2,}")
+_PAGE_NUM_ONLY_QA_RE = re.compile(r"^\s*[-–—]?\s*\d{1,5}\s*[-–—]?\s*$")
+
+
+def _count_locked_translatable_blocks(page: PageIR) -> int:
+    """Count OCR blocks mistakenly locked while carrying translatable CJK or multi-word Latin text."""
+    if page.preflight.route_channel != "ocr_inpainted":
+        return 0
+    cnt = 0
+    for blk in page.blocks:
+        if not blk.locked or blk.block_type in ("display_math", "header", "footer"):
+            continue
+        txt = (blk.src_text or "").strip()
+        if not txt or _PAGE_NUM_ONLY_QA_RE.match(txt):
+            continue
+        cjk_hits = len(_CJK_KANA_HANGUL_RE.findall(txt))
+        latin_words = _LATIN_WORD_QA_RE.findall(txt)
+        ascii_letters = sum(1 for ch in txt if ch.isascii() and ch.isalpha())
+        if cjk_hits >= 2 or (len(latin_words) >= 2 and ascii_letters >= 8):
+            cnt += 1
+    return cnt
+
+
 def _evaluate_ocr_pixel_fidelity(
     source_pdf: Path | str,
     clean_base_pdf: Path | str,
@@ -462,6 +487,7 @@ def evaluate_rendered_pdf(
         inv_cnt = _count_inverted_layout_boxes(p)
         ws_cnt = _count_wrong_script_blocks(p, ir.doc_meta.target_lang)
         gu_cnt = _count_ghost_underscore_blocks(p)
+        lt_cnt = _count_locked_translatable_blocks(p)
         er_ratio, l_drift = ocr_fidelity.get(p.page_index, (0.0, 0.0))
         metrics.append(
             PageQAMetrics(
@@ -482,6 +508,7 @@ def evaluate_rendered_pdf(
                 inverted_layout_boxes=inv_cnt,
                 wrong_script_blocks=ws_cnt,
                 ghost_underscore_blocks=gu_cnt,
+                locked_translatable_blocks=lt_cnt,
                 erased_rule_ratio=er_ratio,
                 scan_luma_drift=l_drift,
             )
@@ -500,6 +527,7 @@ def evaluate_rendered_pdf(
     tot_inv = sum(m.inverted_layout_boxes for m in metrics)
     tot_ws = sum(m.wrong_script_blocks for m in metrics)
     tot_gu = sum(m.ghost_underscore_blocks for m in metrics)
+    tot_lt = sum(m.locked_translatable_blocks for m in metrics)
     max_er = max((m.erased_rule_ratio for m in metrics), default=0.0)
     max_ld = max((m.scan_luma_drift for m in metrics), default=0.0)
 
@@ -553,6 +581,7 @@ def evaluate_rendered_pdf(
         total_inverted_boxes=tot_inv,
         total_wrong_script_blocks=tot_ws,
         total_ghost_underscore_blocks=tot_gu,
+        total_locked_translatable_blocks=tot_lt,
         max_erased_rule_ratio=round(max_er, 4),
         max_scan_luma_drift=round(max_ld, 2),
         source_rendered_collisions=src_collisions,
