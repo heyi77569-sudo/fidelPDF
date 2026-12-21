@@ -692,14 +692,14 @@ def test_workbench_html_includes_pdfjs_vector_renderer_and_fallback() -> None:
     assert "dst_start" in html and "dst_end" in html
     assert "sp-b" in html and "sp-i" in html, "bold/italic span classes must exist"
 
-    # ---- Task W4-3B: professional visual system ----
-    assert "--bg: #0b1120" in html
-    assert "--surface: #111827" in html
-    assert "--elevated: #1e293b" in html
-    assert "rgba(148,163,184,0.16)" in html or "rgba(148, 163, 184, 0.16)" in html
-    assert "linear-gradient(135deg, #6366f1 0%, #38bdf8 100%)" in html
-    assert "radial-gradient(rgba(148,163,184,0.13) 1px, transparent 1px)" in html, "dot-grid canvas texture"
-    assert "::-webkit-scrollbar-thumb" in html, "thin dark custom scrollbars"
+    # ---- Task W4-3B / FIX-045: Apple Mac-style Light visual system ----
+    assert "--bg: #f5f5f7" in html
+    assert "--surface: #ffffff" in html
+    assert "--elevated: #e8e8ed" in html
+    assert "--brand: #0071e3" in html
+    assert "backdrop-filter: saturate(180%) blur(20px)" in html
+    assert "border-radius: 980px" in html
+    assert "::-webkit-scrollbar-thumb" in html, "thin custom scrollbars"
     assert ".tb-sep" in html, "top bar grouping separators"
     assert 'id="filePill"' in html and "has-file" in html, "styled file capsule hiding the native input"
     assert 'id="dropzone"' in html and "dragover" in html, "empty-state dropzone"
