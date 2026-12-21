@@ -19,6 +19,7 @@ from fidelpdf.passes.pass3_layout import finalize_cross_page_layout
 from fidelpdf.passes.pass6_translator import (
     _build_batch_system_prompt,
     _build_stratified_prescan_sample,
+    _find_same_column_prev_context,
     _harvest_doc_term_candidates,
     _reconcile_term_consistency,
     run_pass6_translate,
@@ -240,3 +241,54 @@ def test_index_html_exposes_glossary_csv_import_export() -> None:
     assert "function handleGlossaryCsvImport(" in html
     assert "function exportGlossaryCsv()" in html
     assert "flex-wrap:wrap" in html
+
+
+def test_cross_page_prev_context_provides_src_when_pending_and_dst_when_ready() -> None:
+    # Case 1: p0 bottom prose has no dst yet -> p1 first prose gets SRC only, 0 wait.
+    p0_bot = _blk(
+        "p0_b0",
+        "The reactor operates under stable vacuum pressure.",
+        bbox=[50.0, 620.0, 500.0, 680.0],
+        reading_order=0,
+        dst_text=None,
+    )
+    p1_first = _blk(
+        "p1_b0",
+        "It reduces porosity during sintering.",
+        bbox=[50.0, 60.0, 260.0, 100.0],
+        reading_order=0,
+    )
+    p1_second = _blk(
+        "p1_b1",
+        "Further cooling ensures dimensional stability.",
+        bbox=[320.0, 140.0, 540.0, 180.0],
+        reading_order=1,
+    )
+    p0 = _page(0, [p0_bot], height=800.0)
+    p1 = _page(1, [p1_first, p1_second], height=800.0)
+
+    src_tail, dst_tail = _find_same_column_prev_context(p1.blocks, p1_first, prev_page=p0)
+    assert src_tail.endswith("stable vacuum pressure.")
+    assert dst_tail == ""
+
+    # Case 2: p0 already translated / TM-cached -> p1 gets both SRC and DST.
+    p0_bot.dst_text = "反应器在稳定真空压力下运行。"
+    src_tail2, dst_tail2 = _find_same_column_prev_context(p1.blocks, p1_first, prev_page=p0)
+    assert src_tail2.endswith("stable vacuum pressure.")
+    assert dst_tail2 == "反应器在稳定真空压力下运行。"
+
+    # Case 3: guards
+    # 3a: p1 second prose (reading_order=1) must NOT fall back across pages to p0.
+    assert _find_same_column_prev_context(p1.blocks, p1_second, prev_page=p0) == ("", "")
+    # 3b: p0 floating top-left note must NOT leak into unrelated p1 top-right block.
+    p0_note = _page(
+        0,
+        [_blk("p0_n", "Left column narrative.", bbox=[40.0, 50.0, 200.0, 70.0], reading_order=0)],
+        height=800.0,
+    )
+    p1_other = _page(
+        1,
+        [_blk("p1_o", "Unrelated note on page two.", bbox=[340.0, 60.0, 540.0, 80.0], reading_order=0)],
+        height=800.0,
+    )
+    assert _find_same_column_prev_context(p1_other.blocks, p1_other.blocks[0], prev_page=p0_note) == ("", "")

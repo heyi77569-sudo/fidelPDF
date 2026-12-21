@@ -2268,8 +2268,13 @@ def _dnt_clause(req_text: str, do_not_translate: Optional[list[str]]) -> str:
     return f"Keep these brand/model/proper terms verbatim (DO NOT translate): {', '.join(hits[:12])}."
 
 
-def _find_same_column_prev_context(page_blocks: list[Any], target_blk: Any) -> tuple[str, str]:
-    """Return (src_tail, dst_tail) from the closest preceding unlocked prose block in the same column."""
+def _find_same_column_prev_context(
+    page_blocks: list[Any],
+    target_blk: Any,
+    *,
+    prev_page: Optional[Any] = None,
+) -> tuple[str, str]:
+    """Return (src_tail, dst_tail) from closest preceding same-column block, falling back to p-1."""
     if getattr(target_blk, "table_cell_ref", None) is not None:
         return "", ""
     if getattr(target_blk, "block_type", "") not in ("paragraph", "list_item"):
@@ -2299,6 +2304,39 @@ def _find_same_column_prev_context(page_blocks: list[Any], target_blk: Any) -> t
         if getattr(b, "reading_order", 0) <= t_ord and cand_key > best_key:
             best = b
             best_key = cand_key
+    if best is None and prev_page is not None:
+        pf = getattr(prev_page, "preflight", None)
+        route_ok = pf is None or getattr(pf, "route_channel", "") in ("native_vector", "ocr_inpainted")
+        has_earlier_on_page = any(
+            b.id != target_blk.id
+            and not getattr(b, "locked", False)
+            and getattr(b, "table_cell_ref", None) is None
+            and getattr(b, "block_type", "") in ("paragraph", "list_item", "title")
+            and bool((b.src_text or "").strip())
+            and getattr(b, "reading_order", 0) < t_ord
+            for b in page_blocks
+        )
+        if route_ok and not has_earlier_on_page:
+            prev_cands = [
+                b for b in getattr(prev_page, "blocks", ())
+                if not getattr(b, "locked", False)
+                and getattr(b, "table_cell_ref", None) is None
+                and getattr(b, "block_type", "") in ("paragraph", "list_item")
+                and bool((b.src_text or "").strip())
+                and len(getattr(b, "src_bbox", ())) >= 4
+            ]
+            if prev_cands:
+                cand = max(prev_cands, key=lambda b: (getattr(b, "reading_order", 0), b.src_bbox[3]))
+                c_fs = getattr(getattr(cand, "style", None), "font_size", None)
+                t_fs = getattr(getattr(target_blk, "style", None), "font_size", None)
+                fs_ok = c_fs is None or t_fs is None or abs(c_fs - t_fs) <= 1.5
+                bx0, _by0, bx1, by1 = cand.src_bbox[:4]
+                bw = max(bx1 - bx0, 1.0)
+                ov_x = min(bx1, tx1) - max(bx0, tx0)
+                prev_h = max(float(getattr(prev_page, "height", 0.0) or 0.0), 1.0)
+                pos_ok = (by1 >= prev_h * 0.45) or (ov_x >= 0.40 * min(bw, tw))
+                if fs_ok and pos_ok:
+                    best = cand
     if best is None:
         return "", ""
     src_full = (best.src_text or "").strip()
@@ -2877,7 +2915,9 @@ async def run_pass6_translate(
             if len(batch) > 1:
                 mid = len(batch) // 2
                 await run_batch(batch[:mid], prev_tail, prev_dst_tail)
-                mid_tail, mid_dst_tail = _find_same_column_prev_context(blk_meta[batch[mid].id][1].blocks, batch[mid])
+                mid_pi, mid_pg = blk_meta[batch[mid].id][0], blk_meta[batch[mid].id][1]
+                mid_prev_pg = ir.pages[mid_pi - 1] if mid_pi > 0 else None
+                mid_tail, mid_dst_tail = _find_same_column_prev_context(mid_pg.blocks, batch[mid], prev_page=mid_prev_pg)
                 await run_batch(batch[mid:], mid_tail, mid_dst_tail)
                 return
             for b in batch:
@@ -3005,7 +3045,9 @@ async def run_pass6_translate(
 
         async def _run_page_batches(p_batches: list[list[Any]]) -> None:
             for b in p_batches:
-                pt, pdt = _find_same_column_prev_context(blk_meta[b[0].id][1].blocks, b[0])
+                p_idx, pg = blk_meta[b[0].id][0], blk_meta[b[0].id][1]
+                prev_pg = ir.pages[p_idx - 1] if p_idx > 0 else None
+                pt, pdt = _find_same_column_prev_context(pg.blocks, b[0], prev_page=prev_pg)
                 await run_batch(b, pt, pdt)
 
         await asyncio.gather(*(_run_page_batches(pb) for pb in page_batch_groups.values()))
