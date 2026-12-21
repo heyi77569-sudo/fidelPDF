@@ -2176,29 +2176,54 @@ def finalize_cross_page_layout(pages: list[PageIR]) -> None:
                         blk.locked = True
 
     # Build flow_link chains across adjacent paragraphs (cross-column / cross-page)
-    ordered_paras: list[BlockIR] = []
+    _bullet_or_num_re = re.compile(r"^(?:[•●◦▪■▸►–—\-]\s+|\d{1,2}[.)]\s+|[A-Za-z][.)]\s+)")
+    _dangling_prep_re = re.compile(
+        r"\b(?:of|for|the|and|or|in|on|to|with|by|from|at|as)$", re.IGNORECASE
+    )
+    ordered_paras: list[tuple[int, BlockIR]] = []
     for page in pages:
         if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
             continue
         for blk in page.blocks:
-            if blk.block_type == "paragraph" and not blk.locked and blk.table_cell_ref is None:
-                ordered_paras.append(blk)
+            if blk.block_type not in ("paragraph", "list_item") or blk.locked or blk.table_cell_ref is not None:
+                continue
+            # Skip single-line unmarked margin headers/footers so they don't break cross-page links
+            h_blk = blk.src_bbox[3] - blk.src_bbox[1]
+            if h_blk < 18.0 and (blk.src_bbox[3] <= page.height * 0.065 or blk.src_bbox[1] >= page.height * 0.935):
+                continue
+            ordered_paras.append((page.page_index, blk))
 
     flow_idx = 1
     i = 0
     while i < len(ordered_paras) - 1:
-        chain = [ordered_paras[i]]
+        curr_pidx, first_blk = ordered_paras[i]
+        chain = [first_blk]
         while i < len(ordered_paras) - 1:
-            curr = ordered_paras[i]
-            nxt = ordered_paras[i + 1]
+            curr_pidx, curr = ordered_paras[i]
+            nxt_pidx, nxt = ordered_paras[i + 1]
+            if nxt_pidx - curr_pidx > 1:
+                break
+            if nxt.block_type == "list_item":
+                break
             c_txt = curr.raw_src_text.strip()
             n_txt = nxt.raw_src_text.strip()
             if not c_txt or not n_txt or _SENTENCE_END_RE.search(c_txt):
                 break
-            starts_cont = n_txt[0].islower() or ("\u4e00" <= n_txt[0] <= "\u9fff")
+            if _bullet_or_num_re.match(n_txt):
+                break
+            hyphen_break = c_txt.endswith("-") and n_txt[0].islower()
+            dangling_tail = (c_txt[-1] in ",;:(—–" or bool(_dangling_prep_re.search(c_txt))) and (
+                nxt.block_type == "paragraph" and (n_txt[0].isalpha() or ("\u4e00" <= n_txt[0] <= "\u9fff"))
+            )
+            starts_cont = (
+                n_txt[0].islower()
+                or ("\u4e00" <= n_txt[0] <= "\u9fff")
+                or hyphen_break
+                or dangling_tail
+            )
             same_fs = abs(curr.style.font_size - nxt.style.font_size) <= 1.2
             # Only link across columns or across page boundaries (or column jumps)
-            cross_col_or_page = (curr.id.split("_")[0] != nxt.id.split("_")[0]) or (nxt.src_bbox[1] < curr.src_bbox[1] - 20.0)
+            cross_col_or_page = (curr_pidx != nxt_pidx) or (nxt.src_bbox[1] < curr.src_bbox[1] - 20.0)
             if starts_cont and same_fs and cross_col_or_page:
                 chain.append(nxt)
                 i += 1

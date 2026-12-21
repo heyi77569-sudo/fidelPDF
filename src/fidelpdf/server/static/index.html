@@ -254,8 +254,11 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 <div id="glossaryDrawer">
   <h3><span>术语表（保存后重译生效）</span><button class="secondary" onclick="closeGlossary()">关闭</button></h3>
   <div id="glossaryRows"></div>
-  <div class="tool-row" style="display:flex;gap:8px;margin-top:9px">
+  <div class="tool-row" style="display:flex;gap:8px;margin-top:9px;flex-wrap:wrap">
     <button class="secondary" onclick="addGlossaryRow('', '')">新增条目</button>
+    <input type="file" id="glossaryCsvFile" accept=".csv,.txt" style="display:none" onchange="handleGlossaryCsvImport(event)" />
+    <button class="secondary" onclick="document.getElementById('glossaryCsvFile').click()">导入 CSV</button>
+    <button class="secondary" onclick="exportGlossaryCsv()">导出 CSV</button>
     <button class="primary" onclick="saveGlossary()">保存术语表</button>
   </div>
   <div id="glossaryStatus" style="font-size:11px;color:var(--muted);margin-top:7px"></div>
@@ -1313,6 +1316,92 @@ async function saveGlossary() {
 }
 
 function closeGlossary() { document.getElementById("glossaryDrawer").classList.remove("open"); }
+
+function parseGlossaryCsv(text) {
+  const clean = String(text || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [], cell = "", inQuotes = false;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"' && clean[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { cell += ch; }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell); cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && clean[i + 1] === "\n") i++;
+      row.push(cell); cell = "";
+      if (row.some(c => c.trim())) rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (row.some(c => c.trim())) rows.push(row);
+  if (!rows.length) return {};
+  const first = rows[0].map(c => c.trim().toLowerCase());
+  const isHeader = ["source", "src", "原文", "term"].includes(first[0]) && ["target", "dst", "译文", "translation"].includes(first[1] || "");
+  const start = isHeader ? 1 : 0;
+  const langBase = String(dstLang || "").toLowerCase().split(/[-_]/)[0];
+  const out = {};
+  for (let i = start; i < rows.length; i++) {
+    const cols = rows[i];
+    const src = (cols[0] || "").trim();
+    const dst = (cols[1] || "").trim();
+    const rowLang = (cols[2] || "").trim().toLowerCase();
+    if (!src || !dst) continue;
+    if (rowLang && langBase && !rowLang.startsWith(langBase) && rowLang !== String(dstLang || "").toLowerCase()) continue;
+    out[src] = dst;
+  }
+  return out;
+}
+
+async function handleGlossaryCsvImport(event) {
+  const input = event && event.target;
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = parseGlossaryCsv(text);
+    const keys = Object.keys(parsed);
+    if (!keys.length) {
+      document.getElementById("glossaryStatus").textContent = "CSV 未包含匹配当前语言的术语条目";
+      return;
+    }
+    const merged = { ...collectGlossaryRows(), ...parsed };
+    const rowsEl = document.getElementById("glossaryRows");
+    rowsEl.innerHTML = "";
+    for (const [k, v] of Object.entries(merged)) addGlossaryRow(k, v);
+    await saveGlossary();
+    document.getElementById("glossaryStatus").textContent = `已导入 ${keys.length} 条，共 ${Object.keys(merged).length} 条`;
+  } catch (err) {
+    document.getElementById("glossaryStatus").textContent = "导入 CSV 失败: " + err.message;
+  } finally {
+    if (input) input.value = "";
+  }
+}
+
+function exportGlossaryCsv() {
+  const data = collectGlossaryRows();
+  const entries = Object.entries(data);
+  if (!entries.length) { document.getElementById("glossaryStatus").textContent = "当前没有可导出的术语"; return; }
+  const esc = s => '"' + String(s).replace(/"/g, '""') + '"';
+  const lines = ["source,target,tgt_lng"];
+  for (const [k, v] of entries) lines.push(`${esc(k)},${esc(v)},${esc(dstLang || "")}`);
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `fidelpdf_glossary_${dstLang || "all"}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 document.getElementById("btnGlossary").onclick = () => openGlossary();
 

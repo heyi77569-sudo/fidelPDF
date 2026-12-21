@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import contextlib
 import contextvars
 import difflib
@@ -1186,6 +1187,119 @@ def _sanitize_do_not_translate(
     return out
 
 
+_ACRONYM_DEF_RE = re.compile(
+    r"([A-Z][A-Za-z\-]+(?:\s+[A-Za-z][A-Za-z\-]+){1,5})\s*\(([A-Z][A-Z0-9\-/]{1,10})\)"
+)
+_TITLE_CASE_PHRASE_RE = re.compile(
+    r"\b([A-Z][A-Za-z\-]+(?:\s+(?:(?:of|for|and|in|on|the|de|du|von|van)\s+)?[A-Z][A-Za-z\-]+){1,4})\b"
+)
+_CJK_TERM_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+_LEADING_STOP_RE = re.compile(r"^(?:the|a|an|in|of|and|or|for|to|with|by|from|at|as|this|that)\s+", re.I)
+_TERM_SKIP_WORDS = frozenset({
+    "figure", "table", "page", "section", "chapter", "appendix", "note", "notes", "example",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december",
+    "all rights", "table of contents", "revision date", "initial date", "page number",
+})
+_CJK_TERM_STOP = frozenset({
+    "我们", "可以", "进行", "通过", "以及", "因为", "如果", "或者", "所有", "其他", "包括",
+    "用于", "显示", "参考", "说明", "注意", "例如", "以上", "以下", "如下", "其中", "这些",
+    "这个", "一个", "没有", "不能", "需要", "应该", "同时", "并且", "但是", "关于", "对于",
+    "根据", "按照", "使用", "支持", "提供", "具有", "相关", "不同", "可能", "确保", "避免",
+})
+
+
+def _harvest_doc_term_candidates(ir: IRDocument, max_candidates: int = 40) -> list[str]:
+    """0-Token full-document harvester for acronym defs, repeated proper nouns, and CJK terms."""
+    acronyms: list[str] = []
+    acronym_seen: set[str] = set()
+    title_counts: Counter[str] = Counter()
+    title_display: dict[str, str] = {}
+    cjk_counts: Counter[str] = Counter()
+    cjk_blocks: dict[str, set[str]] = {}
+
+    for page in ir.pages:
+        for blk in page.blocks:
+            if getattr(blk, "locked", False):
+                continue
+            txt = (getattr(blk, "src_text", "") or "").strip()
+            if not txt:
+                continue
+            # P1: Parenthetical acronym definitions across the whole document
+            for m in _ACRONYM_DEF_RE.finditer(txt):
+                full_name = _LEADING_STOP_RE.sub("", re.sub(r"\s+", " ", m.group(1)).strip())
+                abbr = m.group(2).strip()
+                if len(full_name) < 4 or len(full_name) > 80:
+                    continue
+                if full_name.casefold() in _TERM_SKIP_WORDS:
+                    continue
+                key = f"{full_name.casefold()}|{abbr.casefold()}"
+                if key not in acronym_seen:
+                    acronym_seen.add(key)
+                    acronyms.append(f"{full_name} ({abbr})")
+            # P2: Repeated Title-Case multi-word proper nouns / organizations
+            for m in _TITLE_CASE_PHRASE_RE.finditer(txt):
+                phrase = re.sub(r"\s+", " ", m.group(1)).strip()
+                if len(phrase) < 5 or len(phrase) > 70:
+                    continue
+                cf = phrase.casefold()
+                first_tok = cf.split()[0]
+                if cf in _TERM_SKIP_WORDS or first_tok in _TERM_SKIP_WORDS:
+                    continue
+                if phrase.isupper() and len(phrase.split()) > 3:
+                    continue
+                title_counts[cf] += 1
+                title_display.setdefault(cf, phrase)
+            # P3: Repeated CJK 2-6 char n-gram terms across >=2 distinct blocks
+            for run_m in _CJK_TERM_RE.finditer(txt):
+                run = run_m.group(0)
+                rlen = len(run)
+                if rlen < 2:
+                    continue
+                if rlen <= 6 and run not in _CJK_TERM_STOP:
+                    cjk_counts[run] += 1
+                    cjk_blocks.setdefault(run, set()).add(blk.id)
+                for n_sz in (4, 3, 2, 5, 6):
+                    if n_sz >= rlen:
+                        continue
+                    for idx in range(rlen - n_sz + 1):
+                        tok = run[idx : idx + n_sz]
+                        if tok in _CJK_TERM_STOP:
+                            continue
+                        cjk_counts[tok] += 1
+                        cjk_blocks.setdefault(tok, set()).add(blk.id)
+
+    out: list[str] = []
+    seen_out: set[str] = set()
+
+    def _add(item: str) -> None:
+        key = item.casefold()
+        if key not in seen_out and len(out) < max_candidates:
+            seen_out.add(key)
+            out.append(item)
+
+    for a in acronyms:
+        _add(a)
+    for cf, cnt in title_counts.most_common():
+        if cnt < 2:
+            break
+        _add(title_display[cf])
+    cjk_ranked = [
+        (tok, cnt)
+        for tok, cnt in cjk_counts.items()
+        if cnt >= 3 and len(cjk_blocks.get(tok, ())) >= 2
+    ]
+    cjk_ranked.sort(key=lambda kv: (kv[1], len(kv[0])), reverse=True)
+    kept_cjk: list[tuple[str, int]] = []
+    for tok, cnt in cjk_ranked:
+        if any(tok in prev and cnt <= prev_cnt for prev, prev_cnt in kept_cjk):
+            continue
+        kept_cjk.append((tok, cnt))
+        _add(tok)
+    return out
+
+
 def _build_stratified_prescan_sample(ir: IRDocument, max_lines: int = 45, max_chars: int = 2800) -> str:
     n = len(ir.pages)
     if n == 0:
@@ -1219,6 +1333,10 @@ def _build_stratified_prescan_sample(ir: IRDocument, max_lines: int = 45, max_ch
             break
         out.append(ln)
         cur_len += len(ln) + 1
+    candidates = _harvest_doc_term_candidates(ir)
+    if candidates:
+        cand_line = "CANDIDATE_TERMS (across all pages): " + ", ".join(candidates)
+        out.append(cand_line[:600])
     return "\n".join(out)
 
 
@@ -1243,12 +1361,15 @@ async def _prescan_glossary(
         legacy_key = hashlib.sha256(
             f"{provider.model_name}|{src_lang}|{dst_lang}|{sample_hash}".encode("utf-8")
         ).hexdigest()[:32]
-        g_key = hashlib.sha256(
+        v2_key = hashlib.sha256(
             f"v2|{provider.model_name}|{src_lang}|{dst_lang}|{sample_hash}".encode("utf-8")
+        ).hexdigest()[:32]
+        g_key = hashlib.sha256(
+            f"v3|{provider.model_name}|{src_lang}|{dst_lang}|{sample_hash}".encode("utf-8")
         ).hexdigest()[:32]
         cached = tm_store.get_aux("glossary", g_key) if tm_store is not None else None
         if cached is None and tm_store is not None and cache_mode == "replay":
-            cached = tm_store.get_aux("glossary", legacy_key)
+            cached = tm_store.get_aux("glossary", v2_key) or tm_store.get_aux("glossary", legacy_key)
         if isinstance(cached, dict):
             if stats is not None:
                 stats.glossary_cached += 1
@@ -1269,7 +1390,9 @@ async def _prescan_glossary(
                 f"(object mapping 10-40 domain terms to concise {_target_name(ir)} translations — "
                 "NOT definitions or explanations), and `do_not_translate` (array of brand names, "
                 "product series names, and model codes such as Forza 60B, Nanlite, Pt100, HART, "
-                "RS485 that must stay verbatim and NEVER be translated)."
+                "RS485 that must stay verbatim and NEVER be translated). "
+                "If a `CANDIDATE_TERMS` line is provided, prioritize assigning consistent translations "
+                "for those full-document terms (putting brand/model/series codes in `do_not_translate`)."
             )
             try:
                 raw = await _call_stage_with_backoff(provider, "prescan_glossary", sys_p, sample_text, retries=2)
@@ -1366,6 +1489,170 @@ async def _translate_outlines(
     except Exception:
         for n in uncached_nodes:
             n.dst_title = n.src_title
+
+
+def _reconcile_short_phrase_consistency(ir: IRDocument) -> set[int]:
+    """0-Token Pass 6d: unify inconsistent translations of repeated short titles/headers/cells."""
+    glossary_cf = {
+        re.sub(r"\s+", " ", k.strip()).casefold(): v.strip()
+        for k, v in (ir.doc_meta.glossary or {}).items()
+        if k and v and k.strip() and v.strip()
+    }
+    groups: dict[str, list[tuple[int, Any]]] = {}
+    for page in ir.pages:
+        if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        for blk in page.blocks:
+            if getattr(blk, "locked", False) or getattr(blk, "llm_compressed", False):
+                continue
+            if getattr(blk, "spans", None):
+                continue
+            warns = getattr(blk, "warnings", None) or []
+            if WARN_TRANSLATE_FALLBACK in warns:
+                continue
+            is_short_slot = (
+                getattr(blk, "table_cell_ref", None) is not None
+                or getattr(blk, "block_type", "") in ("title", "header", "footer", "table_cell")
+            )
+            if not is_short_slot:
+                continue
+            src = (getattr(blk, "src_text", "") or "").strip()
+            dst = (getattr(blk, "dst_text", "") or "").strip()
+            if not src or not dst or dst == src or len(src) > 60:
+                continue
+            norm_key = re.sub(r"\s+", " ", src).casefold()
+            groups.setdefault(norm_key, []).append((page.page_index, blk))
+
+    touched: set[int] = set()
+    for norm_key, items in groups.items():
+        if len(items) < 2:
+            continue
+        dst_counts: Counter[str] = Counter()
+        for _pi, b in items:
+            dst_counts[(b.dst_text or "").strip()] += 1
+        if len(dst_counts) < 2:
+            continue
+        winner = glossary_cf.get(norm_key)
+        if not winner:
+            winner = dst_counts.most_common(1)[0][0]
+        if not winner:
+            continue
+        for p_idx, b in items:
+            cur = (b.dst_text or "").strip()
+            if cur == winner:
+                continue
+            if len(winner) > max(len(cur) * 1.35, 16):
+                continue
+            b.dst_text = winner
+            touched.add(p_idx)
+    return touched
+
+
+async def _reconcile_term_consistency(
+    ir: IRDocument,
+    provider: TranslatorProvider,
+    *,
+    sem: asyncio.Semaphore,
+    tm_store: Optional[TranslationMemoryStore] = None,
+    cache_mode: str = "reuse",
+    stats: Optional[CacheStats] = None,
+) -> set[int]:
+    """Pass 6d: 0-token short-phrase unification + targeted repair of up to 12 WARN_TERM_MISS blocks."""
+    touched = _reconcile_short_phrase_consistency(ir)
+    glossary = ir.doc_meta.glossary or {}
+    if is_mock_model(provider.model_name) or cache_mode == "replay" or not glossary:
+        return touched
+
+    targets: list[tuple[int, Any]] = []
+    for page in ir.pages:
+        if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        for blk in page.blocks:
+            if getattr(blk, "locked", False) or getattr(blk, "spans", None):
+                continue
+            if WARN_TERM_MISS not in (getattr(blk, "warnings", None) or []):
+                continue
+            if not (blk.src_text or "").strip() or not (blk.dst_text or "").strip():
+                continue
+            targets.append((page.page_index, blk))
+            if len(targets) >= 12:
+                break
+        if len(targets) >= 12:
+            break
+
+    if not targets:
+        return touched
+
+    src_lang = ir.doc_meta.source_lang or "auto"
+    dst_lang = ir.doc_meta.target_lang or "en"
+    preset = ir.doc_meta.preset
+    dnt_terms = ir.doc_meta.do_not_translate or []
+    tgt_name = _target_name(ir)
+
+    # Max 6 items per call, max 2 calls (12 items total)
+    for start in range(0, len(targets), 6):
+        chunk = targets[start : start + 6]
+        req_payload = {b.id: {"src": b.src_text, "dst": b.dst_text} for _pi, b in chunk}
+        req_text = "\n".join(b.src_text for _pi, b in chunk)
+        g_clause = _glossary_clause(req_text, glossary).strip()
+        dnt_hint = _dnt_clause(req_text, dnt_terms)
+        sys_p = (
+            f"Revise each draft translation `dst` into {tgt_name} ONLY enough to fix glossary/brand "
+            "consistency while preserving meaning, tone, ALL {{KEEP_n}} placeholders, numbers, and "
+            "approximate length. Return ONLY a JSON object mapping each block ID to its revised string. "
+            f"{g_clause} {dnt_hint}"
+        ).strip()
+        try:
+            async with sem:
+                raw = await _call_stage_with_backoff(
+                    provider,
+                    "consistency_repair",
+                    sys_p,
+                    json.dumps(req_payload, ensure_ascii=False),
+                    retries=2,
+                )
+            res_map = _extract_json_object(raw)
+        except Exception:
+            continue
+        for p_idx, b in chunk:
+            cand = res_map.get(b.id)
+            if not isinstance(cand, str) or not cand.strip():
+                continue
+            ok, norm, _reason = validate_translation_detail(
+                b.src_text,
+                cand,
+                b.protected_tokens,
+                glossary=glossary,
+                target_lang=dst_lang,
+                do_not_translate=dnt_terms,
+            )
+            if ok and norm:
+                b.dst_text = norm
+                b.warnings = [w for w in b.warnings if w != WARN_TERM_MISS]
+                touched.add(p_idx)
+                if tm_store is not None:
+                    bud = _estimate_char_budget(b, dst_lang)
+                    b_buck = budget_bucket(bud)
+                    blk_g_hash = block_glossary_hash(b.src_text, glossary, matcher=_contains_term)
+                    exact_key = TranslationMemoryStore.make_exact_key(
+                        PROMPT_REV, provider.model_name, src_lang, dst_lang, preset, blk_g_hash, b_buck, False, b.src_text
+                    )
+                    tm_store.put_block(
+                        exact_key=exact_key,
+                        model=provider.model_name,
+                        src_lang=src_lang,
+                        dst_lang=dst_lang,
+                        preset=preset,
+                        prompt_rev=PROMPT_REV,
+                        b_bucket=b_buck,
+                        has_spans=False,
+                        block_g_hash=blk_g_hash,
+                        src_text=b.src_text,
+                        dst_text=norm,
+                    )
+                if stats is not None:
+                    stats.llm_translated += 1
+    return touched
 
 
 def _sync_outlines_with_headings(ir: IRDocument) -> None:
@@ -1981,12 +2268,12 @@ def _dnt_clause(req_text: str, do_not_translate: Optional[list[str]]) -> str:
     return f"Keep these brand/model/proper terms verbatim (DO NOT translate): {', '.join(hits[:12])}."
 
 
-def _find_same_column_prev_tail(page_blocks: list[Any], target_blk: Any) -> str:
-    """Return trailing context strictly from the closest preceding unlocked prose block in the same column."""
+def _find_same_column_prev_context(page_blocks: list[Any], target_blk: Any) -> tuple[str, str]:
+    """Return (src_tail, dst_tail) from the closest preceding unlocked prose block in the same column."""
     if getattr(target_blk, "table_cell_ref", None) is not None:
-        return ""
+        return "", ""
     if getattr(target_blk, "block_type", "") not in ("paragraph", "list_item"):
-        return ""
+        return "", ""
     tx0, ty0, tx1, _ty1 = target_blk.src_bbox[:4]
     tw = max(tx1 - tx0, 1.0)
     t_ord = getattr(target_blk, "reading_order", 0)
@@ -2013,8 +2300,16 @@ def _find_same_column_prev_tail(page_blocks: list[Any], target_blk: Any) -> str:
             best = b
             best_key = cand_key
     if best is None:
-        return ""
-    return (best.src_text or "").strip()[-180:]
+        return "", ""
+    src_full = (best.src_text or "").strip()
+    dst_full = (getattr(best, "dst_text", None) or "").strip()
+    dst_tail = dst_full[-180:] if dst_full and dst_full != src_full else ""
+    return src_full[-180:], dst_tail
+
+
+def _find_same_column_prev_tail(page_blocks: list[Any], target_blk: Any) -> str:
+    """Return trailing source context from the closest preceding unlocked prose block in the same column."""
+    return _find_same_column_prev_context(page_blocks, target_blk)[0]
 
 
 def _build_batch_system_prompt(
@@ -2030,6 +2325,7 @@ def _build_batch_system_prompt(
     doc_summary: Optional[str] = None,
     do_not_translate: Optional[list[str]] = None,
     block_roles: Optional[dict[str, str]] = None,
+    prev_dst_tail: str = "",
 ) -> str:
     """Prefix-cache-friendly prompt: 100% static core instructions first, doc-stable next, dynamic last."""
     static_prefix = (
@@ -2064,10 +2360,16 @@ def _build_batch_system_prompt(
             f"Block structural roles (adapt conciseness and tone accordingly): {json.dumps(block_roles, ensure_ascii=False)}."
         )
     if prev_tail:
-        dynamic.append(
-            f"Preceding paragraph tail (READ-ONLY context for pronoun/terminology continuity, "
-            f"DO NOT translate or include in JSON): {prev_tail}."
-        )
+        if prev_dst_tail:
+            dynamic.append(
+                "Preceding paragraph tail (READ-ONLY context for pronoun/terminology continuity, "
+                f"DO NOT translate or include in JSON): SRC={prev_tail} | DST={prev_dst_tail}."
+            )
+        else:
+            dynamic.append(
+                "Preceding paragraph tail (READ-ONLY context for pronoun/terminology continuity, "
+                f"DO NOT translate or include in JSON): {prev_tail}."
+            )
     dnt_hint = _dnt_clause(req_text, do_not_translate)
     if dnt_hint:
         dynamic.append(dnt_hint)
@@ -2539,7 +2841,7 @@ async def run_pass6_translate(
     else:
         batches = _build_char_budget_batches(rep_pending, max_chars=2200, max_blocks=max_blocks)
 
-    async def run_batch(batch: list[Any], prev_tail: str = "") -> None:
+    async def run_batch(batch: list[Any], prev_tail: str = "", prev_dst_tail: str = "") -> None:
         req_map = {b.id: span_src.get(b.id, b.src_text) for b in batch}
         req_text = "\n".join(req_map.values())
         has_tags = any(span_src.get(b.id, b.src_text) != b.src_text for b in batch)
@@ -2556,6 +2858,7 @@ async def run_pass6_translate(
             has_tags=has_tags,
             budgets=budgets,
             prev_tail=prev_tail,
+            prev_dst_tail=prev_dst_tail,
             req_text=req_text,
             glossary=ir.doc_meta.glossary,
             target_lang=ir.doc_meta.target_lang,
@@ -2573,9 +2876,9 @@ async def run_pass6_translate(
         except Exception:
             if len(batch) > 1:
                 mid = len(batch) // 2
-                await run_batch(batch[:mid], prev_tail)
-                mid_tail = _find_same_column_prev_tail(blk_meta[batch[mid].id][1].blocks, batch[mid])
-                await run_batch(batch[mid:], mid_tail)
+                await run_batch(batch[:mid], prev_tail, prev_dst_tail)
+                mid_tail, mid_dst_tail = _find_same_column_prev_context(blk_meta[batch[mid].id][1].blocks, batch[mid])
+                await run_batch(batch[mid:], mid_tail, mid_dst_tail)
                 return
             for b in batch:
                 p_obj = blk_meta[b.id][1]
@@ -2694,11 +2997,26 @@ async def run_pass6_translate(
                 _fan_out_rep(b, None, False, True)
 
     if batches:
-        batch_pairs = [
-            (b, _find_same_column_prev_tail(blk_meta[b[0].id][1].blocks, b[0]))
-            for b in batches
-        ]
-        await asyncio.gather(*(run_batch(b, pt) for b, pt in batch_pairs))
+        # Run distinct pages concurrently while executing batches within the same page
+        # sequentially so earlier batches' real DST flows into later batches' context.
+        page_batch_groups: dict[int, list[list[Any]]] = {}
+        for b in batches:
+            page_batch_groups.setdefault(blk_meta[b[0].id][0], []).append(b)
+
+        async def _run_page_batches(p_batches: list[list[Any]]) -> None:
+            for b in p_batches:
+                pt, pdt = _find_same_column_prev_context(blk_meta[b[0].id][1].blocks, b[0])
+                await run_batch(b, pt, pdt)
+
+        await asyncio.gather(*(_run_page_batches(pb) for pb in page_batch_groups.values()))
+
+    reconciled_pages = await _reconcile_term_consistency(
+        ir, provider, sem=sem, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats
+    )
+    for p_idx in sorted(reconciled_pages):
+        _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
+        if on_page_done and p_idx in emitted_pages:
+            on_page_done(p_idx)
 
     # Safety sweep: emit any page not yet flushed (e.g. edge cases with empty pending maps).
     for p_idx in range(len(ir.pages)):

@@ -1,0 +1,242 @@
+"""Regression tests for FIX-047: full-doc term harvesting, bilingual context, Pass 6d, cross-page flow_link, CSV glossary."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from fidelpdf.errors import WARN_TERM_MISS
+from fidelpdf.ir.schema import (
+    BlockIR,
+    DocMeta,
+    IRDocument,
+    PageIR,
+    PagePreflight,
+    BlockStyle,
+)
+from fidelpdf.passes.pass3_layout import finalize_cross_page_layout
+from fidelpdf.passes.pass6_translator import (
+    _build_batch_system_prompt,
+    _build_stratified_prescan_sample,
+    _harvest_doc_term_candidates,
+    _reconcile_term_consistency,
+    run_pass6_translate,
+)
+
+
+def _blk(
+    bid: str,
+    text: str,
+    bbox: list[float] | None = None,
+    *,
+    block_type: str = "paragraph",
+    font_size: float = 10.0,
+    reading_order: int = 0,
+    dst_text: str | None = None,
+    locked: bool = False,
+    warnings: list[str] | None = None,
+    table_cell_ref: str | None = None,
+) -> BlockIR:
+    return BlockIR(
+        id=bid,
+        block_type=block_type,  # type: ignore[arg-type]
+        src_bbox=bbox or [50.0, 100.0, 500.0, 140.0],
+        layout_bbox=bbox or [50.0, 100.0, 500.0, 140.0],
+        src_text=text,
+        raw_src_text=text,
+        dst_text=dst_text,
+        style=BlockStyle(font_size=font_size),
+        reading_order=reading_order,
+        locked=locked,
+        warnings=list(warnings or []),
+        table_cell_ref=table_cell_ref,
+    )
+
+
+def _page(idx: int, blocks: list[BlockIR], height: float = 800.0) -> PageIR:
+    return PageIR(
+        page_index=idx,
+        width=600.0,
+        height=height,
+        media_box=[0.0, 0.0, 600.0, height],
+        crop_box=[0.0, 0.0, 600.0, height],
+        preflight=PagePreflight(route_channel="native_vector"),
+        blocks=blocks,
+    )
+
+
+def test_harvest_doc_term_candidates_covers_full_document_and_acronyms() -> None:
+    pages = []
+    for i in range(12):
+        blks = [_blk(f"p{i}_b0", f"Routine paragraph {i} about standard setup steps.", reading_order=0)]
+        if i == 10:
+            blks.append(
+                _blk(
+                    f"p{i}_b1",
+                    "We measure Metal Injection Molding (MIM) quality on every lot.",
+                    reading_order=1,
+                )
+            )
+            blks.append(
+                _blk(
+                    f"p{i}_b2",
+                    "该工艺采用高致密粉末冶金烧结工艺，适用于精密结构件。",
+                    reading_order=2,
+                )
+            )
+        if i in (4, 11):
+            blks.append(_blk(f"p{i}_b3", "Asia Pacific University campus guidelines apply.", reading_order=3))
+        if i == 11:
+            blks.append(_blk(f"p{i}_b4", "粉末冶金烧结工艺控制温度在合理范围。", reading_order=4))
+            blks.append(_blk(f"p{i}_b5", "粉末冶金零件的强度高于常规件。", reading_order=5))
+        pages.append(_page(i, blks))
+
+    ir = IRDocument(job_id="test_harvest", doc_meta=DocMeta(source_lang="en", target_lang="zh"), pages=pages)
+    cands = _harvest_doc_term_candidates(ir)
+    assert any("Metal Injection Molding (MIM)" in c for c in cands)
+    assert any("Asia Pacific University" in c for c in cands)
+    assert any("粉末冶金" in c for c in cands)
+    sample = _build_stratified_prescan_sample(ir)
+    assert "CANDIDATE_TERMS (across all pages):" in sample
+    assert "Metal Injection Molding (MIM)" in sample
+
+
+def test_bilingual_prev_context_flows_across_same_page_batches() -> None:
+    prompts: list[str] = []
+
+    class _SeqProvider:
+        model_name = "test-seq-llm"
+
+        async def complete(self, system_prompt: str, user_prompt: str) -> str:
+            prompts.append(system_prompt)
+            if "terminology extractor" in system_prompt:
+                return json.dumps({"doc_summary": "Technical overview.", "glossary": {}, "do_not_translate": []})
+            data = json.loads(user_prompt)
+            out = {}
+            for k in data:
+                if k == "p0_b0":
+                    out[k] = "第一段关于金属注射成型工艺的完整说明。"
+                else:
+                    out[k] = "后续段落继续说明该工艺的优势。"
+            return json.dumps(out, ensure_ascii=False)
+
+    # Make p0_b0 large enough (~1500 chars) and p0_b1 large enough (~1000 chars) to force 2 batches on page 0.
+    p0_b0 = _blk(
+        "p0_b0",
+        "First paragraph explains Metal Injection Molding. " + ("detail " * 210),
+        bbox=[50.0, 60.0, 500.0, 300.0],
+        reading_order=0,
+    )
+    p0_b1 = _blk(
+        "p0_b1",
+        "Second paragraph continues describing its sintering density benefits. " + ("notes " * 160),
+        bbox=[50.0, 320.0, 500.0, 560.0],
+        reading_order=1,
+    )
+    ir = IRDocument(job_id="test_seq", doc_meta=DocMeta(source_lang="en", target_lang="zh"), pages=[_page(0, [p0_b0, p0_b1])])
+    asyncio.run(run_pass6_translate(ir, _SeqProvider(), max_concurrency=2))
+
+    batch_prompts = [p for p in prompts if "Translate every value in the user JSON" in p]
+    assert len(batch_prompts) == 2
+    assert "SRC=" in batch_prompts[1]
+    assert "DST=第一段关于金属注射成型工艺的完整说明。" in batch_prompts[1]
+
+    # Static prefix invariant check
+    static_expected = (
+        "Translate every value in the user JSON into Simplified Chinese. "
+        "Answer every block ID in the request: the response must contain all of them, "
+        "each with its translation, and no value may repeat the source text unchanged. "
+        "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim. "
+        "Respect per-cell character limits if provided. "
+        "Return ONLY a valid JSON object mapping the EXACT same block IDs."
+    )
+    p_bilingual = _build_batch_system_prompt(
+        "Simplified Chinese",
+        has_tags=False,
+        budgets={},
+        prev_tail="alpha tail",
+        prev_dst_tail="阿尔法尾部",
+        req_text="beta",
+        glossary={},
+    )
+    assert p_bilingual.startswith(static_expected)
+    assert "SRC=alpha tail | DST=阿尔法尾部" in p_bilingual
+
+
+def test_pass6d_reconciles_short_phrase_and_term_miss_without_extra_calls_when_clean() -> None:
+    class _CountingProvider:
+        model_name = "test-repair-llm"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(self, system_prompt: str, user_prompt: str) -> str:
+            self.calls += 1
+            data = json.loads(user_prompt)
+            return json.dumps({k: "我们采用亚太科技大学制定的标准。" for k in data}, ensure_ascii=False)
+
+    p0 = _page(0, [
+        _blk("p0_b0", "Not Available", block_type="table_cell", dst_text="不适用", table_cell_ref="t0:0:0"),
+        _blk("p0_b1", "Not Available", block_type="table_cell", dst_text="暂无数据", table_cell_ref="t0:1:0"),
+    ])
+    p1 = _page(1, [
+        _blk("p1_b0", "Not Available", block_type="table_cell", dst_text="暂无数据", table_cell_ref="t1:0:0"),
+    ])
+    ir_clean = IRDocument(
+        job_id="test_pass6d",
+        doc_meta=DocMeta(source_lang="en", target_lang="zh", glossary={"APU": "亚太科技大学"}),
+        pages=[p0, p1],
+    )
+    prov = _CountingProvider()
+    touched = asyncio.run(_reconcile_term_consistency(ir_clean, prov, sem=asyncio.Semaphore(2)))
+    assert prov.calls == 0  # No WARN_TERM_MISS -> 0 LLM calls
+    assert 0 in touched
+    assert p0.blocks[0].dst_text == "暂无数据"  # Majority vote unified
+
+    # Now add a WARN_TERM_MISS block and confirm targeted Pass 6d repair clears it
+    bad_blk = _blk(
+        "p1_b1",
+        "We follow APU standards.",
+        dst_text="我们采用旧译名制定的标准。",
+        warnings=[WARN_TERM_MISS],
+    )
+    ir_clean.pages[1].blocks.append(bad_blk)
+    touched2 = asyncio.run(_reconcile_term_consistency(ir_clean, prov, sem=asyncio.Semaphore(2)))
+    assert prov.calls == 1
+    assert 1 in touched2
+    assert WARN_TERM_MISS not in bad_blk.warnings
+    assert "亚太科技大学" in (bad_blk.dst_text or "")
+
+
+def test_finalize_cross_page_layout_bridges_unmarked_header_and_dangling_split() -> None:
+    p0 = _page(0, [
+        _blk("p0_b0", "This procedure applies to", bbox=[50.0, 620.0, 500.0, 650.0], reading_order=0),
+        _blk("p0_b1", "Confidential Draft", bbox=[50.0, 770.0, 200.0, 782.0], reading_order=1),  # unmarked footer
+    ])
+    p1 = _page(1, [
+        _blk("p1_b0", "Header Line", bbox=[50.0, 18.0, 200.0, 30.0], reading_order=0),  # unmarked header
+        _blk("p1_b1", "Industrial Systems across the site", bbox=[50.0, 80.0, 500.0, 110.0], reading_order=1),
+        _blk("p1_b2", "First item stays separate", bbox=[50.0, 130.0, 400.0, 150.0], block_type="list_item", reading_order=2),
+    ])
+    p3 = _page(3, [
+        _blk("p3_b0", "continuing much later across skipped page", bbox=[50.0, 80.0, 500.0, 110.0], reading_order=0),
+    ])
+    finalize_cross_page_layout([p0, p1, p3])
+    assert p0.blocks[0].flow_link is not None
+    assert p1.blocks[1].flow_link is not None
+    assert p0.blocks[0].flow_link.group_id == p1.blocks[1].flow_link.group_id
+    # Must NOT append list_item or skip non-adjacent pages (p1 -> p3)
+    assert p1.blocks[2].flow_link is None
+    assert p3.blocks[0].flow_link is None
+
+
+def test_index_html_exposes_glossary_csv_import_export() -> None:
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    assert 'id="glossaryCsvFile"' in html
+    assert "导入 CSV" in html
+    assert "导出 CSV" in html
+    assert "function parseGlossaryCsv(" in html
+    assert "function handleGlossaryCsvImport(" in html
+    assert "function exportGlossaryCsv()" in html
+    assert "flex-wrap:wrap" in html
