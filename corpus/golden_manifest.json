@@ -82,6 +82,12 @@
       "pages": "2,9",
       "lang": "ko",
       "tags": ["bilingual_catalog", "adobe_gb1_cff", "zh_en2ko"]
+    },
+    {
+      "path": "corpus/05_multilang_misc/apu_offer_letter_vector_bullets_en.pdf",
+      "pages": "2,4,5",
+      "lang": "zh",
+      "tags": ["vector_bullets", "compaction", "en2zh"]
     }
   ]
 }

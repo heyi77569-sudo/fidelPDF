@@ -14,7 +14,7 @@ from PIL import Image
 
 from fidelpdf.fonts.embedder import EmbeddedFontHandle, subset_and_embed_font
 from fidelpdf.fonts.resolver import FontSpec, resolve_font
-from fidelpdf.geometry import visual_dimensions, visual_to_pdf_text_matrix
+from fidelpdf.geometry import visual_dimensions, visual_to_pdf_point, visual_to_pdf_text_matrix
 from fidelpdf.ir.schema import BlockIR, IRDocument, OutlineNode, PageIR
 from fidelpdf.langs import has_ltr_strong, mirror_rtl_punctuation
 from fidelpdf.passes.pass7_typesetter import expand_display_tokens, project_spans_to_expanded
@@ -200,6 +200,51 @@ def _align_token_offsets(
     return out
 
 
+def _draw_list_marker(
+    marker: dict[str, Any],
+    cx: float,
+    cy: float,
+    cbox_t: tuple[float, float, float, float],
+    page_rot: int,
+) -> str:
+    """Re-render a promoted vector list bullet centered at visual (cx, cy)."""
+    rx = max(float(marker.get("w", 3.6)), 1.0) * 0.5
+    ry = max(float(marker.get("h", 3.6)), 1.0) * 0.5
+    rgb = marker.get("fill_rgb") or [0, 0, 0]
+    r, g, b = [max(0.0, min(1.0, float(v) / 255.0)) for v in rgb[:3]]
+    stroked = bool(marker.get("stroked", False))
+    if stroked:
+        lw = max(float(marker.get("line_width", 0.5)), 0.1)
+        style_cmd = f"{_format_num(r)} {_format_num(g)} {_format_num(b)} RG {_format_num(lw)} w "
+        paint_op = "S"
+    else:
+        style_cmd = f"{_format_num(r)} {_format_num(g)} {_format_num(b)} rg "
+        paint_op = "f"
+
+    def _pt(vx: float, vy: float) -> str:
+        px, py = visual_to_pdf_point(vx, vy, cbox_t, page_rot)
+        return f"{_format_num(px)} {_format_num(py)}"
+
+    if marker.get("shape") == "circle":
+        k = 0.5522847498
+        kx, ky = rx * k, ry * k
+        path = (
+            f"{_pt(cx + rx, cy)} m "
+            f"{_pt(cx + rx, cy + ky)} {_pt(cx + kx, cy + ry)} {_pt(cx, cy + ry)} c "
+            f"{_pt(cx - kx, cy + ry)} {_pt(cx - rx, cy + ky)} {_pt(cx - rx, cy)} c "
+            f"{_pt(cx - rx, cy - ky)} {_pt(cx - kx, cy - ry)} {_pt(cx, cy - ry)} c "
+            f"{_pt(cx + kx, cy - ry)} {_pt(cx + rx, cy - ky)} {_pt(cx + rx, cy)} c"
+        )
+    else:
+        path = (
+            f"{_pt(cx - rx, cy - ry)} m "
+            f"{_pt(cx + rx, cy - ry)} l "
+            f"{_pt(cx + rx, cy + ry)} l "
+            f"{_pt(cx - rx, cy + ry)} l h"
+        )
+    return f"q {style_cmd}{path} {paint_op} Q\n"
+
+
 def _build_page_overlay_bytes(
     page_ir: PageIR,
     font_handles: dict[tuple[str, int], EmbeddedFontHandle],
@@ -308,6 +353,12 @@ def _build_page_overlay_bytes(
         # offset. Each token is still shaped by HarfBuzz with its own direction, so Latin
         # words and numbers inside the paragraph stay upright and unreversed.
         rtl_block = blk.direction == "rtl"
+        marker = getattr(blk, "list_marker", None)
+        if marker and not rotated:
+            dx = float(marker.get("dx", -7.5))
+            mcx = (lx1 - dx) if rtl_block else (lx0 + dx)
+            mcy = y0_base - 0.35 * fs
+            chunks.append(_draw_list_marker(marker, mcx, mcy, cbox_t, rot))
         for li, logical_toks in enumerate(tok_lines):
             logical_offsets = tok_offsets[li] if li < len(tok_offsets) else []
             if rtl_block:

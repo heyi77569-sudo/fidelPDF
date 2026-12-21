@@ -239,6 +239,10 @@ class BlockIR(BaseModel):
     custom_font_size: bool = False
     base_locked: bool = False
     locked: bool = False
+    # Promoted standalone vector list bullet (erased in Pass 5, re-drawn in Pass 9 aligned with layout_bbox).
+    list_marker: Optional[dict[str, Any]] = None
+    # True when a left-margin vector icon is too complex to erase safely; Pass 7 keeps the block vertically anchored.
+    fixed_left_marker: bool = False
 
 
 class OutlinedInkReport(BaseModel):

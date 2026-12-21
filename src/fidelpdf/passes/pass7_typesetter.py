@@ -1054,6 +1054,22 @@ def _horizontal_clearance(page: PageIR, blk: BlockIR) -> float:
     return max(cur_w, limit_x - bx0)
 
 
+def _has_fixed_left_marker(page: PageIR, blk: BlockIR) -> bool:
+    """True if the block has an un-erased left-margin vector icon or small icon image aligned with line 1."""
+    if bool(getattr(blk, "fixed_left_marker", False)):
+        return True
+    if len(blk.src_bbox) < 4:
+        return False
+    bx0, by0, _bx1, _by1 = blk.src_bbox[:4]
+    y_hi = by0 + max(blk.style.font_size * 1.4, 14.0)
+    for ib in _non_bg_images(page):
+        ix0, iy0, ix1, iy1 = ib
+        if (ix1 - ix0) <= 28.0 and (iy1 - iy0) <= 28.0:
+            if ix1 <= bx0 + 2.0 and (bx0 - ix1) <= 24.0 and iy1 > by0 - 2.0 and iy0 < y_hi:
+                return True
+    return False
+
+
 def _is_hard_anchor(page: PageIR, blk: BlockIR) -> bool:
     if (
         blk.locked
@@ -1061,6 +1077,7 @@ def _is_hard_anchor(page: PageIR, blk: BlockIR) -> bool:
         or blk.table_cell_ref is not None
         or blk.block_type == "table_cell"
         or blk.style.bg_color_rgb is not None
+        or _has_fixed_left_marker(page, blk)
     ):
         return True
     _, by0, _, by1 = blk.layout_bbox
@@ -1854,6 +1871,10 @@ def _compact_vertical_flow(page: PageIR) -> None:
                 continue
             if abs(a.src_bbox[1] - b.src_bbox[1]) <= 3.5 and max(a.src_bbox[0], b.src_bbox[0]) > min(a.src_bbox[2], b.src_bbox[2]) - 1.0:
                 row_aligned_ids.add(a.id)
+                # Keep multi-line paragraphs beside a hanging single-line text bullet/number anchored with it.
+                if a.src_bbox[2] <= b.src_bbox[0] + 2.0 and (b.src_bbox[0] - a.src_bbox[2]) <= 36.0:
+                    row_aligned_ids.add(b.id)
+                    continue
                 break
 
     movable = [
@@ -1870,6 +1891,7 @@ def _compact_vertical_flow(page: PageIR) -> None:
         and len(b.typeset_result.lines) >= 1
         and not _is_margin_band(b)
         and b.id not in row_aligned_ids
+        and not _has_fixed_left_marker(page, b)
     ]
     if len(movable) < 2:
         return

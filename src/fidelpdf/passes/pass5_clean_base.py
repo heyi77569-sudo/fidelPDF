@@ -7,6 +7,7 @@ import gc
 import io
 import logging
 import os
+import re
 import warnings
 from pathlib import Path
 from typing import Any, Optional
@@ -339,20 +340,21 @@ def _has_hollow_type3_font(page: pikepdf.Page) -> bool:
 
 def _color_from_ops(op_name: str, args: list[Any], cur: tuple[int, int, int]) -> tuple[int, int, int]:
     try:
+        op_l = op_name.lower()
         nums = [float(a) for a in args if is_pdf_number(a)]
-        if op_name in ("rg",) and len(nums) >= 3:
+        if op_l == "rg" and len(nums) >= 3:
             return tuple(int(round(max(0.0, min(1.0, v)) * 255)) for v in nums[:3])  # type: ignore[return-value]
-        if op_name in ("g",) and len(nums) >= 1:
+        if op_l == "g" and len(nums) >= 1:
             g = int(round(max(0.0, min(1.0, nums[0])) * 255))
             return (g, g, g)
-        if op_name in ("k",) and len(nums) >= 4:
+        if op_l == "k" and len(nums) >= 4:
             c, m, y, k = [max(0.0, min(1.0, v)) for v in nums[:4]]
             return (
                 int(round(255 * (1.0 - c) * (1.0 - k))),
                 int(round(255 * (1.0 - m) * (1.0 - k))),
                 int(round(255 * (1.0 - y) * (1.0 - k))),
             )
-        if op_name in ("sc", "scn"):
+        if op_l in ("sc", "scn"):
             if len(nums) == 3:
                 return tuple(int(round(max(0.0, min(1.0, v)) * 255)) for v in nums)  # type: ignore[return-value]
             if len(nums) == 1:
@@ -414,6 +416,183 @@ def is_inline_underline_rect(
     return False
 
 
+_TEXT_BULLET_PREFIX_CHARS = "•●◦▪■□◆◇▸▹►▻⁃‣–—-"
+_NUMBERED_PREFIX_RE = re.compile(r"^(?:\(?\d{1,3}[\.\)\:]|[a-zA-Z][\.\)])\s")
+
+
+def _lum(rgb: tuple[int, int, int]) -> float:
+    return (rgb[0] + rgb[1] + rgb[2]) / 765.0
+
+
+def _match_vector_list_markers(
+    painted_paths: list[
+        tuple[int, str, tuple[float, float, float, float], int, bool, tuple[int, int, int], float, bool, tuple[int, int, int], float]
+    ],
+    page_ir: PageIR,
+    use_base_locked: bool,
+) -> set[int]:
+    """Detect standalone left-margin vector bullets, promote them to blk.list_marker, and return op indices to erase."""
+    for blk in page_ir.blocks:
+        blk.list_marker = None
+        blk.fixed_left_marker = False
+    if not painted_paths or not page_ir.blocks:
+        return set()
+
+    page_area = max(page_ir.width * page_ir.height, 1.0)
+    non_bg_imgs = [
+        img.bbox
+        for img in page_ir.image_blocks
+        if len(img.bbox) >= 4 and (img.bbox[2] - img.bbox[0]) * (img.bbox[3] - img.bbox[1]) < 0.70 * page_area
+    ]
+    small_paths = [
+        p for p in painted_paths
+        if 1.2 <= (p[2][2] - p[2][0]) <= 10.0 and 1.2 <= (p[2][3] - p[2][1]) <= 10.0
+    ]
+    if not small_paths:
+        return set()
+
+    promotable: list[tuple[Any, int, str, float, float, float, float, tuple[int, int, int], bool, float, float]] = []
+    for blk in page_ir.blocks:
+        is_locked = blk.base_locked if use_base_locked else blk.locked
+        if (
+            is_locked
+            or blk.source_layer != "vector_text"
+            or blk.block_type not in ("paragraph", "list_item")
+            or blk.table_cell_ref is not None
+            or blk.writing_mode != "horizontal"
+            or abs(float(blk.rotation or 0.0)) > 1.0
+            or len(blk.src_bbox) < 4
+        ):
+            continue
+        stripped = (blk.src_text or "").lstrip()
+        if not stripped or stripped[0] in _TEXT_BULLET_PREFIX_CHARS or _NUMBERED_PREFIX_RE.match(stripped):
+            continue
+        bx0, by0, bx1, _by1 = blk.src_bbox[:4]
+        fs = max(blk.style.font_size, 6.0)
+        max_sz = min(max(fs * 0.85, 6.5), 8.5)
+        max_gap = max(fs * 2.8, 28.0)
+        max_reach = max(fs * 3.6, 36.0)
+        y_lo, y_hi = by0 - fs * 0.15, by0 + fs * 1.15
+        if any(
+            g.bbox[0] - 2.0 <= bx0 <= g.bbox[2] + 2.0 and g.bbox[1] - 2.0 <= by0 <= g.bbox[3] + 2.0
+            for g in page_ir.table_grids
+            if len(g.bbox) >= 4
+        ):
+            continue
+
+        matched: list[Any] = []
+        for p in small_paths:
+            op_idx, op_name, (vx0, vy0, vx1, vy1), seg_count, has_re, fill_rgb, _eff_h, has_curve, stroke_rgb, eff_lw = p
+            vw, vh = vx1 - vx0, vy1 - vy0
+            if not (1.5 <= vw <= max_sz and 1.5 <= vh <= max_sz and 0.60 <= vw / max(vh, 1e-6) <= 1.65):
+                continue
+            gap = bx0 - vx1
+            if vx1 > bx0 + 0.5 or not (1.5 <= gap <= max_gap) or (bx0 - vx0) > max_reach:
+                continue
+            vy_mid = 0.5 * (vy0 + vy1)
+            if not (y_lo <= vy_mid <= y_hi):
+                continue
+            stroked = op_name in ("S", "s")
+            if stroked:
+                if eff_lw <= 0.05 or _lum(stroke_rgb) > 0.90:
+                    continue
+            elif _lum(fill_rgb) > 0.90:
+                continue
+            if any(vx0 < ib[2] and vx1 > ib[0] and vy0 < ib[3] and vy1 > ib[1] for ib in non_bg_imgs):
+                continue
+            if any(
+                o.id != blk.id
+                and len(o.src_bbox) >= 4
+                and o.src_bbox[2] > vx0 - 2.0
+                and o.src_bbox[0] < bx0 - 0.5
+                and o.src_bbox[3] > by0 - 2.0
+                and o.src_bbox[1] < by0 + fs * 1.2
+                for o in page_ir.blocks
+            ):
+                continue
+            # Scatter-plot / CAD cluster guard: skip when many off-column small paths surround this dot.
+            off_col = sum(
+                1
+                for q in small_paths
+                if q[0] != op_idx
+                and abs(q[2][0] - vx0) > 2.5
+                and abs(0.5 * (q[2][0] + q[2][2]) - 0.5 * (vx0 + vx1)) <= 60.0
+                and abs(0.5 * (q[2][1] + q[2][3]) - vy_mid) <= 60.0
+            )
+            if off_col >= 6:
+                continue
+            matched.append(p)
+        if not matched:
+            continue
+        matched.sort(key=lambda q: bx0 - q[2][2])
+        best = matched[0]
+        op_idx, op_name, (vx0, vy0, vx1, vy1), seg_count, has_re, fill_rgb, _eff_h, has_curve, stroke_rgb, eff_lw = best
+        near_slot = sum(
+            1
+            for q in painted_paths
+            if q[2][0] < vx1 + 3.5 and q[2][2] > vx0 - 3.5 and q[2][1] < vy1 + 3.5 and q[2][3] > vy0 - 3.5
+            and (q[2][2] - q[2][0]) <= 14.0 and (q[2][3] - q[2][1]) <= 14.0
+        )
+        is_simple = has_re or (has_curve and 2 <= seg_count <= 8) or (not has_curve and 3 <= seg_count <= 5)
+        if near_slot > 1 or not is_simple:
+            blk.fixed_left_marker = True
+            continue
+        stroked = op_name in ("S", "s")
+        color_rgb = stroke_rgb if stroked else fill_rgb
+        shape = "circle" if has_curve else "rect"
+        promotable.append((blk, op_idx, shape, vx0, vy0, vx1, vy1, color_rgb, stroked, eff_lw, bx0 - vx1))
+
+    confirmed_by_op: dict[int, tuple[Any, str, float, float, float, float, tuple[int, int, int], bool, float, float]] = {}
+    for i, cand in enumerate(promotable):
+        blk, op_idx, shape, vx0, vy0, vx1, vy1, color_rgb, stroked, eff_lw, gap = cand
+        vw, vh = vx1 - vx0, vy1 - vy0
+        bx0, _by0, bx1, _by1 = blk.src_bbox[:4]
+        col_peers = sum(
+            1
+            for j, oth in enumerate(promotable)
+            if i != j
+            and oth[2] == shape
+            and abs(oth[3] - vx0) <= 2.0
+            and abs((oth[5] - oth[3]) - vw) <= 1.2
+            and abs(oth[0].src_bbox[0] - bx0) <= 4.0
+        )
+        isolated_single = False
+        if col_peers == 0 and (bx1 - bx0) >= 120.0 and len((blk.src_text or "").strip()) >= 25:
+            cx, cy = 0.5 * (vx0 + vx1), 0.5 * (vy0 + vy1)
+            neighbors = sum(
+                1
+                for q in small_paths
+                if q[0] != op_idx
+                and abs(0.5 * (q[2][0] + q[2][2]) - cx) <= 30.0
+                and abs(0.5 * (q[2][1] + q[2][3]) - cy) <= 30.0
+            )
+            isolated_single = neighbors == 0
+        if col_peers == 0 and not isolated_single:
+            continue
+        prev = confirmed_by_op.get(op_idx)
+        if prev is None or gap < prev[9]:
+            confirmed_by_op[op_idx] = (blk, shape, vx0, vy0, vx1, vy1, color_rgb, stroked, eff_lw, gap)
+
+    erase_ops: set[int] = set()
+    for op_idx, (blk, shape, vx0, vy0, vx1, vy1, color_rgb, stroked, eff_lw, _gap) in confirmed_by_op.items():
+        by0 = blk.src_bbox[1]
+        bx0 = blk.src_bbox[0]
+        fs = max(blk.style.font_size, 6.0)
+        vy_mid = 0.5 * (vy0 + vy1)
+        blk.list_marker = {
+            "shape": shape,
+            "dx": round(0.5 * (vx0 + vx1) - bx0, 2),
+            "dy_ratio": round(max(0.15, min(0.85, (vy_mid - by0) / fs)), 3),
+            "w": round(vx1 - vx0, 2),
+            "h": round(vy1 - vy0, 2),
+            "fill_rgb": list(color_rgb),
+            "stroked": stroked,
+            "line_width": round(eff_lw, 2),
+        }
+        erase_ops.add(op_idx)
+    return erase_ops
+
+
 def _find_faux_bold_paint_ops(
     ops: list[Any],
     page_ir: PageIR,
@@ -431,25 +610,28 @@ def _find_faux_bold_paint_ops(
     rot = page_ir.page_rotation
     ctm = Matrix.identity()
     fill_rgb: tuple[int, int, int] = (0, 0, 0)
+    stroke_rgb: tuple[int, int, int] = (0, 0, 0)
     fill_alpha: float = 1.0
     text_rmode: int = 0
     line_width: float = 1.0
-    stack: list[tuple[Matrix, tuple[int, int, int], float, int, float]] = []
+    stack: list[tuple[Matrix, tuple[int, int, int], tuple[int, int, int], float, int, float]] = []
     pts: list[tuple[float, float]] = []
     seg_count = 0
     has_re = False
     has_curve = False
-    painted_paths: list[tuple[int, str, tuple[float, float, float, float], int, bool, tuple[int, int, int], float, bool]] = []
+    painted_paths: list[
+        tuple[int, str, tuple[float, float, float, float], int, bool, tuple[int, int, int], float, bool, tuple[int, int, int], float]
+    ] = []
     invisible_text_ops: set[int] = set()
 
     for op_idx, inst in enumerate(ops):
         op_name = str(inst.operator)
         args = inst.operands
         if op_name == "q":
-            stack.append((ctm, fill_rgb, fill_alpha, text_rmode, line_width))
+            stack.append((ctm, fill_rgb, stroke_rgb, fill_alpha, text_rmode, line_width))
         elif op_name == "Q":
             if stack:
-                ctm, fill_rgb, fill_alpha, text_rmode, line_width = stack.pop()
+                ctm, fill_rgb, stroke_rgb, fill_alpha, text_rmode, line_width = stack.pop()
         elif op_name == "w" and len(args) >= 1:
             line_width = abs(float(args[0]))
         elif op_name == "gs" and len(args) >= 1 and isinstance(ext_gs, pikepdf.Dictionary):
@@ -463,6 +645,8 @@ def _find_faux_bold_paint_ops(
                 invisible_text_ops.add(op_idx)
         elif op_name in ("rg", "g", "k", "sc", "scn"):
             fill_rgb = _color_from_ops(op_name, list(args), fill_rgb)
+        elif op_name in ("RG", "G", "K", "SC", "SCN"):
+            stroke_rgb = _color_from_ops(op_name, list(args), stroke_rgb)
         elif op_name == "cm" and len(args) == 6:
             m = Matrix(*(float(x) for x in args))
             ctm = m.matmul(ctm)
@@ -491,16 +675,20 @@ def _find_faux_bold_paint_ops(
                 ys = [p[1] for p in pts]
                 vb = pdf_to_visual_bbox((min(xs), min(ys), max(xs), max(ys)), cbox, rot)
                 eff_h = vb[3] - vb[1]
+                ctm_scale = max((ctm.a * ctm.a + ctm.b * ctm.b) ** 0.5, (ctm.c * ctm.c + ctm.d * ctm.d) ** 0.5, 1e-6)
+                eff_lw = line_width * ctm_scale
                 if op_name in ("S", "s") and not has_re and seg_count <= 2:
-                    ctm_scale = max((ctm.a * ctm.a + ctm.b * ctm.b) ** 0.5, (ctm.c * ctm.c + ctm.d * ctm.d) ** 0.5, 1e-6)
-                    eff_h = max(eff_h, line_width * ctm_scale)
-                painted_paths.append((op_idx, op_name, vb, seg_count, has_re, fill_rgb, eff_h, has_curve))
+                    eff_h = max(eff_h, eff_lw)
+                painted_paths.append((op_idx, op_name, vb, seg_count, has_re, fill_rgb, eff_h, has_curve, stroke_rgb, eff_lw))
             pts = []
             seg_count = 0
             has_re = False
             has_curve = False
 
     if not painted_paths:
+        for blk in page_ir.blocks:
+            blk.list_marker = None
+            blk.fixed_left_marker = False
         return set()
 
     neutralize: set[int] = set()
@@ -570,7 +758,7 @@ def _find_faux_bold_paint_ops(
                         blk.style.color_rgb = list(p[5])
                         break
 
-    for op_idx, op_name, vb, seg_count, has_re, _fill_rgb, eff_h, has_curve in painted_paths:
+    for op_idx, op_name, vb, seg_count, has_re, _fill_rgb, eff_h, has_curve, _stroke_rgb, _eff_lw in painted_paths:
         if has_curve:
             continue
         is_underline_shape = (
@@ -580,6 +768,7 @@ def _find_faux_bold_paint_ops(
         )
         if is_underline_shape and is_inline_underline_rect(vb, page_ir, use_base_locked, eff_height=eff_h):
             neutralize.add(op_idx)
+    neutralize.update(_match_vector_list_markers(painted_paths, page_ir, use_base_locked))
     return neutralize
 
 
