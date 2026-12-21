@@ -134,6 +134,9 @@ class TableGrid(BaseModel):
     col_count: int
     uniform_row_font_sync: bool = True
     cells: list[TableCell] = Field(default_factory=list)
+    continued_from_grid_id: Optional[str] = None
+    has_repeated_header: bool = False
+    inherited_headers: list[str] = Field(default_factory=list)
 
 
 class FlowLink(BaseModel):

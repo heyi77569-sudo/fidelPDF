@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import math
 import os
 import re
@@ -2241,3 +2242,145 @@ def finalize_cross_page_layout(pages: list[PageIR]) -> None:
                     char_ratio=round(len(blk.raw_src_text) / total_len, 4),
                 )
         i += 1
+
+    _link_cross_page_tables(pages, flow_idx)
+
+
+_CONT_TABLE_CAPTION_RE = re.compile(r"(?:continued|cont\.|续表|（续）|\(续\))", re.IGNORECASE)
+_TABLE_BULLET_START_RE = re.compile(r"^(?:[•●◦▪■▸►–—\-]\s+|\d{1,2}[.)]\s+|[A-Za-z][.)]\s+)")
+_TABLE_DANGLING_PREP_RE = re.compile(
+    r"\b(?:of|for|the|and|or|in|on|to|with|by|from|at|as)$", re.IGNORECASE
+)
+
+
+def _table_row_blocks(page: PageIR, grid: TableGrid, row_idx: int) -> dict[int, list[BlockIR]]:
+    cell_by_id = {c.cell_id: c for c in grid.cells if c.row == row_idx}
+    out: dict[int, list[BlockIR]] = {}
+    for blk in page.blocks:
+        if blk.table_cell_ref in cell_by_id:
+            col = cell_by_id[blk.table_cell_ref].col
+            out.setdefault(col, []).append(blk)
+    return out
+
+
+def _table_row_texts(page: PageIR, grid: TableGrid, row_idx: int) -> list[str]:
+    by_col = _table_row_blocks(page, grid, row_idx)
+    res: list[str] = []
+    for c in range(grid.col_count):
+        parts = [(b.raw_src_text or "").strip() for b in by_col.get(c, []) if (b.raw_src_text or "").strip()]
+        res.append(re.sub(r"\s+", " ", " ".join(parts)).strip())
+    return res
+
+
+def _link_cross_page_tables(pages: list[PageIR], start_flow_idx: int) -> int:
+    """Detect cross-page table continuations, propagate headers, and link split cells via FlowLink."""
+    flow_idx = start_flow_idx
+    trans_pages = [p for p in pages if p.preflight.route_channel in ("native_vector", "ocr_inpainted")]
+    for idx in range(len(trans_pages) - 1):
+        prev_page, curr_page = trans_pages[idx], trans_pages[idx + 1]
+        if curr_page.page_index != prev_page.page_index + 1:
+            continue
+        prev_cands = [g for g in prev_page.table_grids if g.col_count >= 2]
+        curr_cands = [g for g in curr_page.table_grids if g.col_count >= 2]
+        if not prev_cands or not curr_cands:
+            continue
+        prev_grid = max(prev_cands, key=lambda g: g.bbox[3])
+        curr_grid = min(curr_cands, key=lambda g: g.bbox[1])
+        if prev_grid.col_count != curr_grid.col_count:
+            continue
+        if abs(prev_grid.bbox[0] - curr_grid.bbox[0]) > 10.0 or abs(prev_grid.bbox[2] - curr_grid.bbox[2]) > 10.0:
+            continue
+        # Reject if non-trivial prose/title sits between prev_grid bottom and curr_grid top
+        blocked = any(
+            blk.table_cell_ref is None
+            and not blk.locked
+            and blk.block_type not in ("header", "footer")
+            and blk.src_bbox[1] >= prev_grid.bbox[3] - 2.0
+            and blk.src_bbox[3] <= prev_page.height * 0.92
+            and len((blk.raw_src_text or "").strip()) >= 12
+            for blk in prev_page.blocks
+        )
+        if not blocked:
+            for blk in curr_page.blocks:
+                if blk.table_cell_ref is not None or blk.locked or blk.block_type in ("header", "footer"):
+                    continue
+                if blk.src_bbox[3] <= curr_grid.bbox[1] + 2.0 and blk.src_bbox[1] >= curr_page.height * 0.08:
+                    txt = (blk.raw_src_text or "").strip()
+                    if len(txt) >= 12 and not (len(txt) <= 40 and _CONT_TABLE_CAPTION_RE.search(txt)):
+                        blocked = True
+                        break
+        if blocked:
+            continue
+        # Per-column X alignment on colspan==1 cells
+        p_cols = {c.col: (c.bbox[0], c.bbox[2]) for c in prev_grid.cells if c.colspan == 1}
+        c_cols = {c.col: (c.bbox[0], c.bbox[2]) for c in curr_grid.cells if c.colspan == 1}
+        shared_cols = sorted(set(p_cols) & set(c_cols))
+        if len(shared_cols) < 2:
+            continue
+        if any(abs(p_cols[k][0] - c_cols[k][0]) > 8.0 or abs(p_cols[k][1] - c_cols[k][1]) > 8.0 for k in shared_cols):
+            continue
+
+        curr_grid.continued_from_grid_id = prev_grid.id
+        root_headers = prev_grid.inherited_headers if prev_grid.inherited_headers else _table_row_texts(prev_page, prev_grid, 0)
+        curr_row0 = _table_row_texts(curr_page, curr_grid, 0)
+        comparable = [(a, b) for a, b in zip(root_headers, curr_row0) if a and b]
+        if len(comparable) >= 2:
+            matches = sum(
+                1 for a, b in comparable
+                if a.casefold() == b.casefold() or difflib.SequenceMatcher(None, a.casefold(), b.casefold()).ratio() >= 0.85
+            )
+            if matches / len(comparable) >= 0.70:
+                curr_grid.has_repeated_header = True
+        if any(root_headers):
+            curr_grid.inherited_headers = [h[:60] for h in root_headers]
+
+        # Same-column cross-page split-cell FlowLink
+        prev_last_row = prev_grid.row_count - 1
+        curr_data_row = 1 if curr_grid.has_repeated_header else 0
+        if prev_last_row < 0 or curr_data_row >= curr_grid.row_count:
+            continue
+        p_row_blks = _table_row_blocks(prev_page, prev_grid, prev_last_row)
+        c_row_blks = _table_row_blocks(curr_page, curr_grid, curr_data_row)
+        p_cell_span = {c.col: c.colspan for c in prev_grid.cells if c.row == prev_last_row}
+        c_cell_span = {c.col: c.colspan for c in curr_grid.cells if c.row == curr_data_row}
+        p0_txt = " ".join((b.raw_src_text or "").strip() for b in p_row_blks.get(0, [])).strip()
+        c0_txt = " ".join((b.raw_src_text or "").strip() for b in c_row_blks.get(0, [])).strip()
+        col0_new_row = bool(c0_txt) and not c0_txt[0].islower() and not (
+            p0_txt.endswith("-") or (p0_txt and p0_txt[-1] in ",;:(—–")
+        )
+        for col in range(curr_grid.col_count):
+            if p_cell_span.get(col) != c_cell_span.get(col):
+                continue
+            p_list = [b for b in p_row_blks.get(col, []) if not b.locked and b.flow_link is None]
+            c_list = [b for b in c_row_blks.get(col, []) if not b.locked and b.flow_link is None]
+            if not p_list or not c_list:
+                continue
+            p_blk, c_blk = p_list[-1], c_list[0]
+            p_txt = (p_blk.raw_src_text or "").strip()
+            c_txt = (c_blk.raw_src_text or "").strip()
+            if len(p_txt) < 12 or not c_txt or _SENTENCE_END_RE.search(p_txt) or _TABLE_BULLET_START_RE.match(c_txt):
+                continue
+            if abs(p_blk.style.font_size - c_blk.style.font_size) > 1.2:
+                continue
+            explicit_cont = (
+                c_txt[0].islower()
+                or (p_txt.endswith("-") and c_txt[0].islower())
+                or (
+                    (p_txt[-1] in ",;:(—–" or bool(_TABLE_DANGLING_PREP_RE.search(p_txt)))
+                    and (c_txt[0].isalpha() or "\u4e00" <= c_txt[0] <= "\u9fff")
+                )
+            )
+            cjk_cont = (
+                (not col0_new_row)
+                and len(p_txt) >= 16
+                and ("\u4e00" <= p_txt[-1] <= "\u9fff")
+                and ("\u4e00" <= c_txt[0] <= "\u9fff")
+            )
+            if not (explicit_cont or cjk_cont):
+                continue
+            total_len = max(len(p_blk.raw_src_text) + len(c_blk.raw_src_text), 1)
+            gid = f"flow_{flow_idx}"
+            flow_idx += 1
+            p_blk.flow_link = FlowLink(group_id=gid, part_index=0, total_parts=2, char_ratio=round(len(p_blk.raw_src_text) / total_len, 4))
+            c_blk.flow_link = FlowLink(group_id=gid, part_index=1, total_parts=2, char_ratio=round(len(c_blk.raw_src_text) / total_len, 4))
+    return flow_idx

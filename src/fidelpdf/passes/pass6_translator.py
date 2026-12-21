@@ -2350,6 +2350,26 @@ def _find_same_column_prev_tail(page_blocks: list[Any], target_blk: Any) -> str:
     return _find_same_column_prev_context(page_blocks, target_blk)[0]
 
 
+def _build_cont_table_col_headers(ir: IRDocument) -> dict[tuple[int, str], str]:
+    """Map (page_index, cell_id) -> inherited column header for headerless continuation tables."""
+    out: dict[tuple[int, str], str] = {}
+    for page in ir.pages:
+        for grid in getattr(page, "table_grids", None) or ():
+            if not getattr(grid, "continued_from_grid_id", None):
+                continue
+            if getattr(grid, "has_repeated_header", False):
+                continue
+            headers = getattr(grid, "inherited_headers", None) or []
+            if not headers:
+                continue
+            for cell in grid.cells:
+                if 0 <= cell.col < len(headers):
+                    hdr = (headers[cell.col] or "").strip()
+                    if hdr:
+                        out[(page.page_index, cell.cell_id)] = hdr
+    return out
+
+
 def _build_batch_system_prompt(
     target_name: str,
     *,
@@ -2879,6 +2899,8 @@ async def run_pass6_translate(
     else:
         batches = _build_char_budget_batches(rep_pending, max_chars=2200, max_blocks=max_blocks)
 
+    cont_col_headers = _build_cont_table_col_headers(ir)
+
     async def run_batch(batch: list[Any], prev_tail: str = "", prev_dst_tail: str = "") -> None:
         req_map = {b.id: span_src.get(b.id, b.src_text) for b in batch}
         req_text = "\n".join(req_map.values())
@@ -2890,7 +2912,11 @@ async def run_pass6_translate(
             if bud is not None:
                 budgets[b.id] = bud
             if b.block_type in ("title", "table_cell", "caption", "header", "footer", "list_item"):
-                block_roles[b.id] = b.block_type
+                if b.table_cell_ref and (blk_meta[b.id][0], b.table_cell_ref) in cont_col_headers:
+                    hdr = cont_col_headers[(blk_meta[b.id][0], b.table_cell_ref)][:40]
+                    block_roles[b.id] = f"table_cell (col: {hdr})"
+                else:
+                    block_roles[b.id] = b.block_type
         sys_p = _build_batch_system_prompt(
             tgt_name,
             has_tags=has_tags,

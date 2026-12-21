@@ -14,6 +14,8 @@ from fidelpdf.ir.schema import (
     PageIR,
     PagePreflight,
     BlockStyle,
+    TableCell,
+    TableGrid,
 )
 from fidelpdf.passes.pass3_layout import finalize_cross_page_layout
 from fidelpdf.passes.pass6_translator import (
@@ -292,3 +294,101 @@ def test_cross_page_prev_context_provides_src_when_pending_and_dst_when_ready() 
         height=800.0,
     )
     assert _find_same_column_prev_context(p1_other.blocks, p1_other.blocks[0], prev_page=p0_note) == ("", "")
+
+
+def test_cross_page_table_continuation_headers_and_split_cell_flow_link() -> None:
+    def _grid(gid: str, y0: float, rows: int) -> TableGrid:
+        cols_x = [(40.0, 160.0), (160.0, 280.0), (280.0, 540.0)]
+        rh = 30.0
+        cells = [
+            TableCell(cell_id=f"{gid}_r{r}c{c}", row=r, col=c, bbox=[x0, y0 + r * rh, x1, y0 + (r + 1) * rh])
+            for r in range(rows)
+            for c, (x0, x1) in enumerate(cols_x)
+        ]
+        return TableGrid(id=gid, bbox=[40.0, y0, 540.0, y0 + rows * rh], row_count=rows, col_count=3, cells=cells)
+
+    def _cell_blk(bid: str, gid: str, r: int, c: int, txt: str, y0: float) -> BlockIR:
+        cols_x = [(40.0, 160.0), (160.0, 280.0), (280.0, 540.0)]
+        x0, x1 = cols_x[c]
+        return _blk(
+            bid,
+            txt,
+            bbox=[x0 + 4.0, y0 + r * 30.0 + 4.0, x1 - 4.0, y0 + (r + 1) * 30.0 - 4.0],
+            block_type="table_cell",
+            reading_order=r * 3 + c,
+            table_cell_ref=f"{gid}_r{r}c{c}",
+        )
+
+    g0 = _grid("p0_t0", 660.0, 2)
+    p0 = _page(0, [
+        _cell_blk("p0_c00", "p0_t0", 0, 0, "Model", 660.0),
+        _cell_blk("p0_c01", "p0_t0", 0, 1, "Power", 660.0),
+        _cell_blk("p0_c02", "p0_t0", 0, 2, "Description", 660.0),
+        _cell_blk("p0_c10", "p0_t0", 1, 0, "X100", 660.0),
+        _cell_blk("p0_c11", "p0_t0", 1, 1, "50W", 660.0),
+        _cell_blk("p0_c12", "p0_t0", 1, 2, "Requires stable cooling for", 660.0),
+    ])
+    p0.table_grids = [g0]
+
+    g1 = _grid("p1_t0", 60.0, 2)
+    p1 = _page(1, [
+        _cell_blk("p1_c02", "p1_t0", 0, 2, "continuous high-load operation.", 60.0),
+        _cell_blk("p1_c10", "p1_t0", 1, 0, "X200", 60.0),
+        _cell_blk("p1_c11", "p1_t0", 1, 1, "Light", 60.0),
+        _cell_blk("p1_c12", "p1_t0", 1, 2, "Compact unit.", 60.0),
+    ])
+    p1.table_grids = [g1]
+
+    g2 = _grid("p2_t0", 60.0, 2)
+    p2 = _page(2, [
+        _cell_blk("p2_c00", "p2_t0", 0, 0, "Model", 60.0),
+        _cell_blk("p2_c01", "p2_t0", 0, 1, "Power", 60.0),
+        _cell_blk("p2_c02", "p2_t0", 0, 2, "Description", 60.0),
+        _cell_blk("p2_c10", "p2_t0", 1, 0, "X300", 60.0),
+        _cell_blk("p2_c11", "p2_t0", 1, 1, "Heavy", 60.0),
+        _cell_blk("p2_c12", "p2_t0", 1, 2, "Standard unit.", 60.0),
+    ])
+    p2.table_grids = [g2]
+
+    finalize_cross_page_layout([p0, p1, p2])
+    assert g1.continued_from_grid_id == "p0_t0"
+    assert g1.has_repeated_header is False
+    assert g1.inherited_headers == ["Model", "Power", "Description"]
+    assert g2.continued_from_grid_id == "p1_t0"
+    assert g2.has_repeated_header is True
+    assert g2.inherited_headers == ["Model", "Power", "Description"]
+
+    # Split Description cells share flow_link; P2 row 1 does NOT falsely link.
+    p0_desc = next(b for b in p0.blocks if b.id == "p0_c12")
+    p1_desc = next(b for b in p1.blocks if b.id == "p1_c02")
+    p2_desc = next(b for b in p2.blocks if b.id == "p2_c12")
+    assert p0_desc.flow_link is not None and p1_desc.flow_link is not None
+    assert p0_desc.flow_link.group_id == p1_desc.flow_link.group_id
+    assert p2_desc.flow_link is None
+
+    batch_prompts: list[tuple[str, dict[str, str]]] = []
+
+    class _TableSpy:
+        model_name = "test-table-spy"
+
+        async def complete(self, sys_p: str, user_p: str) -> str:
+            if "terminology extractor" in sys_p.lower():
+                return json.dumps({"doc_summary": "Spec.", "glossary": {}, "do_not_translate": []})
+            data = json.loads(user_p)
+            if "flow" in data:
+                return json.dumps({"flow": "需要稳定冷却以支持持续高负载运行。"}, ensure_ascii=False)
+            batch_prompts.append((sys_p, data))
+            return json.dumps({k: f"译:{v}" for k, v in data.items()}, ensure_ascii=False)
+
+    ir = IRDocument(job_id="tbl_cont", doc_meta=DocMeta(source_lang="en", target_lang="zh"), pages=[p0, p1, p2])
+    asyncio.run(run_pass6_translate(ir, _TableSpy(), max_concurrency=1))
+
+    # P1's headerless continuation cell prompt carries column header context for "Light"
+    p1_prompts = [s for s, d in batch_prompts if "p1_c11" in d]
+    assert p1_prompts and "table_cell (col: Power)" in p1_prompts[0]
+    # P2 repeats its own header -> plain "table_cell", not "col: Power"
+    p2_prompts = [s for s, d in batch_prompts if "p2_c11" in d]
+    assert p2_prompts and '"p2_c11": "table_cell"' in p2_prompts[0]
+    # Split description cells merged and translated via flow_link
+    assert p0_desc.dst_text and p1_desc.dst_text
+    assert "稳定冷却" in p0_desc.dst_text + p1_desc.dst_text
