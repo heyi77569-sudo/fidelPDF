@@ -297,6 +297,50 @@ def _apply_regex_with_spans(
     return text, keep_idx
 
 
+_LOREM_MARKERS = (
+    "dolor sit amet",
+    "consectetur",
+    "adipiscing",
+    "sed do eiusmod",
+    "tempor incididunt",
+    "donec consequat",
+    "sollicitudin",
+)
+
+
+def is_typeface_specimen(text: str) -> bool:
+    """True for alphabet font specimens (AaBbCcDdEe, A-Z, a-z) and classic Lorem Ipsum blocks."""
+    clean = re.sub(r"\{\{KEEP_\d+\}\}", " ", text or "").strip()
+    if not clean:
+        return False
+    low = re.sub(r"\s+", " ", clean).casefold()
+    if "lorem ipsum dolor" in low or (
+        "lorem ipsum" in low and any(mk in low for mk in _LOREM_MARKERS)
+    ):
+        return True
+    # Alphabet specimens contain only ASCII letters (plus optional punctuation/digits/spaces).
+    if any(ch.isalpha() and not ch.isascii() for ch in clean):
+        return False
+    letters = re.findall(r"[A-Za-z]", clean)
+    if len(letters) < 8:
+        return False
+    collapsed: list[str] = []
+    for ch in letters:
+        lc = ch.lower()
+        if not collapsed or collapsed[-1] != lc:
+            collapsed.append(lc)
+    if len(collapsed) < 5:
+        return False
+    steps_plus1 = sum(
+        1 for i in range(len(collapsed) - 1) if ord(collapsed[i + 1]) - ord(collapsed[i]) == 1
+    )
+    ratio = steps_plus1 / max(len(collapsed) - 1, 1)
+    if len(collapsed) >= 8 and ratio >= 0.75:
+        return True
+    words = re.findall(r"[A-Za-z]+", clean)
+    return len(collapsed) >= 5 and ratio >= 0.85 and len(words) <= 6 and all(len(w) >= 6 for w in words)
+
+
 def apply_pass4_guard(
     page_ir: PageIR,
     page_chars: list[CharMap],
@@ -331,6 +375,7 @@ def apply_pass4_guard(
         if blk.table_cell_ref is None and raw_stripped and (
             re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?%?", raw_stripped)
             or (len(raw_stripped) == 1 and not ("\u4e00" <= raw_stripped <= "\u9fff"))
+            or is_typeface_specimen(raw_stripped)
         ):
             blk.base_locked = True
             blk.locked = True

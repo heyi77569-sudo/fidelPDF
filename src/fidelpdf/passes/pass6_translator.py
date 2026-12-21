@@ -21,6 +21,7 @@ from fidelpdf.config import LLMConfig
 from fidelpdf.errors import WARN_PAGE_TRANSLATE_FAILED, WARN_TERM_MISS, WARN_TRANSLATE_FALLBACK
 from fidelpdf.ir.schema import IRDocument, OutlineNode
 from fidelpdf.langs import detect_direction, is_cjk_target, is_rtl_lang, target_language_name
+from fidelpdf.passes.pass4_guard import is_typeface_specimen
 from fidelpdf.tm_cache import (
     CacheStats,
     ReplayCacheMissError,
@@ -186,6 +187,8 @@ def _looks_translatable(src_text: str) -> bool:
         return False
     if _NON_LATIN_SCRIPT_RE.search(text):
         return True
+    if is_typeface_specimen(text):
+        return False
     # Latin script with no CJK: keep only prose. Unit strings and codes are made of very
     # short tokens (`mg`/`kg`, `SN`, `GB`, `b:0.05`), so any token of 3+ letters marks prose.
     words = _LATIN_WORD_RE.findall(text)

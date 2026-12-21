@@ -18,6 +18,7 @@
    - 每次修改 `text`（上标 / 行内公式 / 正则 `{{KEEP_n}}`）**必须**同步调用 `_remap_spans_on_replace` 更新 `blk.spans` 的 `src_start/src_end`；触发过度打码熔断时必须还原 `orig_spans`。
    - `_superscript_runs()` 跳过全大写工程行（字符 `>=8` 且命中 `>35%`）、纯数字/编号小块（防 `1,2,10` 自嵌套）及长度过长/纯字母 run。
    - `_block_chars_from_page()` 须经 `_sort_chars_reading_order()` 按基线+左到右重排；`_char_positions()` 跳过空白并限制前向窗口（`pos+24`），防连字/控制符跳飞后续上标；替换前校验 `text[start:end] == run_txt` 并禁止拆开邮编/数字（如 `400016`、`350017`）。
+   - **字体排印样张锁定（`FIX-046`）**：`is_typeface_specimen()` 识别递增字母表串（`AaBbCcDdEe`、`A-Z`、`a-z`）与经典 `Lorem Ipsum` 占位段；Pass 4 直接 `locked=True` 保留原稿字体，Pass 6 `_looks_translatable()` 兜底跳过。
 
 3. **`pass6_translator.py`（翻译、术语表与本地模型）**
    - `_looks_translatable()` **必须**使用 `_NON_LATIN_SCRIPT_RE`（覆盖假名/谚文/西里尔/阿拉伯/泰文等），**不得**退回仅查汉字的 `_CJK_RE`（`_CJK_RE` 仅用于汉字专属检查）。
@@ -70,6 +71,7 @@
    - **纯净阅读态（`FIX-034`）**：`.src-box`/`.dst-box` 默认全透明无框（勾选「显示框线」或悬停/选中时高亮）；`.handle` 默认 `display:none` 且仅在 `selectedBlock && !b.locked` 时懒挂载（`7px` 小圆点，极矮/窄块自动隐藏中点手柄）；支持点空白处或按 `Esc` 收起。
    - **左栏默认 PDFium 与 PDF.js CMap（`FIX-041`）**：`#chkVectorLeft`（「原稿矢量渲染」）默认不勾选（左栏与右栏统一走后端 PDFium 渲染，防止无 `/ToUnicode` 的 `Adobe-GB1` 等东亚 CID 字体在左栏静默丢字）；手动勾选时 `pdfjsLib.getDocument` 必须携带 `cMapUrl`、`cMapPacked = true`、`standardFontDataUrl`。
    - **Apple Mac 官网浅色视觉系统（`FIX-045`）**：主色变量统一为 `--bg: #f5f5f7`、`--surface: #ffffff`、`--elevated: #e8e8ed`、`--brand: #0071e3`、`border-radius: 980px` 胶囊按钮与 `backdrop-filter: saturate(180%) blur(20px)` 毛玻璃顶栏；4 个视图复选框（`#chkTruePdfRight`/`#chkBoxes`/`#chkTranslateImages`/`#chkVectorLeft`）收拢至 `.tb-status` 右侧 `.tb-toggles` 保持主导航栏极简，保留全部 DOM ID 与交互契约（含 `.handle` 的 `border-radius: 50%` 空格）。
+   - **页码角标位置（`FIX-046`）**：`.page-wrap` 使用 `margin:26px auto 18px; overflow:visible`（圆角裁切下沉至 `.page-img`/`.page-canvas`），`.page-badge` 置于卡片外上方（`top:-23px; left:2px`），避免压住幻灯片左上角标题。
 
 8. **测试与 `.env` 隔离**
    - 任何断言 mock LLM 调用次数的单测，必须 `monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)` 并隔离 `load_dotenv_file`，防止本地 `.env` 的 `corpus/_cache/tm.sqlite` 命中缓存掩盖调用断言。
@@ -126,6 +128,7 @@
 | `FIX-043` | 12-21 | 核心翻译 6 项系统优化：`doc_summary`/`preset` 未生效、缺品牌保护、仅查中译英混字、非真正流式出图、跨页串上下文/`flow_link` 丢样式、前端未显示精简原译 | `_build_batch_system_prompt` 忽略 `doc_summary`/`preset`；预扫仅看前 3 页且缺 `do_not_translate`；`run_pass6_translate` 全书等完才回调 `on_page_done`；`prev_tail` 取去重列表前项；`flow_link` 硬设 `has_spans=False`；检查器未渲染 `dst_text_origin` | `schema.py`, `pass6_translator.py`, `pipeline.py`, `index.html`, `tests/test_translation_core_opt.py` | 保持 `static_prefix` 不变；`_contains_term(term, haystack)` 严格按序；全书 8 页分层抽样 + `do_not_translate` 保护；对称多语残留校验 + `ko/ja/ru` 透传；按页分批流式 `on_page_done` + 压缩后重推 `page_ready`；同栏 `prev_tail` + 宽短词规范化去重；`flow_link` 透传 `<sN>`；前端 `.compressed` 角标与一键还原原译 | `test_translation_core_opt.py` 等 76 passed, `./scripts/gate.sh l2-only`（14 docs PASSED） |
 | `FIX-044` | 12-22 | 全量测试红灯（`tm.sqlite` 混入测试桩记录）、`shorten` 放行 `Безопасн.` 晦涩截断、单块/单页重译不一致、QA 门禁假绿（不判溢出/缩比/术语未命中/混字）、`/Info` 元数据未译且书签与标题不一致 | `tests/conftest.py` 缺全局 `FIDELPDF_TM_PATH=off`；`shorten_text_with_llm` 仅查变短；`retranslate_*` 缺统一重试与 TM 回写；`qa_gate.py` 缺 `verdict`/`review_blocks` 且未拦 `wrong_script`；Pass 0/6/9 未打通 `docinfo` 与书签对齐 | `tests/conftest.py`, `schema.py`, `pass6_translator.py`, `pipeline.py`, `qa_gate.py`, `pass9_writer.py`, `tests/test_qa_and_metadata_opt.py`（另同步 `README.md` 用例数至 343，未混入本次提交） | `conftest` 全局隔离 TM 并清理 7 条测试桩脏记录；`_is_over_abbreviated` 拦截截断词并透传 `do_not_translate`；重译统一校验重试与回写；QA 输出三态 `verdict` + `wrong_script==0` 硬红线；`mock_provider` 豁免异脚本拦截；Pass 9 写出翻译后 `/Title`/`/Subject`/`/Keywords`；书签复用匹配标题 | `pytest -q`（343 passed in 47.37s）, `./scripts/gate.sh l2-only`（14 docs PASSED） |
 | `FIX-045` | 12-22 | 前端暗色网格风格偏重、顶栏开关堆叠拥挤，用户要求仿 Apple Mac 官网风格改造（纯浅色方案 A） | 原 `index.html` 采用深蓝背景+霓虹渐变+高密度单行顶栏 | `src/fidelpdf/server/static/index.html`, `tests/test_e2e_render_and_api.py` | 切换 `#f5f5f7` 画布 / `#ffffff` 卡片 / `#0071e3` 胶囊主按钮 / 毛玻璃顶栏与浮层抽屉；4 个视图开关移至 `.tb-status` 右侧 `.tb-toggles`；保留全部 DOM ID、默认值与交互逻辑 | 9 个前端/预览/回归测试文件（55 passed in 10.51s）, `./scripts/gate.sh l2-only`（14 docs PASSED） |
+| `FIX-046` | 12-22 | Coral 品牌规范 P34/35 字母表样张被硬编成「品牌字体示例」或挂假预警、`Lorem Ipsum` 被意译，且 `P34` 角标压住左上角标题（`job_55bcb8a69e`） | Pass 4 仅锁纯数字未锁字母表/Lorem 字体样张；`_looks_translatable` 误放行；`.page-badge` 定位在页面内部 `top:10px` | `pass4_guard.py`, `pass6_translator.py`, `index.html`, `app.py`, `tests/test_typeface_specimen_guard.py`, `corpus/golden_manifest.json`, `corpus/golden_baseline.json` | 新增 `is_typeface_specimen()`（Pass 4 锁定 + Pass 6 兜底跳过）；`.page-badge` 移至卡片外上方 `top:-23px`；`_PARSE_CACHE_VERSION="v4"` 淘汰旧底板；样卷归档入黄金门禁（14→15 份） | `test_typeface_specimen_guard.py` 等 38 passed, `./scripts/gate.sh l2-only`（15 docs PASSED） |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

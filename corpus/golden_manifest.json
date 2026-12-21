@@ -88,6 +88,12 @@
       "pages": "2,4,5",
       "lang": "zh",
       "tags": ["vector_bullets", "compaction", "en2zh"]
+    },
+    {
+      "path": "corpus/03_brochure_manual/coral_partner_brand_guidelines_en.pdf",
+      "pages": "34,35",
+      "lang": "zh",
+      "tags": ["brand_guidelines", "typeface_specimen", "lorem_ipsum"]
     }
   ]
 }
