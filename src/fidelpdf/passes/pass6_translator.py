@@ -49,7 +49,7 @@ _NUM_RE = re.compile(
 
 # Bump whenever any prompt literal below changes: the disk cache keys on it, so a
 # prompt edit without a bump silently replays translations produced by the old one.
-PROMPT_REV = "p9"
+PROMPT_REV = "p10"
 
 # Cache key for cached translations that must be re-validated on every hit. Old entries
 # were written before the echo check existed, so a hit cannot be trusted as-is.
@@ -57,6 +57,14 @@ _ECHO_MIN_CHARS = 24
 _ECHO_COPY_RATIO = 0.82
 
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_KANA_RE = re.compile(r"[\u3040-\u30ff\uff66-\uff9f]")
+_HANGUL_RE = re.compile(r"[\uac00-\ud7af\u1100-\u11ff]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
+_ARABIC_RE = re.compile(r"[\u0600-\u06ff]")
+_HEBREW_RE = re.compile(r"[\u0590-\u05ff]")
+_THAI_RE = re.compile(r"[\u0e00-\u0e7f]")
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097f]")
+_GREEK_RE = re.compile(r"[\u0370-\u03ff]")
 _NON_LATIN_SCRIPT_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
     r"\u0400-\u04ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f"
@@ -69,6 +77,35 @@ _OTHER_NON_CJK_SCRIPT_RE = re.compile(
 _ACCENTED_LATIN_RE = re.compile(r"[À-ÖØ-öø-ÿ]")
 _NON_LATIN_LANG_BASES = frozenset({"zh", "ja", "ko", "ru", "ar", "he", "th", "hi", "el"})
 _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+_LOWER_LATIN_WORD_RE = re.compile(r"\b[A-Za-z]*[a-z][A-Za-z'\-]*\b")
+_URL_EMAIL_RE = re.compile(r"(?:https?://\S+|www\.\S+|\S+@\S+\.\S+)", re.IGNORECASE)
+
+_PRESET_INSTRUCTIONS: dict[str, str] = {
+    "general": "",
+    "brochure_manual": (
+        "Use concise, natural marketing/technical-manual phrasing appropriate for product "
+        "brochures and spec sheets; keep model numbers, series names, and technical specs crisp."
+    ),
+    "academic": (
+        "Use formal, precise academic phrasing; preserve standard scientific nomenclature, "
+        "gene/chemical symbols, and citation conventions."
+    ),
+    "contract_finance": (
+        "Use formal, unambiguous legal/financial terminology; preserve exact obligations, "
+        "defined terms, dates, amounts, and clause references."
+    ),
+}
+
+_TARGET_SCRIPT_PATTERNS: dict[str, re.Pattern[str]] = {
+    "ko": _HANGUL_RE,
+    "ja": _KANA_RE,
+    "ru": _CYRILLIC_RE,
+    "ar": _ARABIC_RE,
+    "he": _HEBREW_RE,
+    "th": _THAI_RE,
+    "hi": _DEVANAGARI_RE,
+    "el": _GREEK_RE,
+}
 
 
 def is_already_target_language(
@@ -93,6 +130,32 @@ def is_already_target_language(
             bool(_CJK_RE.search(text))
             and not any(len(w) >= 3 for w in _LATIN_WORD_RE.findall(text))
             and not _OTHER_NON_CJK_SCRIPT_RE.search(text)
+        )
+    if tgt_base == "ko" and src_base and src_base not in ("ko", "auto"):
+        return (
+            bool(_HANGUL_RE.search(text))
+            and not _CJK_RE.search(text)
+            and not _KANA_RE.search(text)
+            and not _CYRILLIC_RE.search(text)
+            and not any(len(w) >= 3 for w in _LATIN_WORD_RE.findall(text))
+        )
+    if tgt_base == "ja" and src_base and src_base not in ("ja", "zh", "auto"):
+        return (
+            bool(_KANA_RE.search(text))
+            and not _HANGUL_RE.search(text)
+            and not _CYRILLIC_RE.search(text)
+            and not any(len(w) >= 3 for w in _LATIN_WORD_RE.findall(text))
+        )
+    if tgt_base in ("ru", "ar", "he", "th", "hi", "el") and src_base and src_base not in (tgt_base, "auto"):
+        own_re = _TARGET_SCRIPT_PATTERNS[tgt_base]
+        foreign_hit = any(
+            pat.search(text) for code, pat in _TARGET_SCRIPT_PATTERNS.items() if code != tgt_base
+        )
+        return (
+            bool(own_re.search(text))
+            and not _CJK_RE.search(text)
+            and not foreign_hit
+            and not any(len(w) >= 3 for w in _LATIN_WORD_RE.findall(text))
         )
     return False
 
@@ -511,12 +574,77 @@ def _missing_glossary_terms(
     return missing
 
 
+def _strip_dnt_and_keeps(text: str, do_not_translate: Optional[list[str]]) -> str:
+    """Strip {{KEEP_n}}, URLs/emails, and protected brand/model terms before script-leak checks."""
+    out = _URL_EMAIL_RE.sub(" ", _KEEP_ANY_RE.sub(" ", text or ""))
+    if do_not_translate:
+        for term in sorted((t for t in do_not_translate if t), key=len, reverse=True):
+            out = re.sub(re.escape(term), " ", out, flags=re.IGNORECASE)
+    return out
+
+
+def _missing_do_not_translate_terms(
+    src_text: str,
+    dst_text: str,
+    do_not_translate: Optional[list[str]],
+) -> list[str]:
+    if not do_not_translate:
+        return []
+    src_cf = (src_text or "").casefold()
+    dst_cf = (dst_text or "").casefold()
+    missing: list[str] = []
+    for term in do_not_translate:
+        t = (term or "").strip()
+        if len(t) < 2:
+            continue
+        t_cf = t.casefold()
+        if _contains_term(t_cf, src_cf) and not _contains_term(t_cf, dst_cf):
+            missing.append(t)
+    return missing
+
+
+def _has_partial_untranslated_english(src_text: str, dst_text: str) -> bool:
+    """True when dst retains a contiguous >=6-word lowercase English phrase from src covering >=45% of dst."""
+    if len(src_text or "") < 35:
+        return False
+    src_low = re.sub(r"\s+", " ", (src_text or "")).casefold()
+    dst_nws = len(re.sub(r"\s+", "", dst_text or ""))
+    if dst_nws <= 0:
+        return False
+    # Split on non-Latin script or sentence boundaries to isolate contiguous English runs.
+    matches = list(_LOWER_LATIN_WORD_RE.finditer(dst_text or ""))
+    if len(matches) < 6:
+        return False
+    runs: list[str] = []
+    cur_start = matches[0].start()
+    cur_end = matches[0].end()
+    cur_cnt = 1
+    for m in matches[1:]:
+        between = dst_text[cur_end : m.start()]
+        if re.fullmatch(r"[\s,;:\-/()'\"]+", between):
+            cur_end = m.end()
+            cur_cnt += 1
+        else:
+            if cur_cnt >= 6:
+                runs.append(dst_text[cur_start:cur_end])
+            cur_start, cur_end, cur_cnt = m.start(), m.end(), 1
+    if cur_cnt >= 6:
+        runs.append(dst_text[cur_start:cur_end])
+    matched_nws = 0
+    for run in runs:
+        norm_run = re.sub(r"\s+", " ", run).strip(" ,;:-/()'\"").casefold()
+        if norm_run and norm_run in src_low:
+            matched_nws += len(re.sub(r"\s+", "", norm_run))
+    return matched_nws > 0 and (matched_nws / dst_nws) >= 0.45
+
+
 def validate_translation_detail(
     src_text: str,
     dst_text: str,
     protected_tokens: Optional[dict[str, Any]] = None,
     glossary: Optional[dict[str, str]] = None,
     target_lang: Optional[str] = None,
+    do_not_translate: Optional[list[str]] = None,
 ) -> tuple[bool, str, str]:
     """Validate & self-heal {{KEEP_n}} preservation and numeric/CJK-magnitude equivalence."""
     norm_dst = normalize_keep_tokens(dst_text)
@@ -547,14 +675,29 @@ def validate_translation_detail(
     if missing:
         return False, norm_dst, f"missing placeholders {', '.join(missing)}"
 
-    if target_lang and not is_cjk_target(target_lang):
-        clean_dst = _KEEP_ANY_RE.sub(" ", norm_dst)
-        if _CJK_KANA_HANGUL_RE.search(clean_dst):
-            return (
-                False,
-                norm_dst,
-                f"wrong target script: contains untranslated CJK characters for target {target_lang}",
-            )
+    if target_lang:
+        tgt_base = target_lang.split("-")[0].strip().lower()
+        clean_dst = _strip_dnt_and_keeps(norm_dst, do_not_translate)
+        clean_src = _strip_dnt_and_keeps(src_text, do_not_translate)
+        if not is_cjk_target(target_lang):
+            if _CJK_KANA_HANGUL_RE.search(clean_dst):
+                return (
+                    False,
+                    norm_dst,
+                    f"wrong target script: contains untranslated CJK characters for target {target_lang}",
+                )
+            if tgt_base in ("ru", "ar", "he", "th", "hi", "el") and _has_partial_untranslated_english(clean_src, clean_dst):
+                return False, norm_dst, f"wrong target script: contains untranslated English phrase for target {target_lang}"
+        elif tgt_base == "zh":
+            foreign = (_KANA_RE, _HANGUL_RE, _CYRILLIC_RE, _ARABIC_RE, _HEBREW_RE, _THAI_RE, _DEVANAGARI_RE)
+            if any(pat.search(clean_dst) for pat in foreign) or _has_partial_untranslated_english(clean_src, clean_dst):
+                return False, norm_dst, f"wrong target script: contains untranslated foreign text for target {target_lang}"
+        elif tgt_base == "ko":
+            if len(_CJK_RE.findall(clean_dst)) >= 2 or _KANA_RE.search(clean_dst) or _CYRILLIC_RE.search(clean_dst) or _has_partial_untranslated_english(clean_src, clean_dst):
+                return False, norm_dst, f"wrong target script: contains untranslated foreign text for target {target_lang}"
+        elif tgt_base == "ja":
+            if _HANGUL_RE.search(clean_dst) or _CYRILLIC_RE.search(clean_dst) or _ARABIC_RE.search(clean_dst) or _has_partial_untranslated_english(clean_src, clean_dst):
+                return False, norm_dst, f"wrong target script: contains untranslated foreign text for target {target_lang}"
 
     # An echo is a *legal* placeholder/number match but not a translation. Checked after the
     # mechanical rules so a genuine placeholder error keeps its more specific reason, and
@@ -569,6 +712,10 @@ def validate_translation_detail(
         for sv in src_nums:
             if not any(abs(dv - sv) <= max(1e-3, abs(sv) * 1e-4) for dv in dst_nums):
                 return False, norm_dst, f"missing numeric value {sv:g}"
+
+    missing_dnt = _missing_do_not_translate_terms(src_text, norm_dst, do_not_translate)
+    if missing_dnt:
+        return False, norm_dst, f"missing protected brand/model term {', '.join(missing_dnt[:4])}"
 
     missing_terms = _missing_glossary_terms(src_text, norm_dst, glossary)
     if missing_terms:
@@ -827,6 +974,94 @@ def _split_flow_translation(text: str, ratios: list[float]) -> list[str]:
     return [text[cuts[i] : cuts[i + 1]].strip() for i in range(len(ratios))]
 
 
+def _merge_flow_span_src(members: list[tuple[int, Any]]) -> tuple[str, list[dict[int, int]], bool]:
+    """Merge flow_link members while renumbering inline <sN> tags globally so styles survive splitting."""
+    tagged_parts = [wrap_inline_span_tags(m[1]) for m in members]
+    has_any = any(tp != (m[1].src_text or "") for tp, m in zip(tagged_parts, members))
+    if not has_any:
+        return " ".join(m[1].src_text for m in members), [{} for _ in members], False
+
+    merged_parts: list[str] = []
+    global_to_local: list[dict[int, int]] = []
+    next_gid = 0
+    for tp in tagged_parts:
+        local_to_global: dict[int, int] = {}
+        g2l: dict[int, int] = {}
+
+        def _remap(m: re.Match[str]) -> str:
+            nonlocal next_gid
+            lid = int(m.group(1))
+            if lid not in local_to_global:
+                local_to_global[lid] = next_gid
+                g2l[next_gid] = lid
+                next_gid += 1
+            gid = local_to_global[lid]
+            return f"</s{gid}>" if m.group(0).startswith("</") else f"<s{gid}>"
+
+        merged_parts.append(_SPAN_TAG_RE.sub(_remap, tp))
+        global_to_local.append(g2l)
+    return " ".join(merged_parts), global_to_local, True
+
+
+def _split_flow_translation_with_spans(
+    translated: str,
+    ratios: list[float],
+    member_maps: list[dict[int, int]],
+) -> list[str]:
+    """Split a merged flow translation with global <sG> tags back into per-member local <sL> strings."""
+    if len(ratios) <= 1:
+        g2l = member_maps[0] if member_maps else {}
+        if not g2l or not _SPAN_TAG_RE.search(translated):
+            return [translated]
+        return [_SPAN_TAG_RE.sub(lambda m: (f"</s{g2l[int(m.group(1))]}>" if m.group(0).startswith("</") else f"<s{g2l[int(m.group(1))]}>") if int(m.group(1)) in g2l else "", translated)]
+    if not _SPAN_TAG_RE.search(translated):
+        return _split_flow_translation(translated, ratios)
+
+    plain, ranges = strip_inline_span_tags(translated)
+    if not ranges:
+        return _split_flow_translation(plain, ratios)
+    plain_parts = _split_flow_translation(plain, ratios)
+    # Build character-level interval boundaries inside `plain` matching `plain_parts`.
+    part_bounds: list[tuple[int, int]] = []
+    cur = 0
+    for pp in plain_parts:
+        idx = plain.find(pp, cur) if pp else cur
+        if idx < 0:
+            idx = cur
+        end = idx + len(pp)
+        part_bounds.append((idx, end))
+        cur = end
+
+    out: list[str] = []
+    for i, (ps, pe) in enumerate(part_bounds):
+        g2l = member_maps[i] if i < len(member_maps) else {}
+        sub = plain[ps:pe]
+        # Attach global span tags that overlap this slice (mapped to local IDs for this member).
+        events: list[tuple[int, int, str]] = []
+        for gid, rs, re_end in ranges:
+            if gid not in g2l:
+                continue
+            os_i, oe_i = max(rs, ps) - ps, min(re_end, pe) - ps
+            if oe_i <= os_i:
+                continue
+            lid = g2l[gid]
+            events.append((os_i, 1, f"<s{lid}>"))
+            events.append((oe_i, 0, f"</s{lid}>"))
+        if not events:
+            out.append(sub)
+            continue
+        events.sort(key=lambda t: (t[0], t[1]))
+        buf: list[str] = []
+        pos = 0
+        for off, _kind, tag in events:
+            buf.append(sub[pos:off])
+            buf.append(tag)
+            pos = off
+        buf.append(sub[pos:])
+        out.append("".join(buf))
+    return out
+
+
 class _DiskCache:
     def __init__(self, path: Optional[Path]) -> None:
         self.path = path
@@ -908,6 +1143,82 @@ def _sanitize_extracted_glossary(raw_glossary: dict[str, str], target_lang: Opti
     return cleaned
 
 
+_DNT_STOP_WORDS = frozenset(
+    {
+        "the", "and", "for", "with", "from", "this", "that", "note", "page",
+        "table", "figure", "section", "total", "date", "name", "type", "model",
+        "status", "not available", "not applicable", "yes", "no", "all", "new",
+    }
+)
+
+
+def _sanitize_do_not_translate(
+    raw_items: Any,
+    doc_text: str,
+    user_glossary: Optional[dict[str, str]],
+) -> list[str]:
+    if not isinstance(raw_items, list):
+        return []
+    user_keys = {str(k).strip().casefold() for k in (user_glossary or {}) if k}
+    doc_cf = (doc_text or "").casefold()
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        term = item.strip()
+        if not (2 <= len(term) <= 32) or len(term.split()) > 4:
+            continue
+        if len(re.findall(r"[A-Za-z]", term)) < 2:
+            continue
+        low = term.casefold()
+        if low in _DNT_STOP_WORDS or low in user_keys or low in seen:
+            continue
+        if doc_cf and low not in doc_cf:
+            continue
+        seen.add(low)
+        out.append(term)
+        if len(out) >= 25:
+            break
+    return out
+
+
+def _build_stratified_prescan_sample(ir: IRDocument, max_lines: int = 45, max_chars: int = 2800) -> str:
+    n = len(ir.pages)
+    if n == 0:
+        return ""
+    page_idxs = sorted({int(round(i * (n - 1) / 7)) for i in range(8)}) if n > 8 else list(range(n))
+    lines: list[str] = [o.src_title.strip() for o in ir.outlines[:20] if (o.src_title or "").strip()]
+    per_page_limit = max(4, (max_lines - min(len(lines), 12)) // max(len(page_idxs), 1))
+    role_prio = {"title": 0, "table_cell": 1, "caption": 1, "list_item": 2, "paragraph": 2}
+    for pi in page_idxs:
+        pg = ir.pages[pi]
+        cands = [
+            b for b in pg.blocks
+            if not b.locked and (b.src_text or "").strip() and b.block_type not in ("header", "footer")
+        ]
+        cands.sort(key=lambda b: (role_prio.get(b.block_type, 3), b.reading_order))
+        taken = 0
+        for b in cands:
+            lines.append(b.src_text.strip())
+            taken += 1
+            if taken >= per_page_limit:
+                break
+    out: list[str] = []
+    cur_len = 0
+    seen: set[str] = set()
+    for ln in lines:
+        key = ln.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if cur_len + len(ln) > max_chars or len(out) >= max_lines:
+            break
+        out.append(ln)
+        cur_len += len(ln) + 1
+    return "\n".join(out)
+
+
 async def _prescan_glossary(
     ir: IRDocument,
     provider: TranslatorProvider,
@@ -918,20 +1229,23 @@ async def _prescan_glossary(
     stats: Optional[CacheStats] = None,
 ) -> None:
     skip_prescan = bool(user_glossary) and len(ir.pages) <= 2
-    sample_lines: list[str] = [o.src_title for o in ir.outlines[:30]]
-    for page in ir.pages[:3]:
-        for blk in page.blocks[:15]:
-            if not blk.locked and blk.src_text.strip():
-                sample_lines.append(blk.src_text.strip())
-    if sample_lines and not skip_prescan:
+    sample_text = _build_stratified_prescan_sample(ir)
+    if sample_text and not skip_prescan:
         src_lang = ir.doc_meta.source_lang or "auto"
         dst_lang = ir.doc_meta.target_lang or "en"
-        sample_text = "\n".join(sample_lines[:40])
+        doc_text = "\n".join(
+            b.src_text for p in ir.pages for b in p.blocks if not b.locked and (b.src_text or "").strip()
+        )
         sample_hash = hashlib.sha256(sample_text.encode("utf-8")).hexdigest()[:24]
-        g_key = hashlib.sha256(
+        legacy_key = hashlib.sha256(
             f"{provider.model_name}|{src_lang}|{dst_lang}|{sample_hash}".encode("utf-8")
         ).hexdigest()[:32]
+        g_key = hashlib.sha256(
+            f"v2|{provider.model_name}|{src_lang}|{dst_lang}|{sample_hash}".encode("utf-8")
+        ).hexdigest()[:32]
         cached = tm_store.get_aux("glossary", g_key) if tm_store is not None else None
+        if cached is None and tm_store is not None and cache_mode == "replay":
+            cached = tm_store.get_aux("glossary", legacy_key)
         if isinstance(cached, dict):
             if stats is not None:
                 stats.glossary_cached += 1
@@ -941,12 +1255,18 @@ async def _prescan_glossary(
                 merged = _sanitize_extracted_glossary(cached["glossary"], dst_lang)
                 merged.update(ir.doc_meta.glossary)
                 ir.doc_meta.glossary = merged
+            if isinstance(cached.get("do_not_translate"), list):
+                ir.doc_meta.do_not_translate = _sanitize_do_not_translate(
+                    cached["do_not_translate"], doc_text, user_glossary
+                )
         elif cache_mode != "replay":
             sys_p = (
                 "You are a terminology extractor. Return ONLY a JSON object with keys "
-                "`doc_summary` (string) and `glossary` (object mapping 10-40 domain terms "
-                f"to concise {_target_name(ir)} translations — NOT definitions or explanations). "
-                "Keep standard alphanumeric sensor, standard, or protocol codes (such as Pt100, HART, RS485) verbatim."
+                "`doc_summary` (string, concise 1-sentence document overview), `glossary` "
+                f"(object mapping 10-40 domain terms to concise {_target_name(ir)} translations — "
+                "NOT definitions or explanations), and `do_not_translate` (array of brand names, "
+                "product series names, and model codes such as Forza 60B, Nanlite, Pt100, HART, "
+                "RS485 that must stay verbatim and NEVER be translated)."
             )
             try:
                 raw = await _call_stage_with_backoff(provider, "prescan_glossary", sys_p, sample_text, retries=2)
@@ -960,6 +1280,10 @@ async def _prescan_glossary(
                     payload["glossary"] = dict(merged)
                     merged.update(ir.doc_meta.glossary)
                     ir.doc_meta.glossary = merged
+                if isinstance(data.get("do_not_translate"), list):
+                    dnt = _sanitize_do_not_translate(data["do_not_translate"], doc_text, user_glossary)
+                    ir.doc_meta.do_not_translate = dnt
+                    payload["do_not_translate"] = dnt
                 if tm_store is not None and payload:
                     tm_store.put_aux("glossary", g_key, provider.model_name, dst_lang, payload)
             except Exception:
@@ -1156,6 +1480,8 @@ async def retranslate_block_text(
     sys_p = (
         f"Translate the source text into {_target_name(ir)}. "
         "Never return the original text as the translation. "
+        f"{_PRESET_INSTRUCTIONS.get((ir.doc_meta.preset or 'general').strip().lower(), '')} "
+        f"{_dnt_clause(src_text, ir.doc_meta.do_not_translate)} "
         f"{_glossary_clause(src_text, ir.doc_meta.glossary)}"
         f"{keep_clause} Return ONLY JSON {{\"b\": \"...\"}}."
     )
@@ -1199,6 +1525,8 @@ async def retranslate_page_blocks(
         base = (
             f"Translate the value in the user JSON into {_target_name(ir)}. "
             "Never return the original text as the translation. "
+            f"{_PRESET_INSTRUCTIONS.get((ir.doc_meta.preset or 'general').strip().lower(), '')} "
+            f"{_dnt_clause(src_text, ir.doc_meta.do_not_translate)} "
             f"{_glossary_clause(src_text, ir.doc_meta.glossary)}"
             "Preserve ALL {{KEEP_n}} placeholders and numeric values verbatim."
         )
@@ -1236,6 +1564,7 @@ async def retranslate_page_blocks(
                 blk.protected_tokens,
                 glossary=ir.doc_meta.glossary,
                 target_lang=ir.doc_meta.target_lang,
+                do_not_translate=ir.doc_meta.do_not_translate,
             )
             if cand is not None
             else (False, "", "missing block ID in JSON output")
@@ -1302,6 +1631,7 @@ def _lookup_cached_translation(
     src_lang: str,
     dst_lang: str,
     has_spans: bool,
+    do_not_translate: Optional[list[str]] = None,
 ) -> tuple[Optional[str], str]:
     """Check L1 (TM exact + DiskCache) then L2 (TM reuse), always re-validating hits."""
 
@@ -1310,7 +1640,12 @@ def _lookup_cached_translation(
             return None
         cleaned = strip_unknown_keep_tokens(cand, src_text)
         ok, _, _ = validate_translation_detail(
-            src_text, cleaned, protected_tokens, glossary=glossary, target_lang=dst_lang
+            src_text,
+            cleaned,
+            protected_tokens,
+            glossary=glossary,
+            target_lang=dst_lang,
+            do_not_translate=do_not_translate,
         )
         return cleaned if ok else None
 
@@ -1328,6 +1663,52 @@ def _lookup_cached_translation(
     return None, ""
 
 
+def _dnt_clause(req_text: str, do_not_translate: Optional[list[str]]) -> str:
+    if not do_not_translate:
+        return ""
+    req_cf = (req_text or "").casefold()
+    hits = [t for t in do_not_translate if t and _contains_term(t.strip().casefold(), req_cf)]
+    if not hits:
+        return ""
+    return f"Keep these brand/model/proper terms verbatim (DO NOT translate): {', '.join(hits[:12])}."
+
+
+def _find_same_column_prev_tail(page_blocks: list[Any], target_blk: Any) -> str:
+    """Return trailing context strictly from the closest preceding unlocked prose block in the same column."""
+    if getattr(target_blk, "table_cell_ref", None) is not None:
+        return ""
+    if getattr(target_blk, "block_type", "") not in ("paragraph", "list_item"):
+        return ""
+    tx0, ty0, tx1, _ty1 = target_blk.src_bbox[:4]
+    tw = max(tx1 - tx0, 1.0)
+    t_ord = getattr(target_blk, "reading_order", 0)
+    best: Any = None
+    best_key: tuple[float, int] = (-1.0, -1)
+    for b in page_blocks:
+        if b.id == target_blk.id or getattr(b, "locked", False):
+            continue
+        if getattr(b, "table_cell_ref", None) is not None:
+            continue
+        if getattr(b, "block_type", "") not in ("paragraph", "list_item", "title"):
+            continue
+        if not (b.src_text or "").strip() or len(b.src_bbox) < 4:
+            continue
+        bx0, _by0, bx1, by1 = b.src_bbox[:4]
+        bw = max(bx1 - bx0, 1.0)
+        ov_x = min(bx1, tx1) - max(bx0, tx0)
+        if ov_x < 0.40 * min(bw, tw):
+            continue
+        if by1 > ty0 + 4.0:
+            continue
+        cand_key = (by1, getattr(b, "reading_order", 0))
+        if getattr(b, "reading_order", 0) <= t_ord and cand_key > best_key:
+            best = b
+            best_key = cand_key
+    if best is None:
+        return ""
+    return (best.src_text or "").strip()[-180:]
+
+
 def _build_batch_system_prompt(
     target_name: str,
     *,
@@ -1337,8 +1718,12 @@ def _build_batch_system_prompt(
     req_text: str,
     glossary: Optional[dict[str, str]],
     target_lang: Optional[str] = None,
+    preset: str = "general",
+    doc_summary: Optional[str] = None,
+    do_not_translate: Optional[list[str]] = None,
+    block_roles: Optional[dict[str, str]] = None,
 ) -> str:
-    """Prefix-cache-friendly prompt: 100% static core instructions first, dynamic clauses last."""
+    """Prefix-cache-friendly prompt: 100% static core instructions first, doc-stable next, dynamic last."""
     static_prefix = (
         f"Translate every value in the user JSON into {target_name}. "
         "Answer every block ID in the request: the response must contain all of them, "
@@ -1348,6 +1733,12 @@ def _build_batch_system_prompt(
         "Return ONLY a valid JSON object mapping the EXACT same block IDs."
     )
     dynamic: list[str] = []
+    # Document-stable clauses come first so batch KV-prefix caches hit across the entire doc.
+    preset_hint = _PRESET_INSTRUCTIONS.get((preset or "general").strip().lower(), "")
+    if preset_hint:
+        dynamic.append(preset_hint)
+    if doc_summary and doc_summary.strip():
+        dynamic.append(f"Document context (READ-ONLY): {doc_summary.strip()[:260]}.")
     if has_tags:
         dynamic.append(_SPAN_PROMPT_HINT)
     if budgets:
@@ -1360,11 +1751,18 @@ def _build_batch_system_prompt(
                 "For very narrow cells (limit <= 12), use concise standard words or space-separated "
                 "abbreviations (e.g. 'Gen. Req.', 'Core', 'Cr.'); never invent unspaced CamelCase words."
             )
+    if block_roles:
+        dynamic.append(
+            f"Block structural roles (adapt conciseness and tone accordingly): {json.dumps(block_roles, ensure_ascii=False)}."
+        )
     if prev_tail:
         dynamic.append(
             f"Preceding paragraph tail (READ-ONLY context for pronoun/terminology continuity, "
             f"DO NOT translate or include in JSON): {prev_tail}."
         )
+    dnt_hint = _dnt_clause(req_text, do_not_translate)
+    if dnt_hint:
+        dynamic.append(dnt_hint)
     g_clause = _glossary_clause(req_text, glossary).strip()
     if g_clause:
         dynamic.append(g_clause)
@@ -1382,6 +1780,10 @@ def _build_retry_system_prompt(
     cand: Optional[str],
     reason: str,
     target_lang: Optional[str] = None,
+    preset: str = "general",
+    doc_summary: Optional[str] = None,
+    do_not_translate: Optional[list[str]] = None,
+    block_role: Optional[str] = None,
 ) -> str:
     """Slim single-block retry prompt carrying only this block's budget and hit glossary."""
     base = _build_batch_system_prompt(
@@ -1392,6 +1794,10 @@ def _build_retry_system_prompt(
         req_text=src_text,
         glossary=glossary,
         target_lang=target_lang,
+        preset=preset,
+        doc_summary=doc_summary,
+        do_not_translate=do_not_translate,
+        block_roles={blk_id: block_role} if block_role else None,
     )
     if cand is None:
         return (
@@ -1404,6 +1810,11 @@ def _build_retry_system_prompt(
             f"{base} The previous response was rejected ({reason}). "
             f"Write the entire translation strictly in {target_name} with no CJK or source-language "
             "characters, and keep every {{KEEP_n}} placeholder and numeric value exactly as given."
+        )
+    if reason.startswith("missing protected brand/model term"):
+        return (
+            f"{base} The previous response was rejected ({reason}). "
+            "Keep every listed brand name, product series, or model code verbatim in the output."
         )
     if reason.startswith("missing glossary term"):
         return (
@@ -1474,22 +1885,25 @@ async def run_pass6_translate(
                 flow_groups.setdefault(blk.flow_link.group_id, []).append((page.page_index, blk))
 
     flow_results: dict[str, list[str]] = {}
-    pending_flows: list[tuple[str, list[tuple[int, Any]], str, list[float], str, str, str]] = []
+    pending_flows: list[tuple[str, list[tuple[int, Any]], str, list[float], list[dict[int, int]], bool, str, str, str]] = []
     mock_provider = is_mock_model(model_name)
+    dnt_terms = ir.doc_meta.do_not_translate or []
+    doc_summary = ir.doc_meta.doc_summary
     for gid, members in flow_groups.items():
         members.sort(key=lambda t: t[1].flow_link.part_index)
-        merged_src = " ".join(m[1].src_text for m in members)
-        if not mock_provider and is_already_target_language(merged_src, src_lang, dst_lang):
+        merged_plain = " ".join(m[1].src_text for m in members)
+        merged_src, member_maps, has_flow_spans = _merge_flow_span_src(members)
+        if not mock_provider and is_already_target_language(merged_plain, src_lang, dst_lang):
             flow_results[gid] = [m[1].src_text for m in members]
             continue
         ratios = [m[1].flow_link.char_ratio for m in members]
-        fg_hash = block_glossary_hash(merged_src, ir.doc_meta.glossary, matcher=_contains_term)
+        fg_hash = block_glossary_hash(merged_plain, ir.doc_meta.glossary, matcher=_contains_term)
         f_exact = TranslationMemoryStore.make_exact_key(
-            PROMPT_REV, model_name, src_lang, dst_lang, preset, fg_hash, "none", False, merged_src
+            PROMPT_REV, model_name, src_lang, dst_lang, preset, fg_hash, "none", has_flow_spans, merged_src
         )
-        ckey = _DiskCache.make_key(model_name, src_lang, dst_lang, preset, g_hash, merged_src)
+        ckey = _DiskCache.make_key(model_name, src_lang, dst_lang, f"{preset}|sp" if has_flow_spans else preset, g_hash, merged_src)
         hit, hit_kind = _lookup_cached_translation(
-            src_text=merged_src,
+            src_text=merged_plain,
             protected_tokens=None,
             glossary=ir.doc_meta.glossary,
             tm_store=tm_store,
@@ -1500,20 +1914,25 @@ async def run_pass6_translate(
             model=model_name,
             src_lang=src_lang,
             dst_lang=dst_lang,
-            has_spans=False,
+            has_spans=has_flow_spans,
+            do_not_translate=dnt_terms,
         )
         if hit is not None:
             if hit_kind == "l2":
                 run_stats.l2_reuse_hits += 1
             else:
                 run_stats.l1_hits += 1
-            flow_results[gid] = _split_flow_translation(hit, ratios)
+            flow_results[gid] = (
+                _split_flow_translation_with_spans(hit, ratios, member_maps)
+                if has_flow_spans
+                else _split_flow_translation(hit, ratios)
+            )
         elif eff_mode == "replay":
             replay_misses.append(
-                {"kind": "flow_link", "page_index": members[0][0], "block_id": gid, "src_preview": merged_src[:60]}
+                {"kind": "flow_link", "page_index": members[0][0], "block_id": gid, "src_preview": merged_plain[:60]}
             )
         else:
-            pending_flows.append((gid, members, merged_src, ratios, fg_hash, f_exact, ckey))
+            pending_flows.append((gid, members, merged_src, ratios, member_maps, has_flow_spans, fg_hash, f_exact, ckey))
     # Collect & cache-check every non-flow block across all pages BEFORE issuing any LLM call.
     span_src: dict[str, str] = {}
     blk_meta: dict[str, tuple[int, Any, Optional[int], str, bool, str, str, str]] = {}
@@ -1563,6 +1982,7 @@ async def run_pass6_translate(
                 src_lang=src_lang,
                 dst_lang=dst_lang,
                 has_spans=has_spans,
+                do_not_translate=dnt_terms,
             )
             if hit is not None:
                 blk.dst_text = apply_span_dst_ranges(blk, hit)
@@ -1594,17 +2014,25 @@ async def run_pass6_translate(
         members: list[tuple[int, Any]],
         merged_src: str,
         ratios: list[float],
+        member_maps: list[dict[int, int]],
+        has_flow_spans: bool,
         fg_hash: str,
         f_exact: str,
         ckey: str,
     ) -> None:
+        merged_plain = " ".join(m[1].src_text for m in members)
         merged_tokens: dict[str, Any] = {}
         for _pi, mblk in members:
             for tk, tv in (getattr(mblk, "protected_tokens", None) or {}).items():
                 merged_tokens.setdefault(tk, tv)
+        preset_hint = _PRESET_INSTRUCTIONS.get((preset or "general").strip().lower(), "")
+        ctx_hint = f"Document context (READ-ONLY): {doc_summary.strip()[:260]}." if doc_summary and doc_summary.strip() else ""
+        span_hint = _SPAN_PROMPT_HINT if has_flow_spans else ""
         sys_p = (
             f"Translate the source paragraph into {tgt_name}. "
-            f"{_glossary_clause(merged_src, ir.doc_meta.glossary)}"
+            f"{preset_hint} {ctx_hint} {span_hint} "
+            f"{_dnt_clause(merged_plain, dnt_terms)} "
+            f"{_glossary_clause(merged_plain, ir.doc_meta.glossary)}"
             "Never return the original text as the translation. "
             "Preserve ALL {{KEEP_n}} placeholders and numbers verbatim. "
             'Return ONLY JSON {"flow": "..."}.'
@@ -1619,30 +2047,32 @@ async def run_pass6_translate(
                         provider, "flow_link", sys_p, json.dumps({"flow": merged_src}, ensure_ascii=False), retries=2
                     )
                     cand = _extract_json_object(raw).get("flow", "")
+                    cand_plain = strip_inline_span_tags(cand)[0] if has_flow_spans else cand
                     ok, norm, reason = validate_translation_detail(
-                        merged_src,
-                        cand,
+                        merged_plain,
+                        cand_plain,
                         protected_tokens=merged_tokens,
                         glossary=ir.doc_meta.glossary,
                         target_lang=dst_lang,
+                        do_not_translate=dnt_terms,
                     )
-                    has_all_keeps = all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", merged_src))
+                    has_all_keeps = all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", merged_plain))
                     soft_numeric_ok = (
                         not ok
                         and bool(norm.strip())
-                        and norm.strip() != merged_src.strip()
+                        and norm.strip() != merged_plain.strip()
                         and has_all_keeps
                         and reason.startswith("missing numeric value")
                     )
                     soft_term_ok = (
                         not ok
                         and bool(norm.strip())
-                        and norm.strip() != merged_src.strip()
+                        and norm.strip() != merged_plain.strip()
                         and has_all_keeps
-                        and reason.startswith("missing glossary term")
+                        and reason.startswith(("missing glossary term", "missing protected brand/model term"))
                     )
                     if (ok or soft_numeric_ok) and norm:
-                        translated = norm
+                        translated = cand if has_flow_spans else norm
                         cache.put(ckey, translated)
                         if tm_store is not None:
                             tm_store.put_block(
@@ -1653,7 +2083,7 @@ async def run_pass6_translate(
                                 preset=preset,
                                 prompt_rev=PROMPT_REV,
                                 b_bucket="none",
-                                has_spans=False,
+                                has_spans=has_flow_spans,
                                 block_g_hash=fg_hash,
                                 src_text=merged_src,
                                 dst_text=translated,
@@ -1662,7 +2092,7 @@ async def run_pass6_translate(
                         got_ok = True
                         break
                     if soft_term_ok and soft_fallback is None:
-                        soft_fallback = norm
+                        soft_fallback = cand if has_flow_spans else norm
                 except Exception:
                     pass
         if not got_ok and soft_fallback:
@@ -1674,7 +2104,11 @@ async def run_pass6_translate(
             # Degrade to per-member batch translation instead of silently leaving English source.
             failed_flow_gids.add(gid)
             return
-        flow_results[gid] = _split_flow_translation(translated, ratios)
+        flow_results[gid] = (
+            _split_flow_translation_with_spans(translated, ratios, member_maps)
+            if has_flow_spans
+            else _split_flow_translation(translated, ratios)
+        )
 
     if pending_flows:
         await asyncio.gather(*(translate_flow(*item) for item in pending_flows))
@@ -1705,34 +2139,108 @@ async def run_pass6_translate(
     if on_stage:
         on_stage("stage_changed", {"stage": "translating_pages", "lang": ir.doc_meta.target_lang})
 
-    # Cross-page deduplication: translate identical (span_src, budget_bucket, blk_g_hash) once.
+    # Cross-page deduplication:
+    # - Short, unconstrained, span-free phrases (e.g. "Not Available" / "NOT AVAILABLE") unify
+    #   on a normalized key so differently sized wide columns get the exact same wording.
+    # - Everything else keys strictly on (span_src, budget_bucket, blk_g_hash).
+    def _dedup_key(blk: Any) -> tuple[Any, ...]:
+        _pi, _pg, bud, b_buck, has_sp, blk_g_hash, _ex, _ck = blk_meta[blk.id]
+        norm_short = re.sub(r"\s+", " ", (blk.src_text or "").strip()).casefold()
+        if norm_short and len(norm_short) <= 40 and not has_sp and not (bud is not None and bud <= 12):
+            return ("short", norm_short, blk_g_hash)
+        return ("exact", span_src.get(blk.id, blk.src_text), b_buck, blk_g_hash)
+
     rep_pending: list[Any] = []
-    dup_groups: dict[tuple[str, str, str], list[Any]] = {}
-    rep_raw_results: dict[str, tuple[Optional[str], bool, bool]] = {}
+    dup_groups: dict[tuple[Any, ...], list[Any]] = {}
+    rep_index: dict[tuple[Any, ...], int] = {}
+    blk_dkey: dict[str, tuple[Any, ...]] = {}
     for blk in all_pending:
-        _pi, _pg, _bud, b_buck, _has_sp, blk_g_hash, _ex, _ck = blk_meta[blk.id]
-        dkey = (span_src.get(blk.id, blk.src_text), b_buck, blk_g_hash)
+        dkey = _dedup_key(blk)
+        blk_dkey[blk.id] = dkey
         if dkey not in dup_groups:
             dup_groups[dkey] = []
+            rep_index[dkey] = len(rep_pending)
             rep_pending.append(blk)
         else:
-            dup_groups[dkey].append(blk)
+            # Prefer widest/unconstrained block as representative for unified short phrases.
+            idx = rep_index[dkey]
+            cur_rep = rep_pending[idx]
+            cur_bud = blk_meta[cur_rep.id][2]
+            new_bud = blk_meta[blk.id][2]
+            if dkey[0] == "short" and cur_bud is not None and (new_bud is None or new_bud > cur_bud):
+                dup_groups[dkey].append(cur_rep)
+                rep_pending[idx] = blk
+            else:
+                dup_groups[dkey].append(blk)
             run_stats.dedup_reused += 1
 
+    # Incremental per-page completion tracking for true streaming `on_page_done`.
+    rtl_target = is_rtl_lang(ir.doc_meta.target_lang)
+    page_remaining: dict[int, int] = {i: 0 for i in range(len(ir.pages))}
+    for blk in all_pending:
+        page_remaining[blk_meta[blk.id][0]] += 1
+    emitted_pages: set[int] = set()
+
+    def _finish_block_on_page(p_idx: int) -> None:
+        if p_idx in emitted_pages:
+            return
+        page_remaining[p_idx] = max(0, page_remaining.get(p_idx, 0) - 1)
+        if page_remaining[p_idx] == 0:
+            emitted_pages.add(p_idx)
+            _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
+            if on_page_done:
+                on_page_done(p_idx)
+
+    def _fan_out_rep(rep: Any, raw_dst: Optional[str], soft_term: bool, is_fallback: bool) -> None:
+        _finish_block_on_page(blk_meta[rep.id][0])
+        for dup in dup_groups.get(blk_dkey[rep.id], []):
+            if not is_fallback and raw_dst:
+                if soft_term and WARN_TERM_MISS not in dup.warnings:
+                    dup.warnings.append(WARN_TERM_MISS)
+                dup.dst_text = apply_span_dst_ranges(dup, raw_dst)
+            else:
+                dup.dst_text = dup.src_text
+                for sp in dup.spans:
+                    sp["dst_start"] = None
+                    sp["dst_end"] = None
+                if WARN_TRANSLATE_FALLBACK not in dup.warnings:
+                    dup.warnings.append(WARN_TRANSLATE_FALLBACK)
+            _finish_block_on_page(blk_meta[dup.id][0])
+
+    # Emit pages that are already complete (fully cached / bypass / flow-only) before batch LLM calls.
+    for p_idx in range(len(ir.pages)):
+        if page_remaining[p_idx] == 0 and p_idx not in emitted_pages:
+            emitted_pages.add(p_idx)
+            _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
+            if on_page_done:
+                on_page_done(p_idx)
+
     # Adaptive batch sizing: pack short cells tightly, keep prose batches moderate.
+    # When streaming (`on_page_done` is set), keep batches page-scoped so fast pages render immediately.
     med_len = statistics.median([len(b.src_text or "") for b in rep_pending]) if rep_pending else 0
     max_blocks = 28 if med_len <= 40 else 10
-    batches = _build_char_budget_batches(rep_pending, max_chars=2200, max_blocks=max_blocks)
+    if on_page_done is not None and len(rep_pending) > 1:
+        by_page: dict[int, list[Any]] = {}
+        for blk in rep_pending:
+            by_page.setdefault(blk_meta[blk.id][0], []).append(blk)
+        batches: list[list[Any]] = []
+        for p_idx in sorted(by_page.keys()):
+            batches.extend(_build_char_budget_batches(by_page[p_idx], max_chars=2200, max_blocks=max_blocks))
+    else:
+        batches = _build_char_budget_batches(rep_pending, max_chars=2200, max_blocks=max_blocks)
 
     async def run_batch(batch: list[Any], prev_tail: str = "") -> None:
         req_map = {b.id: span_src.get(b.id, b.src_text) for b in batch}
         req_text = "\n".join(req_map.values())
         has_tags = any(span_src.get(b.id, b.src_text) != b.src_text for b in batch)
         budgets: dict[str, int] = {}
+        block_roles: dict[str, str] = {}
         for b in batch:
             bud = blk_meta[b.id][2]
             if bud is not None:
                 budgets[b.id] = bud
+            if b.block_type in ("title", "table_cell", "caption", "header", "footer", "list_item"):
+                block_roles[b.id] = b.block_type
         sys_p = _build_batch_system_prompt(
             tgt_name,
             has_tags=has_tags,
@@ -1741,6 +2249,10 @@ async def run_pass6_translate(
             req_text=req_text,
             glossary=ir.doc_meta.glossary,
             target_lang=ir.doc_meta.target_lang,
+            preset=preset,
+            doc_summary=doc_summary,
+            do_not_translate=dnt_terms,
+            block_roles=block_roles,
         )
         try:
             async with sem:
@@ -1752,7 +2264,7 @@ async def run_pass6_translate(
             if len(batch) > 1:
                 mid = len(batch) // 2
                 await run_batch(batch[:mid], prev_tail)
-                mid_tail = (batch[mid - 1].src_text or "").strip()[-180:]
+                mid_tail = _find_same_column_prev_tail(blk_meta[batch[mid].id][1].blocks, batch[mid])
                 await run_batch(batch[mid:], mid_tail)
                 return
             for b in batch:
@@ -1762,8 +2274,8 @@ async def run_pass6_translate(
                 b.dst_text = b.src_text
                 if WARN_TRANSLATE_FALLBACK not in b.warnings:
                     b.warnings.append(WARN_TRANSLATE_FALLBACK)
-                rep_raw_results[b.id] = (None, False, True)
                 run_stats.llm_fallbacks += 1
+                _fan_out_rep(b, None, False, True)
             return
 
         for b in batch:
@@ -1776,6 +2288,7 @@ async def run_pass6_translate(
                     b.protected_tokens,
                     glossary=ir.doc_meta.glossary,
                     target_lang=dst_lang,
+                    do_not_translate=dnt_terms,
                 )
                 if cand is not None
                 else (False, "", "missing block ID in JSON output")
@@ -1794,6 +2307,10 @@ async def run_pass6_translate(
                             cand=cand,
                             reason=reason,
                             target_lang=ir.doc_meta.target_lang,
+                            preset=preset,
+                            doc_summary=doc_summary,
+                            do_not_translate=dnt_terms,
+                            block_role=block_roles.get(b.id),
                         )
                         async with sem:
                             r_raw = await _call_stage_with_backoff(
@@ -1811,6 +2328,7 @@ async def run_pass6_translate(
                             b.protected_tokens,
                             glossary=ir.doc_meta.glossary,
                             target_lang=dst_lang,
+                            do_not_translate=dnt_terms,
                         )
                         if ok and norm:
                             cand = r_cand
@@ -1830,14 +2348,13 @@ async def run_pass6_translate(
                 and bool(norm.strip())
                 and norm.strip() != b.src_text.strip()
                 and has_all_keeps
-                and reason.startswith("missing glossary term")
+                and reason.startswith(("missing glossary term", "missing protected brand/model term"))
             )
             if (ok or soft_numeric_ok or soft_term_ok) and norm:
                 raw_dst = cand or norm
                 if soft_term_ok and WARN_TERM_MISS not in b.warnings:
                     b.warnings.append(WARN_TERM_MISS)
                 b.dst_text = apply_span_dst_ranges(b, raw_dst)
-                rep_raw_results[b.id] = (raw_dst, soft_term_ok, False)
                 run_stats.llm_translated += 1
                 if not soft_term_ok:
                     cache.put(ckey, raw_dst)
@@ -1855,6 +2372,7 @@ async def run_pass6_translate(
                             src_text=b.src_text,
                             dst_text=raw_dst,
                         )
+                _fan_out_rep(b, raw_dst, soft_term_ok, False)
             else:
                 b.dst_text = b.src_text
                 for sp in b.spans:
@@ -1862,40 +2380,23 @@ async def run_pass6_translate(
                     sp["dst_end"] = None
                 if WARN_TRANSLATE_FALLBACK not in b.warnings:
                     b.warnings.append(WARN_TRANSLATE_FALLBACK)
-                rep_raw_results[b.id] = (None, False, True)
                 run_stats.llm_fallbacks += 1
+                _fan_out_rep(b, None, False, True)
 
     if batches:
         batch_pairs = [
-            (b, (batches[bi - 1][-1].src_text or "").strip()[-180:] if bi > 0 else "")
-            for bi, b in enumerate(batches)
+            (b, _find_same_column_prev_tail(blk_meta[b[0].id][1].blocks, b[0]))
+            for b in batches
         ]
         await asyncio.gather(*(run_batch(b, pt) for b, pt in batch_pairs))
 
-    # Fan out representative translations to cross-page duplicate blocks safely.
-    for rep in rep_pending:
-        _pi, _pg, _bud, b_buck, _has_sp, blk_g_hash, _ex, _ck = blk_meta[rep.id]
-        dups = dup_groups.get((span_src.get(rep.id, rep.src_text), b_buck, blk_g_hash), [])
-        if not dups:
-            continue
-        raw_dst, soft_term, is_fallback = rep_raw_results.get(rep.id, (None, False, True))
-        for dup in dups:
-            if not is_fallback and raw_dst:
-                if soft_term and WARN_TERM_MISS not in dup.warnings:
-                    dup.warnings.append(WARN_TERM_MISS)
-                dup.dst_text = apply_span_dst_ranges(dup, raw_dst)
-            else:
-                dup.dst_text = dup.src_text
-                for sp in dup.spans:
-                    sp["dst_start"] = None
-                    sp["dst_end"] = None
-                if WARN_TRANSLATE_FALLBACK not in dup.warnings:
-                    dup.warnings.append(WARN_TRANSLATE_FALLBACK)
-
-    if on_page_done:
-        for p_idx in range(len(ir.pages)):
-            on_page_done(p_idx)
-    _apply_paragraph_direction(ir)
+    # Safety sweep: emit any page not yet flushed (e.g. edge cases with empty pending maps).
+    for p_idx in range(len(ir.pages)):
+        if p_idx not in emitted_pages:
+            emitted_pages.add(p_idx)
+            _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
+            if on_page_done:
+                on_page_done(p_idx)
     cache.flush()
     get_usage = getattr(provider, "get_usage_summary", None)
     if callable(get_usage):
@@ -1904,27 +2405,25 @@ async def run_pass6_translate(
     return ir
 
 
-def _apply_paragraph_direction(ir: IRDocument) -> None:
-    """Resolve paragraph direction and RTL alignment mirroring (roadmap Q12).
+def _apply_paragraph_direction_page(page: Any, rtl_target: bool) -> None:
+    """Resolve paragraph direction and RTL alignment mirroring for a single page."""
+    for blk in page.blocks:
+        text = blk.dst_text or ""
+        if blk.direction == "auto":
+            blk.direction = detect_direction(text) if text.strip() else "ltr"
+        if blk.direction != "rtl":
+            continue
+        if blk.style.align in ("left", "justify"):
+            blk.style.align = "right"
+        elif blk.style.align == "center":
+            pass  # centered text has no side to mirror
+    if rtl_target:
+        page.runtime_warnings = page.runtime_warnings or []
 
-    Arabic/Hebrew paragraphs are written right-to-left, so a source `left`/`justify`
-    paragraph must be mirrored to `right` in the output, and bracket pairs must be
-    mirrored with it. Blocks that already carry an explicit direction keep it, and a
-    non-RTL target never changes alignment -- LTR output stays byte-identical.
-    """
+
+def _apply_paragraph_direction(ir: IRDocument) -> None:
+    """Resolve paragraph direction and RTL alignment mirroring (roadmap Q12)."""
     rtl_target = is_rtl_lang(ir.doc_meta.target_lang)
     for page in ir.pages:
-        for blk in page.blocks:
-            text = blk.dst_text or ""
-            if blk.direction == "auto":
-                blk.direction = detect_direction(text) if text.strip() else "ltr"
-            if blk.direction != "rtl":
-                continue
-            if blk.style.align in ("left", "justify"):
-                blk.style.align = "right"
-            elif blk.style.align == "center":
-                pass  # centered text has no side to mirror
-    if rtl_target:
-        for page in ir.pages:
-            page.runtime_warnings = page.runtime_warnings or []
+        _apply_paragraph_direction_page(page, rtl_target)
     return None

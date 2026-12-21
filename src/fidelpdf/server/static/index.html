@@ -95,6 +95,9 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .dst-box:hover{border-color:rgba(99,102,241,.85);box-shadow:0 0 0 1px rgba(99,102,241,.25)}
 .dst-box.selected{border-color:#818cf8;box-shadow:0 0 0 2px rgba(129,140,248,.35)}
 .dst-box.warn::after{content:"";position:absolute;right:1px;top:1px;width:5px;height:5px;border-radius:50%;background:rgba(251,191,36,.85);pointer-events:none}
+.dst-box.compressed:not(.warn)::after{content:"";position:absolute;right:1px;top:1px;width:5px;height:5px;border-radius:50%;background:rgba(56,189,248,.9);pointer-events:none}
+#insOriginRow{margin-top:4px;padding:7px 9px;border:1px dashed rgba(56,189,248,.35);border-radius:8px;background:rgba(15,23,42,.55);font-size:11px;color:#cbd5e1}
+#insOriginText{margin-top:4px;white-space:pre-wrap;word-break:break-word;color:#94a3b8;max-height:72px;overflow:auto}
 .show-boxes .dst-box.warn,.dst-box.warn:hover,.dst-box.warn.selected{border-color:rgba(251,191,36,.8)}
 .dst-box.locked{cursor:default}
 .dst-text-preview{position:absolute;inset:0;white-space:pre-wrap;overflow:hidden;pointer-events:none;color:#0f172a}
@@ -266,6 +269,10 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
   <div class="ins-col">
     <div class="ins-label"><span>译文内容（可直接编辑，Cmd/Ctrl+Enter 应用）</span><button class="secondary" onclick="applyInspectorText()">应用文本</button></div>
     <textarea id="insText"></textarea>
+    <div id="insOriginRow" style="display:none">
+      <div class="ins-label"><span>压缩前原译文</span><button class="secondary" style="height:24px;padding:0 8px;font-size:11px" onclick="restoreOriginTranslation()">还原原译</button></div>
+      <div id="insOriginText"></div>
+    </div>
   </div>
   <div class="ins-tools">
     <div class="tgroup">
@@ -905,7 +912,7 @@ function drawPageOverlay(p) {
 
     const db = document.createElement("div");
     const hasWarn = (b.warnings && b.warnings.length > 0) || (b.typeset_result && b.typeset_result.warning);
-    db.className = "dst-box" + (hasWarn && !b.locked ? " warn" : "") + (b.locked ? " locked" : "") + (selectedBlock && selectedBlock.id === b.id ? " selected" : "");
+    db.className = "dst-box" + (hasWarn && !b.locked ? " warn" : "") + (b.llm_compressed && !b.locked ? " compressed" : "") + (b.locked ? " locked" : "") + (selectedBlock && selectedBlock.id === b.id ? " selected" : "");
     db.dataset.blockId = b.id;
     db.style.left = (b.layout_bbox[0] * viewScale) + "px"; db.style.top = (b.layout_bbox[1] * viewScale) + "px";
     const wPx = (b.layout_bbox[2] - b.layout_bbox[0]) * viewScale;
@@ -1027,9 +1034,19 @@ function syncInspector(b) {
   ins.classList.add("open");
   const fitted = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
   document.getElementById("insId").textContent = b.id + (b.locked ? " [已锁定]" : "");
-  document.getElementById("insMeta").textContent = `${fitted}pt · ${b.style.align}` + ((b.typeset_result && b.typeset_result.warning) ? " · ⚠溢出" : "");
+  const bWarns = b.warnings || [];
+  let meta = `${fitted}pt · ${b.style.align}`;
+  if (b.typeset_result && b.typeset_result.warning) meta += " · ⚠溢出";
+  if (b.llm_compressed) meta += " · ✂已自动精简";
+  if (bWarns.includes("WARN_TERM_MISS")) meta += " · ⚠术语未命中";
+  if (bWarns.includes("WARN_TRANSLATE_FALLBACK")) meta += " · ⚠回退原文";
+  document.getElementById("insMeta").textContent = meta;
   document.getElementById("insSrc").textContent = expandTokenText(b, b.src_text || "");
   document.getElementById("insText").value = b.dst_text ?? b.src_text ?? "";
+  const originRow = document.getElementById("insOriginRow");
+  const showOrigin = Boolean(b.llm_compressed && b.dst_text_origin && b.dst_text_origin !== b.dst_text);
+  originRow.style.display = showOrigin ? "block" : "none";
+  if (showOrigin) document.getElementById("insOriginText").textContent = b.dst_text_origin;
 }
 
 function selectBlock(b) {
@@ -1104,6 +1121,11 @@ document.getElementById("insText").addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); applyInspectorText(); }
 });
 async function applyInspectorText() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, dst_text: document.getElementById("insText").value }]); }
+async function restoreOriginTranslation() {
+  if (!selectedBlock || !selectedBlock.dst_text_origin) return;
+  document.getElementById("insText").value = selectedBlock.dst_text_origin;
+  await applyInspectorText();
+}
 async function adjustFont(delta) {
   if (!selectedBlock) return;
   const cur = selectedBlock.typeset_result ? selectedBlock.typeset_result.fitted_font_size : selectedBlock.style.font_size;

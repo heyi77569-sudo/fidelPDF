@@ -686,6 +686,11 @@ class FidelPDFEngine:
                     await asyncio.gather(*(_shorten_group(grp) for grp in unique_groups))
                     for p_idx in sorted(touched_pages):
                         typeset_page_with_layout(ir.pages[p_idx])
+                        if on_event:
+                            on_event(
+                                "page_ready",
+                                {"page_index": p_idx, "lang": target_lang, "page": serialize_page_for_ui(ir.pages[p_idx])},
+                            )
 
             get_usage = getattr(provider, "get_usage_summary", None)
             if callable(get_usage):
