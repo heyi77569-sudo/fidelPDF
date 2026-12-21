@@ -471,6 +471,20 @@ class FidelPDFEngine:
             on_event("stage_changed", {"stage": "pass5_clean_base"})
         run_pass5_clean_base(ws.source_ref_path, ws.shared_clean_base_path, pages_ir)
 
+        pdf_info: dict[str, str] = {}
+        try:
+            with pikepdf.open(ws.source_ref_path) as info_pdf:
+                di = info_pdf.docinfo
+                if di:
+                    for key in ("Title", "Subject", "Keywords", "Author"):
+                        val = di.get(f"/{key}")
+                        if val is not None:
+                            s = str(val).strip()
+                            if s:
+                                pdf_info[key] = s
+        except Exception:
+            pass
+
         base_ir = IRDocument(
             schema_version="1.2",
             ir_kind="base_template",
@@ -483,6 +497,7 @@ class FidelPDFEngine:
                 target_lang=None,
                 preset=preset,
                 page_count=page_count,
+                pdf_info=pdf_info,
                 preflight=doc_preflight,
             ),
             outlines=outlines,
@@ -661,6 +676,7 @@ class FidelPDFEngine:
                                     box_h=bh_v,
                                     font_size=fit_fs,
                                     glossary=ir.doc_meta.glossary,
+                                    do_not_translate=ir.doc_meta.do_not_translate,
                                     tm_store=tm_store,
                                     cache_mode=eff_cache_mode,
                                     stats=stats,
@@ -843,16 +859,33 @@ class FidelPDFEngine:
     ) -> dict[str, Any]:
         ws = JobWorkspace(workspace_dir)
         ir = ws.load_lang_ir(target_lang)
-        for page in ir.pages:
-            for blk in page.blocks:
-                if blk.id == block_id:
-                    new_dst = await retranslate_block_text(provider, ir, blk.src_text, instruction=instruction)
-                    blk.dst_text = new_dst
-                    blk.user_edited = True
-                    typeset_page_with_layout(page)
-                    ir.ir_revision += 1
-                    ws.save_lang_ir(target_lang, ir)
-                    return {"ir_revision": ir.ir_revision, "block": blk.model_dump(exclude=_UI_BLOCK_EXCLUDE)}
+        tx_cfg = TranslationConfig.from_env()
+        tm_store = TranslationMemoryStore(tx_cfg.tm_path) if tx_cfg.tm_path is not None else None
+        try:
+            for page in ir.pages:
+                for blk in page.blocks:
+                    if blk.id == block_id:
+                        new_dst = await retranslate_block_text(
+                            provider,
+                            ir,
+                            blk.src_text,
+                            instruction=instruction,
+                            protected_tokens=blk.protected_tokens,
+                            tm_store=tm_store,
+                            block_id=blk.id,
+                            block_role=blk.block_type,
+                        )
+                        blk.dst_text = new_dst
+                        blk.user_edited = True
+                        if new_dst and new_dst.strip() != (blk.src_text or "").strip():
+                            blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
+                        typeset_page_with_layout(page)
+                        ir.ir_revision += 1
+                        ws.save_lang_ir(target_lang, ir)
+                        return {"ir_revision": ir.ir_revision, "block": blk.model_dump(exclude=_UI_BLOCK_EXCLUDE)}
+        finally:
+            if tm_store is not None:
+                tm_store.close()
         raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Block {block_id} not found", 404)
 
     async def retranslate_page_async(
@@ -878,8 +911,16 @@ class FidelPDFEngine:
         for blk in page.blocks:
             blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
 
-        max_conc = getattr(getattr(provider, "config", None), "max_concurrency", 8)
-        await retranslate_page_blocks(ir, page, provider, instruction=instruction, max_concurrency=max_conc)
+        tx_cfg = TranslationConfig.from_env()
+        tm_store = TranslationMemoryStore(tx_cfg.tm_path) if tx_cfg.tm_path is not None else None
+        try:
+            max_conc = getattr(getattr(provider, "config", None), "max_concurrency", 8)
+            await retranslate_page_blocks(
+                ir, page, provider, instruction=instruction, max_concurrency=max_conc, tm_store=tm_store
+            )
+        finally:
+            if tm_store is not None:
+                tm_store.close()
 
         typeset_page_with_layout(page)
         ir.ir_revision += 1

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import pikepdf
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_raw
 from pydantic import BaseModel, Field
 
-from fidelpdf.errors import WARN_OVERFLOW, WARN_TRANSLATE_FALLBACK
+from fidelpdf.errors import WARN_OVERFLOW, WARN_TERM_MISS, WARN_TRANSLATE_FALLBACK
 from fidelpdf.fonts.resolver import resolve_font
 from fidelpdf.geometry import pdf_to_visual_bbox
 from fidelpdf.ir.schema import IRDocument, PageIR
@@ -44,6 +44,8 @@ class PageQAMetrics(BaseModel):
     ghost_underscore_blocks: int = 0
     locked_translatable_blocks: int = 0
     duplicate_block_ids: int = 0
+    term_miss_blocks: int = 0
+    compressed_blocks: int = 0
     erased_rule_ratio: float = 0.0
     scan_luma_drift: float = 0.0
 
@@ -69,6 +71,8 @@ class DocQAReport(BaseModel):
     total_ghost_underscore_blocks: int = 0
     total_locked_translatable_blocks: int = 0
     total_duplicate_block_ids: int = 0
+    total_term_miss_blocks: int = 0
+    total_compressed_blocks: int = 0
     max_erased_rule_ratio: float = 0.0
     max_scan_luma_drift: float = 0.0
     # 源稿**自身**就有的缺陷。真实语料里有排版本就重叠的原件
@@ -91,6 +95,8 @@ class DocQAReport(BaseModel):
     parse_seconds: float = 0.0
     parse_sec_per_page: float = 0.0
     passed: bool = True
+    verdict: Literal["deliverable", "needs_review", "failed"] = "deliverable"
+    review_blocks: list[str] = Field(default_factory=list)
     pages: list[PageQAMetrics] = Field(default_factory=list)
 
 
@@ -496,6 +502,8 @@ def evaluate_rendered_pdf(
         gu_cnt = _count_ghost_underscore_blocks(p)
         lt_cnt = _count_locked_translatable_blocks(p)
         dup_cnt = _count_duplicate_block_ids(p)
+        tm_cnt = sum(1 for b in unlocked if WARN_TERM_MISS in (b.warnings or []))
+        comp_cnt = sum(1 for b in unlocked if bool(getattr(b, "llm_compressed", False)))
         er_ratio, l_drift = ocr_fidelity.get(p.page_index, (0.0, 0.0))
         metrics.append(
             PageQAMetrics(
@@ -518,6 +526,8 @@ def evaluate_rendered_pdf(
                 ghost_underscore_blocks=gu_cnt,
                 locked_translatable_blocks=lt_cnt,
                 duplicate_block_ids=dup_cnt,
+                term_miss_blocks=tm_cnt,
+                compressed_blocks=comp_cnt,
                 erased_rule_ratio=er_ratio,
                 scan_luma_drift=l_drift,
             )
@@ -538,8 +548,30 @@ def evaluate_rendered_pdf(
     tot_gu = sum(m.ghost_underscore_blocks for m in metrics)
     tot_lt = sum(m.locked_translatable_blocks for m in metrics)
     tot_dup = sum(m.duplicate_block_ids for m in metrics)
+    tot_ov = sum(m.overflow_blocks for m in metrics)
+    tot_tm = sum(m.term_miss_blocks for m in metrics)
+    tot_comp = sum(m.compressed_blocks for m in metrics)
     max_er = max((m.erased_rule_ratio for m in metrics), default=0.0)
     max_ld = max((m.scan_luma_drift for m in metrics), default=0.0)
+
+    review_blocks: list[str] = []
+    seen_rb: set[str] = set()
+    for p in eval_pages:
+        for b in p.blocks:
+            if b.locked:
+                continue
+            tr = b.typeset_result
+            warns = b.warnings or []
+            needs_rb = (
+                WARN_OVERFLOW in warns
+                or WARN_TERM_MISS in warns
+                or bool(getattr(b, "llm_compressed", False))
+                or (tr is not None and tr.warning == WARN_OVERFLOW)
+                or (tr is not None and b.style.font_size > 0 and tr.fitted_font_size < b.style.font_size * 0.60)
+            )
+            if needs_rb and b.id not in seen_rb:
+                seen_rb.add(b.id)
+                review_blocks.append(b.id)
 
     # Global type-scale telemetry: within-group size variance must be 0 by construction.
     group_sizes: dict[str, list[float]] = {}
@@ -572,6 +604,23 @@ def evaluate_rendered_pdf(
             elif tr.escape == "overflow":
                 escape_overflow += 1
 
+    hard_passed = (
+        tot_ghosts == 0
+        and tot_fb == 0
+        and tot_oob == 0
+        and tot_ren == 0
+        and tot_tofu == 0
+        and tot_inv == 0
+        and tot_dup == 0
+        and tot_ws == 0
+        and all(m.ink_stalled_blocks == 0 for m in metrics)
+    )
+    verdict: Literal["deliverable", "needs_review", "failed"] = (
+        "failed"
+        if not hard_passed
+        else ("needs_review" if (tot_ov > 0 or min_scale_all < 0.60 or tot_tm > 0 or tot_comp > 0) else "deliverable")
+    )
+
     src_bytes = _file_size_bytes(source_pdf)
     out_bytes = _file_size_bytes(output_pdf)
     return DocQAReport(
@@ -583,7 +632,7 @@ def evaluate_rendered_pdf(
         total_layout_overlaps=sum(m.layout_box_overlaps for m in metrics),
         total_rendered_collisions=tot_ren,
         total_width_oob=tot_oob,
-        total_overflow_blocks=sum(m.overflow_blocks for m in metrics),
+        total_overflow_blocks=tot_ov,
         total_fallback_blocks=tot_fb,
         total_ink_stalled_blocks=sum(m.ink_stalled_blocks for m in metrics),
         ink_stalled_pages=sum(1 for m in metrics if m.ink_stalled_blocks > 0),
@@ -593,6 +642,8 @@ def evaluate_rendered_pdf(
         total_ghost_underscore_blocks=tot_gu,
         total_locked_translatable_blocks=tot_lt,
         total_duplicate_block_ids=tot_dup,
+        total_term_miss_blocks=tot_tm,
+        total_compressed_blocks=tot_comp,
         max_erased_rule_ratio=round(max_er, 4),
         max_scan_luma_drift=round(max_ld, 2),
         source_rendered_collisions=src_collisions,
@@ -605,15 +656,8 @@ def evaluate_rendered_pdf(
         source_size_bytes=src_bytes,
         output_size_bytes=out_bytes,
         size_ratio=round(out_bytes / max(src_bytes, 1), 3),
-        passed=(
-            tot_ghosts == 0
-            and tot_fb == 0
-            and tot_oob == 0
-            and tot_ren == 0
-            and tot_tofu == 0
-            and tot_inv == 0
-            and tot_dup == 0
-            and all(m.ink_stalled_blocks == 0 for m in metrics)
-        ),
+        passed=hard_passed,
+        verdict=verdict,
+        review_blocks=review_blocks,
         pages=metrics,
     )

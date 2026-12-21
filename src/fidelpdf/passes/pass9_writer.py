@@ -733,6 +733,27 @@ def _remap_annots(
     dst_page.obj["/Annots"] = pikepdf.Array(kept + copied)
 
 
+def _write_pdf_info(pdf: pikepdf.Pdf, ir: IRDocument) -> None:
+    """Write translated /Info metadata (Title/Subject/Keywords) and preserve Author."""
+    dst = ir.doc_meta.dst_pdf_info or {}
+    src = ir.doc_meta.pdf_info or {}
+    if not dst and not src:
+        return
+    try:
+        with pdf.open_metadata() as _meta:
+            pass
+    except Exception:
+        pass
+    di = pdf.docinfo
+    for k in ("Title", "Subject", "Keywords"):
+        val = (dst.get(k) or "").strip()
+        if val:
+            di[f"/{k}"] = val
+    author = (src.get("Author") or "").strip()
+    if author and f"/Author" not in di:
+        di["/Author"] = author
+
+
 def _save_pdf(
     pdf: pikepdf.Pdf,
     output_path: Path,
@@ -940,6 +961,7 @@ def run_pass9_write(
                     if idx not in keep_set:
                         del mono_pdf.pages[idx]
             _write_outlines(mono_pdf, ir.outlines, page_multiplier=1)
+            _write_pdf_info(mono_pdf, ir)
             _save_pdf(mono_pdf, out_path, encryption)
             return out_path
 
@@ -991,5 +1013,6 @@ def run_pass9_write(
             else:
                 raise ValueError(f"Unsupported export mode: {mode}")
 
+            _write_pdf_info(out_pdf, ir)
             _save_pdf(out_pdf, out_path, encryption)
             return out_path

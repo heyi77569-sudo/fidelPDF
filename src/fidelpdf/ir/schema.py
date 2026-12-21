@@ -300,6 +300,8 @@ class DocMeta(BaseModel):
     doc_summary: Optional[str] = None
     glossary: dict[str, str] = Field(default_factory=dict)
     do_not_translate: list[str] = Field(default_factory=list)
+    pdf_info: dict[str, str] = Field(default_factory=dict)
+    dst_pdf_info: dict[str, str] = Field(default_factory=dict)
     translation_stats: Optional[dict[str, Any]] = None
     preflight: DocPreflight = Field(default_factory=DocPreflight)
 

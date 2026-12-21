@@ -1365,6 +1365,114 @@ async def _translate_outlines(
             n.dst_title = n.src_title
 
 
+def _sync_outlines_with_headings(ir: IRDocument) -> None:
+    """Align bookmark titles with translated page headings when src_title matches verbatim."""
+    if not ir.outlines:
+        return
+    by_page: dict[tuple[int, str], str] = {}
+    by_global: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for page in ir.pages:
+        for blk in page.blocks:
+            if blk.locked or blk.block_type not in ("title", "paragraph", "header"):
+                continue
+            src = (blk.src_text or "").strip()
+            dst = (blk.dst_text or "").strip()
+            if not src or not dst or len(src) > 160 or dst == src or WARN_TRANSLATE_FALLBACK in (blk.warnings or []):
+                continue
+            key = re.sub(r"\s+", " ", src).casefold()
+            by_page[(page.page_index, key)] = dst
+            if key in by_global and by_global[key] != dst:
+                ambiguous.add(key)
+            else:
+                by_global[key] = dst
+
+    def _walk(nodes: list[OutlineNode]) -> None:
+        for n in nodes:
+            key = re.sub(r"\s+", " ", (n.src_title or "").strip()).casefold()
+            if key:
+                matched = by_page.get((n.target_page, key))
+                if matched is None and key not in ambiguous:
+                    matched = by_global.get(key)
+                if matched:
+                    n.dst_title = matched
+            _walk(n.children)
+
+    _walk(ir.outlines)
+
+
+async def _translate_pdf_info(
+    ir: IRDocument,
+    provider: TranslatorProvider,
+    *,
+    tm_store: Optional[TranslationMemoryStore] = None,
+    cache_mode: str = "reuse",
+) -> None:
+    """Translate PDF /Info fields (Title, Subject, Keywords), reusing page-0 headings when possible."""
+    raw_info = ir.doc_meta.pdf_info or {}
+    if not raw_info:
+        return
+    src_lang = ir.doc_meta.source_lang or "auto"
+    dst_lang = ir.doc_meta.target_lang or "en"
+    out: dict[str, str] = {}
+    uncached: dict[str, str] = {}
+    # Reuse translated page headings if /Title or /Subject matches one verbatim.
+    heading_map: dict[str, str] = {}
+    for page in ir.pages[:2]:
+        for blk in page.blocks:
+            if not blk.locked and blk.src_text and blk.dst_text and blk.dst_text != blk.src_text:
+                heading_map[re.sub(r"\s+", " ", blk.src_text.strip()).casefold()] = blk.dst_text.strip()
+    for k in ("Title", "Subject", "Keywords"):
+        val = (raw_info.get(k) or "").strip()
+        if not val:
+            continue
+        norm_v = re.sub(r"\s+", " ", val).casefold()
+        if norm_v in heading_map:
+            out[k] = heading_map[norm_v]
+        elif not is_mock_model(provider.model_name) and (not _looks_translatable(val) or is_already_target_language(val, src_lang, dst_lang)):
+            out[k] = val
+        else:
+            uncached[k] = val
+    if uncached:
+        i_key = hashlib.sha256(
+            f"{provider.model_name}|{dst_lang}|{json.dumps(uncached, ensure_ascii=False, sort_keys=True)}".encode("utf-8")
+        ).hexdigest()[:32]
+        cached = tm_store.get_aux("pdf_info", i_key) if tm_store is not None else None
+        if isinstance(cached, dict):
+            for k, v in cached.items():
+                if isinstance(v, str) and v.strip():
+                    out[k] = v.strip()
+        elif cache_mode == "replay":
+            for k, v in uncached.items():
+                out[k] = v
+        else:
+            sys_p = (
+                f"Translate these PDF metadata fields into {_target_name(ir)}. "
+                f"{_dnt_clause(' '.join(uncached.values()), ir.doc_meta.do_not_translate)} "
+                f"{_glossary_clause(' '.join(uncached.values()), ir.doc_meta.glossary)}"
+                "Return ONLY valid JSON mapping the exact same keys."
+            )
+            try:
+                raw = await _call_stage_with_backoff(
+                    provider, "pdf_info", sys_p, json.dumps(uncached, ensure_ascii=False), retries=1
+                )
+                res = _extract_json_object(raw)
+                to_cache: dict[str, str] = {}
+                for k, v in uncached.items():
+                    cand = res.get(k)
+                    if isinstance(cand, str) and cand.strip():
+                        out[k] = cand.strip()
+                        to_cache[k] = cand.strip()
+                    else:
+                        out[k] = v
+                if tm_store is not None and to_cache:
+                    tm_store.put_aux("pdf_info", i_key, provider.model_name, dst_lang, to_cache)
+            except Exception:
+                for k, v in uncached.items():
+                    out[k] = v
+    ir.doc_meta.dst_pdf_info = out
+
+
 def _estimate_char_budget(blk: Any, target_lang: Optional[str]) -> Optional[int]:
     """Estimate character budget for tight containers (table cells, titles, headers/footers, single-line)."""
     src = (getattr(blk, "src_text", "") or "").strip()
@@ -1393,6 +1501,38 @@ def _estimate_char_budget(blk: Any, target_lang: Optional[str]) -> Optional[int]
     return max(raw_cap, 4 if role == "table_cell" else 8)
 
 
+def _is_over_abbreviated(
+    src_text: str,
+    dst_text: str,
+    cand: str,
+    target_lang: str,
+    max_chars: int,
+) -> bool:
+    """Reject cryptic mid-word dot truncations (e.g. 'Безопасн.') or extreme loss relative to source."""
+    src_c = _KEEP_ANY_RE.sub("", src_text or "").strip()
+    dst_c = _KEEP_ANY_RE.sub("", dst_text or "").strip()
+    cand_c = _KEEP_ANY_RE.sub("", cand or "").strip()
+    if not cand_c:
+        return True
+    # Cryptic single-word dot truncation (e.g. "Safe handling" -> "Безопасн.").
+    if (
+        max_chars >= 10
+        and len(cand_c.split()) == 1
+        and cand_c.endswith(".")
+        and not src_c.endswith(".")
+        and len(src_c.split()) >= 2
+        and len(cand_c) < len(dst_c) * 0.65
+    ):
+        return True
+    # Floor relative to *source* length (not bloated dst_text so stripping filler stays legal).
+    if is_cjk_target(target_lang):
+        if len(src_c) >= 16 and len(cand_c) < 2:
+            return True
+    elif max_chars >= 10 and len(src_c) >= 12 and len(cand_c) < max(4, int(len(src_c) * 0.35)):
+        return True
+    return False
+
+
 async def shorten_text_with_llm(
     provider: TranslatorProvider,
     src_text: str,
@@ -1405,11 +1545,12 @@ async def shorten_text_with_llm(
     box_h: Optional[float] = None,
     font_size: Optional[float] = None,
     glossary: Optional[dict[str, str]] = None,
+    do_not_translate: Optional[list[str]] = None,
     tm_store: Optional[TranslationMemoryStore] = None,
     cache_mode: str = "reuse",
     stats: Optional[CacheStats] = None,
 ) -> str:
-    """Tier-4 overflow shortening while preserving every {{KEEP_n}} token and glossary term."""
+    """Tier-4 overflow shortening while preserving every {{KEEP_n}} token, glossary term, and readability."""
     g_h = block_glossary_hash(src_text, glossary, matcher=_contains_term)
     b_b = budget_bucket(max_chars)
     s_key = hashlib.sha256(
@@ -1420,9 +1561,19 @@ async def shorten_text_with_llm(
         if isinstance(cached, dict) and isinstance(cached.get("text"), str):
             cand_c = strip_unknown_keep_tokens(cached["text"], src_text)
             ok_c, norm_c, _ = validate_translation_detail(
-                src_text, cand_c, protected_tokens=protected_tokens, glossary=glossary, target_lang=target_lang
+                src_text,
+                cand_c,
+                protected_tokens=protected_tokens,
+                glossary=glossary,
+                target_lang=target_lang,
+                do_not_translate=do_not_translate,
             )
-            if ok_c and norm_c and len(norm_c) < len(dst_text):
+            if (
+                ok_c
+                and norm_c
+                and len(norm_c) < len(dst_text)
+                and not _is_over_abbreviated(src_text, dst_text, norm_c, target_lang, max_chars)
+            ):
                 if stats is not None:
                     stats.shorten_cached += 1
                 return norm_c
@@ -1441,12 +1592,14 @@ async def shorten_text_with_llm(
         else ""
     )
     glossary_clause = _glossary_clause(src_text, glossary)
+    dnt_clause = _dnt_clause(src_text, do_not_translate)
     sys_p = (
         f"Shorten this {target_language_name(target_lang)} text so it fits within {max_chars} characters. "
-        f"{box_clause}{keep_clause} {glossary_clause}"
+        f"{box_clause}{keep_clause} {dnt_clause} {glossary_clause}"
         f"Keep it in {target_language_name(target_lang)}; do not switch language. "
         "Do not add or remove facts, names, numbers, or units. Keep entity names and product "
-        "model codes exactly as written. Return ONLY the shortened text."
+        "model codes exactly as written. Never truncate words mid-word into cryptic dot-abbreviations "
+        "(e.g. 'Saf.' or 'Безопасн.'). Return ONLY the shortened text."
     )
     usr_p = f"SOURCE: {src_text}\nTEXT: {dst_text}"
     try:
@@ -1455,9 +1608,19 @@ async def shorten_text_with_llm(
         cand = await _call_stage_with_backoff(provider, "shorten", sys_p, usr_p, retries=2)
         cand = strip_unknown_keep_tokens(cand.strip().strip('"'), src_text)
         ok, norm, _ = validate_translation_detail(
-            src_text, cand, protected_tokens=protected_tokens, glossary=glossary, target_lang=target_lang
+            src_text,
+            cand,
+            protected_tokens=protected_tokens,
+            glossary=glossary,
+            target_lang=target_lang,
+            do_not_translate=do_not_translate,
         )
-        if ok and norm and len(norm) < len(dst_text):
+        if (
+            ok
+            and norm
+            and len(norm) < len(dst_text)
+            and not _is_over_abbreviated(src_text, dst_text, norm, target_lang, max_chars)
+        ):
             if tm_store is not None:
                 tm_store.put_aux("shorten", s_key, provider.model_name, target_lang, {"text": norm})
             return norm
@@ -1466,12 +1629,53 @@ async def shorten_text_with_llm(
         return dst_text
 
 
+def _writeback_retranslated_tm(
+    tm_store: Optional[TranslationMemoryStore],
+    provider: TranslatorProvider,
+    ir: IRDocument,
+    src_text: str,
+    dst_text: str,
+    *,
+    has_spans: bool = False,
+    instruction: str = "",
+) -> None:
+    if tm_store is None or instruction or is_mock_model(provider.model_name):
+        return
+    src_lang = ir.doc_meta.source_lang or "auto"
+    dst_lang = ir.doc_meta.target_lang or "en"
+    preset = ir.doc_meta.preset or "general"
+    g_hash = block_glossary_hash(src_text, ir.doc_meta.glossary, matcher=_contains_term)
+    exact_key = TranslationMemoryStore.make_exact_key(
+        PROMPT_REV, provider.model_name, src_lang, dst_lang, preset, g_hash, "none", has_spans, src_text
+    )
+    tm_store.put_block(
+        exact_key=exact_key,
+        model=provider.model_name,
+        src_lang=src_lang,
+        dst_lang=dst_lang,
+        preset=preset,
+        prompt_rev=PROMPT_REV,
+        b_bucket="none",
+        has_spans=has_spans,
+        block_g_hash=g_hash,
+        src_text=src_text,
+        dst_text=dst_text,
+    )
+
+
 async def retranslate_block_text(
     provider: TranslatorProvider,
     ir: IRDocument,
     src_text: str,
     instruction: str = "",
+    *,
+    protected_tokens: Optional[dict[str, Any]] = None,
+    tm_store: Optional[TranslationMemoryStore] = None,
+    block_id: str = "b",
+    block_role: Optional[str] = None,
 ) -> str:
+    """Retranslate one block with validation, up to 2 targeted retries, and clean TM writeback."""
+    key = block_id or "b"
     keep_clause = (
         "Preserve ALL {{KEEP_n}} placeholders and numbers verbatim."
         if "{{" in (src_text or "")
@@ -1483,18 +1687,76 @@ async def retranslate_block_text(
         f"{_PRESET_INSTRUCTIONS.get((ir.doc_meta.preset or 'general').strip().lower(), '')} "
         f"{_dnt_clause(src_text, ir.doc_meta.do_not_translate)} "
         f"{_glossary_clause(src_text, ir.doc_meta.glossary)}"
-        f"{keep_clause} Return ONLY JSON {{\"b\": \"...\"}}."
+        f"{keep_clause} Return ONLY JSON {{\"{key}\": \"...\"}}."
     )
     if instruction:
         sys_p += f" Style instruction: {instruction}."
     raw = await _call_with_backoff(
-        lambda: provider.complete(sys_p, json.dumps({"b": src_text}, ensure_ascii=False)),
+        lambda: provider.complete(sys_p, json.dumps({key: src_text}, ensure_ascii=False)),
         retries=2,
     )
     parsed = _extract_json_object(raw)
-    cand = strip_unknown_keep_tokens(parsed.get("b", src_text), src_text)
-    ok, norm = validate_translation(src_text, cand, glossary=ir.doc_meta.glossary)
-    return norm if ok else cand
+    cand = strip_unknown_keep_tokens(str(parsed.get(key, parsed.get("b", ""))), src_text) if parsed else ""
+    ok, norm, reason = (
+        validate_translation_detail(
+            src_text,
+            cand,
+            protected_tokens=protected_tokens,
+            glossary=ir.doc_meta.glossary,
+            target_lang=ir.doc_meta.target_lang,
+            do_not_translate=ir.doc_meta.do_not_translate,
+        )
+        if cand
+        else (False, "", "missing block ID in JSON output")
+    )
+    for _ in range(2):
+        if ok:
+            break
+        retry_sys = _build_retry_system_prompt(
+            _target_name(ir),
+            key,
+            src_text,
+            has_tags=False,
+            bud=None,
+            glossary=ir.doc_meta.glossary,
+            cand=cand or None,
+            reason=reason,
+            target_lang=ir.doc_meta.target_lang,
+            preset=ir.doc_meta.preset or "general",
+            doc_summary=ir.doc_meta.doc_summary,
+            do_not_translate=ir.doc_meta.do_not_translate,
+            block_role=block_role,
+        )
+        if instruction:
+            retry_sys += f" Style instruction: {instruction}."
+        try:
+            r_raw = await _call_with_backoff(
+                lambda: provider.complete(retry_sys, json.dumps({key: src_text}, ensure_ascii=False)),
+                retries=1,
+            )
+            r_parsed = _extract_json_object(r_raw)
+            r_cand = strip_unknown_keep_tokens(str(r_parsed.get(key, r_parsed.get("b", ""))), src_text) if r_parsed else ""
+            if r_cand:
+                ok, norm, reason = validate_translation_detail(
+                    src_text,
+                    r_cand,
+                    protected_tokens=protected_tokens,
+                    glossary=ir.doc_meta.glossary,
+                    target_lang=ir.doc_meta.target_lang,
+                    do_not_translate=ir.doc_meta.do_not_translate,
+                )
+                cand = r_cand
+        except Exception:
+            break
+    if ok and norm:
+        _writeback_retranslated_tm(tm_store, provider, ir, src_text, norm, has_spans=False, instruction=instruction)
+        return norm
+    has_keeps = all(k in (norm or "") for k in re.findall(r"\{\{KEEP_\d+\}\}", src_text or ""))
+    if norm and norm.strip() != (src_text or "").strip() and has_keeps and reason.startswith(
+        ("missing numeric value", "missing glossary term", "missing protected brand/model term")
+    ):
+        return norm
+    return src_text
 
 
 async def retranslate_page_blocks(
@@ -1503,13 +1765,14 @@ async def retranslate_page_blocks(
     provider: TranslatorProvider,
     instruction: str = "",
     max_concurrency: int = 8,
+    *,
+    tm_store: Optional[TranslationMemoryStore] = None,
 ) -> None:
     """Concurrently re-translate every unlocked, non-empty block of a single page.
 
     Deliberately bypasses the on-disk cache: the whole point of a single-page retry is to
-    escape a previously cached failure. Glossary, ``{{KEEP_n}}`` and numeric equivalence are
-    still enforced; any per-block exception degrades to the source text plus a fallback
-    warning instead of aborting the whole page.
+    escape a previously cached failure. Failed validations get one targeted retry before
+    falling back; clean translations are written back to ``tm_store``.
     """
     targets = [
         blk
@@ -1539,11 +1802,12 @@ async def retranslate_page_blocks(
 
     async def _one(blk: Any) -> None:
         tagged = wrap_inline_span_tags(blk)
+        has_sp = tagged != blk.src_text
         async with sem:
             try:
                 raw = await _call_with_backoff(
                     lambda: provider.complete(
-                        _sys_prompt(blk.src_text, with_tags=tagged != blk.src_text),
+                        _sys_prompt(blk.src_text, with_tags=has_sp),
                         json.dumps({blk.id: tagged}, ensure_ascii=False),
                     ),
                     retries=2,
@@ -1569,19 +1833,60 @@ async def retranslate_page_blocks(
             if cand is not None
             else (False, "", "missing block ID in JSON output")
         )
-        # A missed glossary term is a quality defect, not a reason to print the source
-        # language: soft-accept it and surface WARN_TERM_MISS (same contract as Pass 6b).
+        if not ok:
+            retry_sys = _build_retry_system_prompt(
+                _target_name(ir),
+                blk.id,
+                blk.src_text,
+                has_tags=has_sp,
+                bud=None,
+                glossary=ir.doc_meta.glossary,
+                cand=cand,
+                reason=reason,
+                target_lang=ir.doc_meta.target_lang,
+                preset=ir.doc_meta.preset or "general",
+                doc_summary=ir.doc_meta.doc_summary,
+                do_not_translate=ir.doc_meta.do_not_translate,
+                block_role=blk.block_type,
+            )
+            if instruction:
+                retry_sys += f" Style instruction: {instruction}."
+            async with sem:
+                try:
+                    r_raw = await _call_with_backoff(
+                        lambda: provider.complete(retry_sys, json.dumps({blk.id: tagged}, ensure_ascii=False)),
+                        retries=1,
+                    )
+                    r_cand = _extract_json_object(r_raw).get(blk.id)
+                    if r_cand is not None:
+                        ok, norm, reason = validate_translation_detail(
+                            blk.src_text,
+                            strip_inline_span_tags(r_cand)[0],
+                            blk.protected_tokens,
+                            glossary=ir.doc_meta.glossary,
+                            target_lang=ir.doc_meta.target_lang,
+                            do_not_translate=ir.doc_meta.do_not_translate,
+                        )
+                        cand = r_cand
+                except Exception:
+                    pass
         soft_term_ok = (
             not ok
             and bool(norm.strip())
             and norm.strip() != blk.src_text.strip()
             and all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", blk.src_text))
-            and reason.startswith("missing glossary term")
+            and reason.startswith(("missing glossary term", "missing protected brand/model term"))
         )
         if (ok or soft_term_ok) and norm:
+            raw_dst = cand or norm
             if soft_term_ok and WARN_TERM_MISS not in blk.warnings:
                 blk.warnings.append(WARN_TERM_MISS)
-            blk.dst_text = apply_span_dst_ranges(blk, cand or norm)
+            elif ok:
+                blk.warnings = [w for w in blk.warnings if w != WARN_TERM_MISS]
+                _writeback_retranslated_tm(
+                    tm_store, provider, ir, blk.src_text, raw_dst, has_spans=has_sp, instruction=instruction
+                )
+            blk.dst_text = apply_span_dst_ranges(blk, raw_dst)
             blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
         else:
             blk.dst_text = blk.src_text
@@ -1889,6 +2194,8 @@ async def run_pass6_translate(
     mock_provider = is_mock_model(model_name)
     dnt_terms = ir.doc_meta.do_not_translate or []
     doc_summary = ir.doc_meta.doc_summary
+    # Deterministic mock providers emit "[译] <source>" verbatim; bypass script-leak checks for them.
+    val_lang = None if mock_provider else dst_lang
     for gid, members in flow_groups.items():
         members.sort(key=lambda t: t[1].flow_link.part_index)
         merged_plain = " ".join(m[1].src_text for m in members)
@@ -2053,7 +2360,7 @@ async def run_pass6_translate(
                         cand_plain,
                         protected_tokens=merged_tokens,
                         glossary=ir.doc_meta.glossary,
-                        target_lang=dst_lang,
+                        target_lang=val_lang,
                         do_not_translate=dnt_terms,
                     )
                     has_all_keeps = all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", merged_plain))
@@ -2287,7 +2594,7 @@ async def run_pass6_translate(
                     strip_inline_span_tags(cand)[0],
                     b.protected_tokens,
                     glossary=ir.doc_meta.glossary,
-                    target_lang=dst_lang,
+                    target_lang=val_lang,
                     do_not_translate=dnt_terms,
                 )
                 if cand is not None
@@ -2327,7 +2634,7 @@ async def run_pass6_translate(
                             strip_inline_span_tags(r_cand)[0],
                             b.protected_tokens,
                             glossary=ir.doc_meta.glossary,
-                            target_lang=dst_lang,
+                            target_lang=val_lang,
                             do_not_translate=dnt_terms,
                         )
                         if ok and norm:
@@ -2397,6 +2704,8 @@ async def run_pass6_translate(
             _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
             if on_page_done:
                 on_page_done(p_idx)
+    _sync_outlines_with_headings(ir)
+    await _translate_pdf_info(ir, provider, tm_store=tm_store, cache_mode=eff_mode)
     cache.flush()
     get_usage = getattr(provider, "get_usage_summary", None)
     if callable(get_usage):

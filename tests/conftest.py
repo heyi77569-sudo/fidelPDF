@@ -35,6 +35,12 @@ def _dummy_image_xobj(pdf: pikepdf.Pdf, w: int = 200, h: int = 200) -> pikepdf.S
     return img
 
 
+@pytest.fixture(autouse=True)
+def _isolate_tm_cache_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent local .env FIDELPDF_TM_PATH from leaking real/stale SQLite cache into unit tests."""
+    monkeypatch.setenv("FIDELPDF_TM_PATH", "off")
+
+
 @pytest.fixture
 def make_sample_pdf(tmp_path: Path):
     def _builder(name: str = "sample.pdf") -> Path:
