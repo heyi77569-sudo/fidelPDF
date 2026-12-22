@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 import pikepdf
+from fontTools.agl import AGL2UV
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_raw
 
@@ -36,6 +37,13 @@ _AGL_BASIC_RE = re.compile(
     r"[A-Za-z]+grave|[A-Za-z]+circumflex|[A-Za-z]+dieresis|[A-Za-z]+tilde|dotlessi|Lslash|lslash|"
     r"Oslash|oslash|AE|ae|OE|oe|uni[0-9A-Fa-f]{4,6}|u[0-9A-Fa-f]{4,6})$"
 )
+
+
+def _is_known_agl_glyph(glyph_name: str) -> bool:
+    clean = glyph_name.lstrip("/")
+    if clean in AGL2UV or clean in ("apple", "notdef"):
+        return True
+    return bool(_AGL_BASIC_RE.match(glyph_name))
 
 
 def _strip_subset_prefix(name: str) -> str:
@@ -86,7 +94,7 @@ def audit_page_fonts(page: pikepdf.Page) -> dict[str, SuspectFont]:
                             non_agl = sum(
                                 1
                                 for item in diffs
-                                if isinstance(item, pikepdf.Name) and not _AGL_BASIC_RE.match(str(item))
+                                if isinstance(item, pikepdf.Name) and not _is_known_agl_glyph(str(item))
                             )
                             if non_agl >= 4:
                                 reason = "custom_differences_unmapped"
@@ -98,7 +106,7 @@ def audit_page_fonts(page: pikepdf.Page) -> dict[str, SuspectFont]:
                             non_agl = sum(
                                 1
                                 for item in diffs
-                                if isinstance(item, pikepdf.Name) and not _AGL_BASIC_RE.match(str(item))
+                                if isinstance(item, pikepdf.Name) and not _is_known_agl_glyph(str(item))
                             )
                             if non_agl >= 4:
                                 reason = "type3_custom_unmapped"

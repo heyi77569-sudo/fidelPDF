@@ -94,6 +94,18 @@
       "pages": "34,35",
       "lang": "zh",
       "tags": ["brand_guidelines", "typeface_specimen", "lorem_ipsum"]
+    },
+    {
+      "path": "corpus/02_academic_twocol/flow_duration_curves_afforestation_jhydrol_en.pdf",
+      "pages": "1",
+      "lang": "zh",
+      "tags": ["academic", "agl_differences", "affiliations_unlocked"]
+    },
+    {
+      "path": "corpus/02_academic_twocol/realtime_temporal_stereo_matching_ieee_en.pdf",
+      "pages": "1",
+      "lang": "zh",
+      "tags": ["academic_twocol", "agl_differences", "native_vector_compaction"]
     }
   ]
 }
