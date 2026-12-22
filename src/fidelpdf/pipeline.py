@@ -813,6 +813,36 @@ class FidelPDFEngine:
             if "align" in patch and patch["align"] in ("left", "center", "right", "justify"):
                 blk.style.align = patch["align"]
                 blk.user_edited = True
+            if "font_family" in patch and patch["font_family"] in ("sans", "serif", "mono"):
+                blk.style.font_family = patch["font_family"]
+                blk.user_edited = True
+            if "is_bold" in patch and patch["is_bold"] is not None:
+                blk.style.is_bold = bool(patch["is_bold"])
+                for sp in blk.spans or []:
+                    sp["is_bold"] = blk.style.is_bold
+                blk.user_edited = True
+            if "is_italic" in patch and patch["is_italic"] is not None:
+                blk.style.is_italic = bool(patch["is_italic"])
+                for sp in blk.spans or []:
+                    sp["is_italic"] = blk.style.is_italic
+                blk.user_edited = True
+            if "is_underline" in patch and patch["is_underline"] is not None:
+                blk.style.is_underline = bool(patch["is_underline"])
+                blk.user_edited = True
+            if "color_rgb" in patch and isinstance(patch["color_rgb"], list) and len(patch["color_rgb"]) >= 3:
+                rgb = [max(0, min(255, int(v))) for v in patch["color_rgb"][:3]]
+                blk.style.color_rgb = rgb
+                blk.style.color_cmyk = None
+                for sp in blk.spans or []:
+                    sp["color_rgb"] = list(rgb)
+                blk.user_edited = True
+            if "bg_color_rgb" in patch:
+                bg = patch["bg_color_rgb"]
+                if bg is None:
+                    blk.style.bg_color_rgb = None
+                elif isinstance(bg, list) and len(bg) >= 3:
+                    blk.style.bg_color_rgb = [max(0, min(255, int(v))) for v in bg[:3]]
+                blk.user_edited = True
             if patch.get("reset_auto_fit"):
                 blk.custom_font_size = False
                 blk.user_edited = False

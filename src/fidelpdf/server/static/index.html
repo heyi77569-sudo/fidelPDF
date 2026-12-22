@@ -132,20 +132,27 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .dz-file.on{color:#16a34a}
 .dz-hint{font-size:11px;color:#86868b}
 
-#warnPanel,#glossaryDrawer,#historyDrawer,#inspector{position:fixed;top:0;right:0;bottom:0;z-index:65;width:min(420px,92vw);display:flex;flex-direction:column;gap:12px;padding:20px 20px 16px;background:rgba(255,255,255,.90);border-left:1px solid var(--line);backdrop-filter: blur(22px);-webkit-backdrop-filter: blur(22px);transform:translateX(102%);transition:transform .24s cubic-bezier(.32,.72,0,1);box-shadow:-18px 0 50px rgba(0,0,0,.09);color:var(--ink)}
-#warnPanel.open,#glossaryDrawer.open,#historyDrawer.open,#inspector.open{transform:none}
+#warnPanel,#glossaryDrawer,#historyDrawer{position:fixed;top:0;right:0;bottom:0;z-index:65;width:min(420px,92vw);display:flex;flex-direction:column;gap:12px;padding:20px 20px 16px;background:rgba(255,255,255,.90);border-left:1px solid var(--line);backdrop-filter: blur(22px);-webkit-backdrop-filter: blur(22px);transform:translateX(102%);transition:transform .24s cubic-bezier(.32,.72,0,1);box-shadow:-18px 0 50px rgba(0,0,0,.09);color:var(--ink)}
+#warnPanel.open,#glossaryDrawer.open,#historyDrawer.open{transform:none}
 #warnPanel h3,#glossaryDrawer h3,#historyDrawer h3{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;font-size:15px;font-weight:700;letter-spacing:-.02em;color:var(--ink)}
 #warnList,#glossaryRows,#historyList{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px}
-#inspector{width:min(390px,94vw)}
-.ins-col{display:flex;flex-direction:column;gap:6px}
+#inspector{display:none;flex:none;position:relative;z-index:45;padding:12px 20px 14px;background:rgba(255,255,255,.94);border-top:1px solid var(--line-strong);backdrop-filter: saturate(180%) blur(20px);-webkit-backdrop-filter: saturate(180%) blur(20px);box-shadow:0 -10px 30px rgba(0,0,0,.06);color:var(--ink);max-height:230px;overflow:auto}
+#inspector.open{display:grid;grid-template-columns:minmax(260px,1.25fr) minmax(320px,1.35fr) minmax(240px,1fr);gap:14px;align-items:start}
+.ins-col{display:flex;flex-direction:column;gap:6px;min-width:0}
 .ins-label{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--muted)}
-#insSrc{max-height:120px;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#f5f5f7;font-size:12px;line-height:1.55;color:#3a3a3c}
-#insText{min-height:116px;resize:vertical;padding:10px 12px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface);color:var(--ink);font-size:12.5px;line-height:1.6;outline:none;transition:.15s ease}
+#insSrc{max-height:48px;overflow:auto;padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:#f5f5f7;font-size:11.5px;line-height:1.45;color:#3a3a3c}
+#insText{min-height:62px;max-height:104px;resize:vertical;padding:7px 10px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--ink);font-size:12px;line-height:1.5;outline:none;transition:.15s ease}
 #insText:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(0,113,227,.16)}
-.ins-tools{margin-top:auto;display:flex;flex-direction:column;gap:10px;padding-top:12px;border-top:1px solid var(--line)}
-.ins-tools .tgroup{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-.ins-tools .tgroup .tl{width:100%;font-size:10.5px;font-weight:600;letter-spacing:.04em;color:#86868b}
-.ins-tools .tgroup button{height:28px;padding:0 11px;font-size:11.5px}
+.ins-tools{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ins-tools .tgroup{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.ins-tools .tgroup .tl{font-size:10.5px;font-weight:600;color:#86868b;margin-right:2px;white-space:nowrap}
+.ins-tools .tgroup button{height:26px;padding:0 9px;font-size:11.5px}
+.ins-tools .tgroup button.active{background:var(--brand);color:#fff;font-weight:600}
+.ins-tools select,.ins-tools input[type=number],.ins-tools input[type=text]{height:26px;padding:0 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);font-size:11.5px;outline:none}
+.ins-tools input[type=number]{width:54px;text-align:center}
+.ins-tools input[type=color]{width:24px;height:24px;padding:0;border:1px solid var(--line-strong);border-radius:6px;background:transparent;cursor:pointer}
+.swatch{width:16px;height:16px;padding:0!important;min-width:16px;height:16px!important;border-radius:50%!important;border:1px solid rgba(0,0,0,.22)!important;cursor:pointer}
+#insRetranslateNote{flex:1;min-width:120px}
 
 .warn-item{display:flex;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#f5f5f7;font-size:12px;line-height:1.5;color:var(--ink)}
 .warn-item:hover{background:#ececf0;cursor:pointer}
@@ -166,7 +173,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .hist-actions{display:flex;gap:6px}
 .hist-actions .secondary{height:28px;padding:0 12px;font-size:11.5px}
 .hidden{display:none!important}
-@media (max-width:1100px){#workspaceMain{grid-template-columns:1fr;height:auto;overflow:auto}.pane{min-height:46vh}.tb-sep{display:none}}
+@media (max-width:1100px){#workspaceMain{grid-template-columns:1fr;height:auto;overflow:auto}.pane{min-height:46vh}.tb-sep{display:none}#inspector.open{grid-template-columns:1fr;max-height:42vh}}
 </style>
 <body>
 <header>
@@ -278,29 +285,53 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
   <div class="ins-col">
     <div class="ins-label"><span id="insId" style="color:var(--brand);font-weight:600">未选中</span><span id="insMeta"></span></div>
     <div id="insSrc"></div>
-  </div>
-  <div class="ins-col">
-    <div class="ins-label"><span>译文内容（可直接编辑，Cmd/Ctrl+Enter 应用）</span><button class="secondary" onclick="applyInspectorText()">应用文本</button></div>
+    <div class="ins-label"><span>译文内容（Cmd/Ctrl+Enter 应用）</span><button class="secondary" style="height:24px;padding:0 10px;font-size:11px" onclick="applyInspectorText()">应用文本</button></div>
     <textarea id="insText"></textarea>
     <div id="insOriginRow" style="display:none">
-      <div class="ins-label"><span>压缩前原译文</span><button class="secondary" style="height:24px;padding:0 8px;font-size:11px" onclick="restoreOriginTranslation()">还原原译</button></div>
+      <div class="ins-label"><span>压缩前原译文</span><button class="secondary" style="height:22px;padding:0 8px;font-size:11px" onclick="restoreOriginTranslation()">还原原译</button></div>
       <div id="insOriginText"></div>
     </div>
   </div>
   <div class="ins-tools">
     <div class="tgroup">
-      <span class="tl">字体行距</span>
+      <span class="tl">字体</span>
+      <select id="insFontFamily" onchange="setFontFamily(this.value)">
+        <option value="sans">无衬线（黑体）</option>
+        <option value="serif">衬线（宋体）</option>
+        <option value="mono">等宽字体</option>
+      </select>
       <button class="secondary" onclick="adjustFont(-0.5)">A−</button>
+      <input type="number" id="insFontSize" step="0.5" min="4" max="120" onchange="setFontSizeInput(this.value)" title="字号 (pt)" />
       <button class="secondary" onclick="adjustFont(0.5)">A+</button>
       <button class="secondary" onclick="adjustLH(-0.08)">行−</button>
       <button class="secondary" onclick="adjustLH(0.08)">行+</button>
     </div>
     <div class="tgroup">
-      <span class="tl">对齐</span>
-      <button class="secondary" onclick="setAlign('left')">左</button>
-      <button class="secondary" onclick="setAlign('center')">中</button>
-      <button class="secondary" onclick="setAlign('right')">右</button>
+      <span class="tl">样式</span>
+      <button class="secondary" id="btnBold" onclick="toggleStyleFlag('is_bold')" title="加粗"><b>B</b></button>
+      <button class="secondary" id="btnItalic" onclick="toggleStyleFlag('is_italic')" title="斜体"><i>I</i></button>
+      <button class="secondary" id="btnUnderline" onclick="toggleStyleFlag('is_underline')" title="下划线"><u>U</u></button>
+      <span class="tl" style="margin-left:6px">对齐</span>
+      <button class="secondary" id="btnAlignLeft" onclick="setAlign('left')">左</button>
+      <button class="secondary" id="btnAlignCenter" onclick="setAlign('center')">中</button>
+      <button class="secondary" id="btnAlignRight" onclick="setAlign('right')">右</button>
+      <button class="secondary" id="btnAlignJustify" onclick="setAlign('justify')">两端</button>
     </div>
+    <div class="tgroup">
+      <span class="tl">字色</span>
+      <input type="color" id="insColor" onchange="setTextColorHex(this.value)" title="文字颜色" />
+      <button class="swatch" style="background:#1d1d1f" onclick="setTextColorRgb([29,29,31])" title="黑"></button>
+      <button class="swatch" style="background:#6e6e73" onclick="setTextColorRgb([110,110,115])" title="灰"></button>
+      <button class="swatch" style="background:#0071e3" onclick="setTextColorRgb([0,113,227])" title="蓝"></button>
+      <button class="swatch" style="background:#d70015" onclick="setTextColorRgb([215,0,21])" title="红"></button>
+      <button class="swatch" style="background:#ffffff" onclick="setTextColorRgb([255,255,255])" title="白"></button>
+      <span class="tl" style="margin-left:6px">底色</span>
+      <button class="secondary" id="btnBgNone" onclick="setBgColorRgb(null)">透明</button>
+      <button class="secondary" id="btnBgWhite" onclick="setBgColorRgb([255,255,255])">白底</button>
+      <input type="color" id="insBgColor" onchange="setBgColorHex(this.value)" title="背景填充色" />
+    </div>
+  </div>
+  <div class="ins-tools">
     <div class="tgroup">
       <span class="tl">微调</span>
       <button class="secondary" onclick="nudgeBlock(-4,0,0,0)">←</button>
@@ -313,9 +344,12 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <button class="secondary" onclick="nudgeBlock(0,0,0,4)">H+</button>
     </div>
     <div class="tgroup">
-      <span class="tl">操作</span>
-      <button class="secondary" onclick="toggleLock()">锁定原文</button>
+      <input type="text" id="insRetranslateNote" placeholder="重译指令（可选，如：更简洁）" />
       <button class="primary" onclick="retranslateSelected()">AI 重译</button>
+    </div>
+    <div class="tgroup">
+      <span class="tl">操作</span>
+      <button class="secondary" id="btnLock" onclick="toggleLock()">锁定原文</button>
       <button class="secondary" onclick="resetAutoFit()">自动排版</button>
       <button class="secondary" onclick="closeInspector()">关闭</button>
     </div>
@@ -950,6 +984,9 @@ function drawPageOverlay(p) {
     txt.style.fontSize = fs + "px";
     txt.style.fontWeight = b.style.is_bold ? "700" : "400";
     txt.style.fontStyle = b.style.is_italic ? "italic" : "normal";
+    txt.style.textDecoration = b.style.is_underline ? "underline" : "none";
+    txt.style.backgroundColor = (!b.locked && b.user_edited && Array.isArray(b.style.bg_color_rgb))
+      ? `rgb(${b.style.bg_color_rgb.join(",")})` : "transparent";
     txt.style.lineHeight = String(lh || 1.15);
     txt.style.letterSpacing = (b.typeset_result && b.typeset_result.letter_spacing) ? (b.typeset_result.letter_spacing + "em") : "normal";
     const linesCount = (b.typeset_result && Array.isArray(b.typeset_result.lines) && b.typeset_result.lines.length) ? b.typeset_result.lines.length : 1;
@@ -1060,6 +1097,32 @@ function syncInspector(b) {
   const showOrigin = Boolean(b.llm_compressed && b.dst_text_origin && b.dst_text_origin !== b.dst_text);
   originRow.style.display = showOrigin ? "block" : "none";
   if (showOrigin) document.getElementById("insOriginText").textContent = b.dst_text_origin;
+  document.getElementById("insFontFamily").value = b.style.font_family || "sans";
+  document.getElementById("insFontSize").value = Number(fitted).toFixed(1);
+  document.getElementById("btnBold").classList.toggle("active", !!b.style.is_bold);
+  document.getElementById("btnItalic").classList.toggle("active", !!b.style.is_italic);
+  document.getElementById("btnUnderline").classList.toggle("active", !!b.style.is_underline);
+  const al = b.style.align || "left";
+  document.getElementById("btnAlignLeft").classList.toggle("active", al === "left");
+  document.getElementById("btnAlignCenter").classList.toggle("active", al === "center");
+  document.getElementById("btnAlignRight").classList.toggle("active", al === "right");
+  document.getElementById("btnAlignJustify").classList.toggle("active", al === "justify");
+  document.getElementById("insColor").value = rgbToHex(b.style.color_rgb || [29, 29, 31]);
+  const hasBg = Array.isArray(b.style.bg_color_rgb) && b.style.bg_color_rgb.length >= 3;
+  document.getElementById("btnBgNone").classList.toggle("active", !hasBg);
+  document.getElementById("btnBgWhite").classList.toggle("active", hasBg && b.style.bg_color_rgb.every(v => v >= 250));
+  if (hasBg) document.getElementById("insBgColor").value = rgbToHex(b.style.bg_color_rgb);
+  document.getElementById("btnLock").textContent = b.locked ? "解锁编辑" : "锁定原文";
+}
+
+function rgbToHex(rgb) {
+  return "#" + (rgb || [0, 0, 0]).slice(0, 3).map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+}
+function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  if (!m) return [29, 29, 31];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
 function selectBlock(b) {
@@ -1144,6 +1207,21 @@ async function adjustFont(delta) {
   const cur = selectedBlock.typeset_result ? selectedBlock.typeset_result.fitted_font_size : selectedBlock.style.font_size;
   await sendPatch([{ id: selectedBlock.id, font_size: Math.max(4.0, Math.round((cur + delta) * 10) / 10) }]);
 }
+async function setFontSizeInput(val) {
+  if (!selectedBlock) return;
+  const n = parseFloat(val);
+  if (!Number.isFinite(n)) return;
+  await sendPatch([{ id: selectedBlock.id, font_size: Math.max(4.0, Math.min(120.0, Math.round(n * 10) / 10)) }]);
+}
+async function setFontFamily(font_family) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, font_family }]); }
+async function toggleStyleFlag(flag) {
+  if (!selectedBlock) return;
+  await sendPatch([{ id: selectedBlock.id, [flag]: !selectedBlock.style[flag] }]);
+}
+async function setTextColorRgb(color_rgb) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, color_rgb }]); }
+async function setTextColorHex(hex) { await setTextColorRgb(hexToRgb(hex)); }
+async function setBgColorRgb(bg_color_rgb) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, bg_color_rgb }]); }
+async function setBgColorHex(hex) { await setBgColorRgb(hexToRgb(hex)); }
 async function adjustLH(delta) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, line_height: Math.max(1.0, selectedBlock.style.line_height + delta) }]); }
 async function setAlign(align) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, align }]); }
 async function toggleLock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, locked: !selectedBlock.locked }]); }
@@ -1158,9 +1236,12 @@ async function retranslateSelected() {
   if (!selectedBlock) return;
   try {
     setStatus(`AI 重译 ${selectedBlock.id}...`, "live");
+    const noteEl = document.getElementById("insRetranslateNote");
+    const customNote = noteEl ? noteEl.value.trim() : "";
+    const instruction = customNote || "concise to fit original box cleanly";
     const res = await fetch(`/api/v1/jobs/${jobId}/blocks/${selectedBlock.id}/retranslate`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lang: dstLang, instruction: "concise to fit original box cleanly" }),
+      body: JSON.stringify({ lang: dstLang, instruction }),
     });
     const data = await res.json();
     if (!res.ok) return setStatus("重译失败: " + (data.message || res.status), "err");

@@ -180,6 +180,7 @@ class BlockStyle(BaseModel):
     font_family: Literal["sans", "serif", "mono"] = "sans"
     is_bold: bool = False
     is_italic: bool = False
+    is_underline: bool = False
     font_size: float = 12.0
     color_rgb: list[int] = Field(default_factory=lambda: [0, 0, 0])
     color_cmyk: Optional[list[float]] = None

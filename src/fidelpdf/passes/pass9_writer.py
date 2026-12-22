@@ -345,6 +345,17 @@ def _build_page_overlay_bytes(
                 col_idx += 1
             continue
 
+        if blk.user_edited and blk.style.bg_color_rgb is not None and not rotated:
+            br, bg_c, bb = [max(0.0, min(1.0, float(v) / 255.0)) for v in blk.style.bg_color_rgb[:3]]
+            p0x, p0y = visual_to_pdf_point(lx0, ly0, cbox_t, rot)
+            p1x, p1y = visual_to_pdf_point(lx1, ly0, cbox_t, rot)
+            p2x, p2y = visual_to_pdf_point(lx1, ly1, cbox_t, rot)
+            p3x, p3y = visual_to_pdf_point(lx0, ly1, cbox_t, rot)
+            chunks.append(
+                f"q {_format_num(br)} {_format_num(bg_c)} {_format_num(bb)} rg "
+                f"{_format_num(p0x)} {_format_num(p0y)} m {_format_num(p1x)} {_format_num(p1y)} l "
+                f"{_format_num(p2x)} {_format_num(p2y)} l {_format_num(p3x)} {_format_num(p3y)} l h f Q\n"
+            )
         chunks.append(default_color_cmd)
         default_style = (bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3]))
         tok_offsets = _align_token_offsets(blk, tok_lines, base_text=span_text if runs else None)
@@ -458,6 +469,7 @@ def _build_page_overlay_bytes(
                     cur_vx = lx0
 
             # Walk tokens with an explicit absolute offset so style runs line up with dst_text.
+            line_start_vx = cur_vx
             tok_off = line_start_off
             for ti, tok in enumerate(line_toks):
                 if ti < len(line_offsets):
@@ -525,6 +537,16 @@ def _build_page_overlay_bytes(
                 if runs and any(rgb is not None for _t, _b, _i, rgb in segments):
                     chunks.append(default_color_cmd)
                 tok_off += len(tok)
+            if getattr(blk.style, "is_underline", False) and not rotated and (cur_vx - line_start_vx) > 0.5:
+                ur, ug, ub = [max(0.0, min(1.0, float(v) / 255.0)) for v in blk.style.color_rgb[:3]]
+                ul_w = max(0.45, fs * 0.06)
+                uy = cur_vy + 0.14 * fs
+                u0x, u0y = visual_to_pdf_point(line_start_vx, uy, cbox_t, rot)
+                u1x, u1y = visual_to_pdf_point(cur_vx, uy, cbox_t, rot)
+                chunks.append(
+                    f"q {_format_num(ur)} {_format_num(ug)} {_format_num(ub)} RG {_format_num(ul_w)} w "
+                    f"{_format_num(u0x)} {_format_num(u0y)} m {_format_num(u1x)} {_format_num(u1y)} l S Q\n"
+                )
 
     chunks.append("Q\n")
     return "".join(chunks).encode("ascii")
