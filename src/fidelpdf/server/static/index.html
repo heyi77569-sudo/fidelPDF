@@ -351,6 +351,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <span class="tl">操作</span>
       <button class="secondary" id="btnLock" onclick="toggleLock()">锁定原文</button>
       <button class="secondary" onclick="resetAutoFit()">自动排版</button>
+      <button class="secondary" id="btnRestoreInitial" onclick="restoreInitialBlock()" title="一键还原文本、样式、位置到最初翻译版本">还原最初</button>
       <button class="secondary" onclick="closeInspector()">关闭</button>
     </div>
   </div>
@@ -1168,13 +1169,32 @@ function startDragOrResize(ev, b, el, mode) {
   window.addEventListener("mouseup", onUp);
 }
 
-async function sendPatch(blocks) {
+let patchQueue = Promise.resolve();
+
+function sendPatch(blocks) {
+  const run = () => _execPatch(blocks, true);
+  patchQueue = patchQueue.then(run, run);
+  return patchQueue;
+}
+
+async function _execPatch(blocks, allowRetry) {
+  if (!jobId || !irDoc) return;
   try {
     const res = await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ir_revision: irDoc.ir_revision, blocks }),
     });
     const data = await res.json();
+    if (res.status === 409 && allowRetry) {
+      const latestRes = await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`);
+      if (latestRes.ok) {
+        const latestIr = await latestRes.json();
+        if (latestIr && typeof latestIr.ir_revision === "number") {
+          irDoc.ir_revision = latestIr.ir_revision;
+          return await _execPatch(blocks, false);
+        }
+      }
+    }
     if (!res.ok) return setStatus("保存失败: " + (data.message || res.status), "err");
     irDoc.ir_revision = data.ir_revision;
     for (const up of data.updated_pages) {
@@ -1226,6 +1246,7 @@ async function adjustLH(delta) { if (selectedBlock) await sendPatch([{ id: selec
 async function setAlign(align) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, align }]); }
 async function toggleLock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, locked: !selectedBlock.locked }]); }
 async function resetAutoFit() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, reset_auto_fit: true }]); }
+async function restoreInitialBlock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, restore_initial: true }]); }
 async function nudgeBlock(dx, dy, dw, dh) {
   if (!selectedBlock) return;
   const b = [...selectedBlock.layout_bbox];

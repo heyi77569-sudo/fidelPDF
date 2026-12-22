@@ -22,7 +22,7 @@ from fidelpdf.errors import (
     FidelPDFError,
 )
 from fidelpdf.geometry import bbox_ioa, visual_dimensions
-from fidelpdf.ir.schema import DocMeta, IRDocument, ImageBlock, PageIR
+from fidelpdf.ir.schema import BlockStyle, DocMeta, IRDocument, ImageBlock, PageIR
 from fidelpdf.ir.workspace import JobWorkspace
 from fidelpdf.langs import resolve_source_lang
 from fidelpdf.pdfium_guard import PDFIUM_LOCK
@@ -794,6 +794,42 @@ class FidelPDFEngine:
                 raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Block {bid} not found", 404)
             page, blk = block_map[bid]
             touched_pages.add(page.page_index)
+            if patch.get("restore_initial"):
+                snap = blk.initial_snapshot
+                old_lock = blk.locked
+                if isinstance(snap, dict):
+                    if "dst_text" in snap:
+                        blk.dst_text = snap["dst_text"]
+                    if isinstance(snap.get("layout_bbox"), list) and len(snap["layout_bbox"]) == 4:
+                        blk.layout_bbox = [float(v) for v in snap["layout_bbox"]]
+                    if "intent_bbox" in snap:
+                        ib = snap["intent_bbox"]
+                        blk.intent_bbox = [float(v) for v in ib] if isinstance(ib, list) and len(ib) == 4 else None
+                    if isinstance(snap.get("style"), dict):
+                        blk.style = BlockStyle.model_validate(snap["style"])
+                    if isinstance(snap.get("spans"), list):
+                        blk.spans = [dict(sp) for sp in snap["spans"]]
+                    if "locked" in snap:
+                        blk.locked = bool(snap["locked"])
+                else:
+                    blk.layout_bbox = list(blk.src_bbox)
+                    blk.intent_bbox = None
+                    blk.locked = bool(blk.base_locked)
+                    blk.style.is_underline = False
+                blk.custom_font_size = False
+                blk.user_edited = False
+                if blk.locked != old_lock:
+                    lock_changed_pages.add(page.page_index)
+                continue
+            if blk.initial_snapshot is None:
+                blk.initial_snapshot = {
+                    "dst_text": blk.dst_text,
+                    "layout_bbox": list(blk.layout_bbox),
+                    "intent_bbox": list(blk.intent_bbox) if blk.intent_bbox else None,
+                    "style": blk.style.model_dump(),
+                    "spans": [dict(sp) for sp in (blk.spans or [])],
+                    "locked": bool(blk.locked),
+                }
             if "layout_bbox" in patch and isinstance(patch["layout_bbox"], list) and len(patch["layout_bbox"]) == 4:
                 blk.layout_bbox = [float(v) for v in patch["layout_bbox"]]
                 # A manual drag is the new intent; the solver must not re-measure against
@@ -895,6 +931,15 @@ class FidelPDFEngine:
             for page in ir.pages:
                 for blk in page.blocks:
                     if blk.id == block_id:
+                        if blk.initial_snapshot is None:
+                            blk.initial_snapshot = {
+                                "dst_text": blk.dst_text,
+                                "layout_bbox": list(blk.layout_bbox),
+                                "intent_bbox": list(blk.intent_bbox) if blk.intent_bbox else None,
+                                "style": blk.style.model_dump(),
+                                "spans": [dict(sp) for sp in (blk.spans or [])],
+                                "locked": bool(blk.locked),
+                            }
                         new_dst = await retranslate_block_text(
                             provider,
                             ir,

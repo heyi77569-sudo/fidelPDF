@@ -36,6 +36,10 @@ def test_index_html_uses_bottom_dock_inspector_and_exposes_style_controls() -> N
         'id="btnBgWhite"',
         'id="insRetranslateNote"',
         'id="btnLock"',
+        'id="btnRestoreInitial"',
+        "function restoreInitialBlock()",
+        "let patchQueue = Promise.resolve();",
+        "res.status === 409 && allowRetry",
     ):
         assert token in html
 
@@ -112,3 +116,29 @@ def test_patch_ir_updates_block_styles_and_pass9_renders_underline_and_bg(tmp_pa
     # Clearing bg_color_rgb back to None works cleanly.
     eng.patch_ir(tmp_path, "zh", expected_revision=reloaded.ir_revision, block_patches=[{"id": "p0_b1", "bg_color_rgb": None}])
     assert ws.load_lang_ir("zh").pages[0].blocks[0].style.bg_color_rgb is None
+
+    # One-click restore_initial restores original text, bbox, style, and clears user_edited.
+    cur_ir = ws.load_lang_ir("zh")
+    eng.patch_ir(
+        tmp_path,
+        "zh",
+        expected_revision=cur_ir.ir_revision,
+        block_patches=[{"id": "p0_b1", "dst_text": "修改后的文本", "layout_bbox": [80.0, 120.0, 340.0, 160.0]}],
+    )
+    cur_ir2 = ws.load_lang_ir("zh")
+    eng.patch_ir(
+        tmp_path,
+        "zh",
+        expected_revision=cur_ir2.ir_revision,
+        block_patches=[{"id": "p0_b1", "restore_initial": True}],
+    )
+    restored = ws.load_lang_ir("zh").pages[0].blocks[0]
+    assert restored.dst_text == "你好世界"
+    assert restored.style.font_family == "sans"
+    assert restored.style.is_bold is False
+    assert restored.style.is_italic is False
+    assert restored.style.is_underline is False
+    assert restored.style.color_rgb == [0, 0, 0]
+    assert restored.style.bg_color_rgb is None
+    assert restored.user_edited is False
+    assert restored.custom_font_size is False

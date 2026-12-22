@@ -241,6 +241,7 @@ class BlockIR(BaseModel):
     typeset_result: Optional[TypesetResult] = None
     user_edited: bool = False
     custom_font_size: bool = False
+    initial_snapshot: Optional[dict[str, Any]] = None
     base_locked: bool = False
     locked: bool = False
     # Promoted standalone vector list bullet (erased in Pass 5, re-drawn in Pass 9 aligned with layout_bbox).
