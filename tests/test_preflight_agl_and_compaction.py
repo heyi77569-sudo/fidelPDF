@@ -9,7 +9,9 @@ import pikepdf
 import pytest
 
 from fidelpdf.errors import WARN_FONT_GARBLED_LOCKED
+from fidelpdf.ir.schema import BlockIR, BlockStyle, CharMap, PageIR, PagePreflight
 from fidelpdf.passes.pass1_preflight import audit_page_fonts
+from fidelpdf.passes.pass4_guard import apply_pass4_guard
 from fidelpdf.passes.pass7_typesetter import typeset_page
 from fidelpdf.pipeline import FidelPDFEngine
 
@@ -96,3 +98,49 @@ def test_hydrology_affiliations_unlocked_and_ieee_stereo_native_vector_compacted
             if ptr is not None:
                 prev_bot = prev_b.layout_bbox[1] + len(ptr.lines) * ptr.fitted_font_size * ptr.fitted_line_height + 1.5
                 assert (curr_b.layout_bbox[1] - prev_bot) <= 18.0
+
+
+def test_inline_math_masking_uses_exact_positions_and_never_carves_prose_words() -> None:
+    raw = "where ∆g(p, q) is the geometric distance, and s and n regulate grouping."
+    chars: list[CharMap] = []
+    math_idxs = {6, 9, 12, 46, 52}  # ∆, p, q, standalone 's', standalone 'n'
+    for idx, ch in enumerate(raw):
+        x0 = 50.0 + idx * 5.0
+        chars.append(
+            CharMap(
+                char=ch,
+                font_name="FLGMHU+CMMI10" if idx in math_idxs else "BWWEYN+NimbusRomNo9L-Regu",
+                font_size=10.0,
+                baseline_y=120.0,
+                src_bbox=[x0, 110.0, x0 + 4.5, 120.0],
+                op_index=idx,
+                stream_id="page",
+                elem_index=0,
+                code=ord(ch),
+                advance_pt=4.5,
+            )
+        )
+    blk = BlockIR(
+        id="p1_b12",
+        block_type="paragraph",
+        src_bbox=[48.0, 108.0, 450.0, 125.0],
+        layout_bbox=[48.0, 108.0, 450.0, 125.0],
+        raw_src_text=raw,
+        src_text=raw,
+        style=BlockStyle(font_size=10.0),
+    )
+    pg = PageIR(
+        page_index=1,
+        width=612.0,
+        height=792.0,
+        media_box=[0.0, 0.0, 612.0, 792.0],
+        crop_box=[0.0, 0.0, 612.0, 792.0],
+        preflight=PagePreflight(route_channel="native_vector"),
+        blocks=[blk],
+    )
+    apply_pass4_guard(pg, chars)
+    # "is" and "distance" MUST remain completely intact — never "i{{KEEP}}" or "di{{KEEP}}ta{{KEEP}}ce".
+    assert " is the geometric distance, " in blk.src_text
+    assert not any(tok.text.endswith(",") for tok in blk.protected_tokens.values())
+    assert "{{KEEP_0}}" in blk.src_text
+

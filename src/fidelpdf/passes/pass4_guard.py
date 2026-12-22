@@ -381,46 +381,54 @@ def apply_pass4_guard(
             blk.locked = True
             continue
 
-        # 1) Superscript / footnote markers first: preserve the run verbatim as a token so
-        #    the model cannot move or translate it, and Pass 9 can raise it (Ts-equivalent).
+        # 1) Superscript / footnote markers & 2) Inline math runs:
+        #    Map both against original `raw_src_text` via `_char_positions()` so we NEVER
+        #    fall back to blind `text.find()` (which could carve single letters out of prose words).
         tokens: dict[str, ProtectedToken] = {}
         keep_idx = 0
-        text = blk.raw_src_text
+        orig_text = blk.raw_src_text
+        text = orig_text
         orig_spans = [dict(sp) for sp in (blk.spans or [])]
         work_spans = [dict(sp) for sp in orig_spans]
+        pos_of = _char_positions(bchars, orig_text) if orig_text else {}
+        scheduled: list[tuple[int, int, ProtectedToken]] = []
+        claimed_ranges: list[tuple[int, int]] = []
+
+        def _overlaps_claimed(s: int, e: int) -> bool:
+            return any(not (e <= cs or s >= ce) for cs, ce in claimed_ranges)
+
         sup_runs = _superscript_runs(bchars)
-        if sup_runs and text:
-            pos_of = _char_positions(bchars, text)
-            for run, size_ratio, rise_ratio in reversed(sup_runs):
+        if sup_runs and orig_text:
+            for run, size_ratio, rise_ratio in sup_runs:
                 first = pos_of.get(id(run[0]))
                 last = pos_of.get(id(run[-1]))
                 if not first or not last:
                     continue
                 start, end = first[0], last[1]
-                if start < 0 or end <= start:
+                if start < 0 or end <= start or _overlaps_claimed(start, end):
                     continue
                 run_txt = "".join(c.char for c in run)
-                if text[start:end] != run_txt:
+                if orig_text[start:end] != run_txt:
                     continue
                 # Never carve digits out of the middle/end of a postcode or number (e.g. 400016, 350017).
                 if re.fullmatch(r"[\d,]+", run_txt) and (
-                    (start > 0 and text[start - 1].isdigit()) or (end < len(text) and text[end].isdigit())
+                    (start > 0 and orig_text[start - 1].isdigit())
+                    or (end < len(orig_text) and orig_text[end].isdigit())
                 ):
                     continue
-                key = f"{{{{KEEP_{keep_idx}}}}}"
-                tokens[key] = ProtectedToken(
-                    text=run_txt,
-                    kind="superscript",
-                    size_ratio=size_ratio,
-                    rise_ratio=rise_ratio,
-                )
-                text = text[:start] + key + text[end:]
-                if work_spans:
-                    _remap_spans_on_replace(work_spans, start, end, len(key))
-                keep_idx += 1
+                claimed_ranges.append((start, end))
+                scheduled.append((
+                    start,
+                    end,
+                    ProtectedToken(
+                        text=run_txt,
+                        kind="superscript",
+                        size_ratio=size_ratio,
+                        rise_ratio=rise_ratio,
+                    ),
+                ))
 
         # 2) Inline math extraction (runs of >=1 math-font or math-op chars inside prose)
-
         math_runs: list[list[CharMap]] = []
         cur_run: list[CharMap] = []
         for c in bchars:
@@ -434,28 +442,63 @@ def apply_pass4_guard(
             math_runs.append(cur_run)
 
         for run in math_runs:
-            run_txt = "".join(c.char for c in run).strip()
-            if not run_txt or run_txt not in text or re.fullmatch(r"[A-Za-z]{2,}", run_txt):
+            # Trim leading/trailing whitespace or ordinary punctuation glued onto math vars (e.g. "p,")
+            while run and (not run[0].char or run[0].char.isspace() or run[0].char in ",.;:()[]{}"):
+                run = run[1:]
+            while run and (not run[-1].char or run[-1].char.isspace() or run[-1].char in ",.;:()[]{}"):
+                run = run[:-1]
+            if not run:
                 continue
-            key = f"{{{{KEEP_{keep_idx}}}}}"
-            keep_idx += 1
+            run_txt = "".join(c.char for c in run).strip()
+            if not run_txt or re.fullmatch(r"[A-Za-z]{2,}", run_txt):
+                continue
+            first = pos_of.get(id(run[0]))
+            last = pos_of.get(id(run[-1]))
+            if not first or not last:
+                continue
+            start, end = first[0], last[1]
+            if start < 0 or end <= start or _overlaps_claimed(start, end):
+                continue
+            if orig_text[start:end] != run_txt:
+                continue
+            # Never carve a single ASCII letter out of an adjacent English word (e.g. "is" -> "i{{KEEP}}").
+            if re.fullmatch(r"[A-Za-z]", run_txt) and (
+                (start > 0 and orig_text[start - 1].isalpha())
+                or (end < len(orig_text) and orig_text[end].isalpha())
+            ):
+                continue
             rx0 = min(c.src_bbox[0] for c in run)
             ry0 = min(c.src_bbox[1] for c in run)
             rx1 = max(c.src_bbox[2] for c in run)
             ry1 = max(c.src_bbox[3] for c in run)
-            tokens[key] = ProtectedToken(
-                text=run_txt,
-                kind="inline_formula",
-                xobj_id=f"/Fm_{blk.id}_keep{keep_idx - 1}",
-                bbox_size=[round(max(rx1 - rx0, 4.0), 2), round(max(ry1 - ry0, 6.0), 2)],
-                baseline_offset=0.0,
-                src_op_refs=_chars_to_refs(run),
-            )
-            idx_m = text.find(run_txt)
-            if idx_m >= 0:
-                text = text[:idx_m] + key + text[idx_m + len(run_txt) :]
-                if work_spans:
-                    _remap_spans_on_replace(work_spans, idx_m, idx_m + len(run_txt), len(key))
+            claimed_ranges.append((start, end))
+            scheduled.append((
+                start,
+                end,
+                ProtectedToken(
+                    text=run_txt,
+                    kind="inline_formula",
+                    xobj_id="",
+                    bbox_size=[round(max(rx1 - rx0, 4.0), 2), round(max(ry1 - ry0, 6.0), 2)],
+                    baseline_offset=0.0,
+                    src_op_refs=_chars_to_refs(run),
+                ),
+            ))
+
+        # Assign {{KEEP_0..k}} in reading order, then apply replacements in reverse offset order.
+        scheduled.sort(key=lambda item: item[0])
+        keyed: list[tuple[int, int, str]] = []
+        for start, end, tok in scheduled:
+            key = f"{{{{KEEP_{keep_idx}}}}}"
+            if tok.kind == "inline_formula":
+                tok.xobj_id = f"/Fm_{blk.id}_keep{keep_idx}"
+            tokens[key] = tok
+            keyed.append((start, end, key))
+            keep_idx += 1
+        for start, end, key in reversed(keyed):
+            text = text[:start] + key + text[end:]
+            if work_spans:
+                _remap_spans_on_replace(work_spans, start, end, len(key))
 
         # 3) Regex hard-element masking (avoid re-matching already inserted {{KEEP_n}} placeholders)
         for kind, pat in all_rules:
