@@ -40,6 +40,9 @@ def test_index_html_uses_bottom_dock_inspector_and_exposes_style_controls() -> N
         "function restoreInitialBlock()",
         "let patchQueue = Promise.resolve();",
         "res.status === 409 && allowRetry",
+        "async function previewLocalPdf(file)",
+        "function clearLocalPreview()",
+        "previewLocalPdf(f);",
     ):
         assert token in html
 

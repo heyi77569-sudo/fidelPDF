@@ -439,6 +439,139 @@ function fmtSize(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
   return (bytes / 1024 / 1024).toFixed(2) + " MB";
 }
+let localPreviewDoc = null, localPreviewUrl = null, localPreviewToken = 0, localPreviewObserver = null;
+
+function clearLocalPreview() {
+  localPreviewToken++;
+  if (localPreviewObserver) {
+    try { localPreviewObserver.disconnect(); } catch (err) { /* ignore */ }
+    localPreviewObserver = null;
+  }
+  if (localPreviewDoc) {
+    try { localPreviewDoc.destroy(); } catch (err) { /* ignore */ }
+    localPreviewDoc = null;
+  }
+  if (localPreviewUrl) {
+    try { URL.revokeObjectURL(localPreviewUrl); } catch (err) { /* ignore */ }
+    localPreviewUrl = null;
+  }
+}
+
+async function previewLocalPdf(file) {
+  if (!file) return;
+  clearLocalPreview();
+  const token = ++localPreviewToken;
+  if (activeES) { activeES.close(); activeES = null; }
+  closeInspector();
+  resetSourceDoc();
+  jobId = null;
+  irDoc = null;
+  pagesMetaCache = [];
+  document.getElementById("btnExport").disabled = true;
+  document.getElementById("btnSwitchLang").style.display = "none";
+  dropzoneEl.classList.add("hidden");
+  leftBody.innerHTML = "";
+  rightBody.innerHTML = "";
+  rightBody.setAttribute("data-empty", "原稿已就绪，点击上方「解析并翻译」开始翻译");
+  setStatus(`正在预览 ${file.name}...`, "live");
+
+  const lib = await loadPdfJs();
+  if (token !== localPreviewToken) return;
+  if (!lib) {
+    localPreviewUrl = URL.createObjectURL(file);
+    const emb = document.createElement("embed");
+    emb.src = localPreviewUrl;
+    emb.type = "application/pdf";
+    emb.style.cssText = "width:100%;height:100%;min-height:72vh;border:0;border-radius:8px;background:#fff";
+    leftBody.appendChild(emb);
+    setStatus(`已预览 ${file.name}，点击「解析并翻译」`, "idle");
+    return;
+  }
+
+  try {
+    const buf = await file.arrayBuffer();
+    if (token !== localPreviewToken) return;
+    const docOpts = { data: new Uint8Array(buf) };
+    if (pdfjsBaseUrl) {
+      docOpts.cMapUrl = `${pdfjsBaseUrl}cmaps/`;
+      docOpts.cMapPacked = true;
+      docOpts.standardFontDataUrl = `${pdfjsBaseUrl}standard_fonts/`;
+    }
+    const doc = await lib.getDocument(docOpts).promise;
+    if (token !== localPreviewToken) {
+      try { doc.destroy(); } catch (err) { /* ignore */ }
+      return;
+    }
+    localPreviewDoc = doc;
+    const p1 = await doc.getPage(1);
+    if (token !== localPreviewToken) return;
+    const vp1 = p1.getViewport({ scale: 1.0 });
+    const availW = Math.max((leftBody.clientWidth || 520) - 40, 260);
+    const fitScale = Math.min(2.0, Math.max(0.35, availW / Math.max(vp1.width, 1)));
+
+    const renderPageCard = async (pageNum, wrap, canvas) => {
+      if (token !== localPreviewToken || !wrap.isConnected || canvas.dataset.rendered === "1") return;
+      canvas.dataset.rendered = "1";
+      try {
+        const page = pageNum === 1 ? p1 : await doc.getPage(pageNum);
+        if (token !== localPreviewToken || !wrap.isConnected) return;
+        const baseVp = page.getViewport({ scale: 1.0 });
+        const wPx = Math.round(baseVp.width * fitScale);
+        const hPx = Math.round(baseVp.height * fitScale);
+        wrap.style.width = wPx + "px";
+        wrap.style.height = hPx + "px";
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const vp = page.getViewport({ scale: fitScale * dpr });
+        canvas.width = Math.round(vp.width);
+        canvas.height = Math.round(vp.height);
+        canvas.style.width = wPx + "px";
+        canvas.style.height = hPx + "px";
+        const ctx = canvas.getContext("2d", { alpha: false });
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      } catch (err) {
+        canvas.dataset.rendered = "0";
+      }
+    };
+
+    const obs = typeof IntersectionObserver !== "undefined"
+      ? new IntersectionObserver((entries) => {
+          for (const en of entries) {
+            if (!en.isIntersecting) continue;
+            const w = en.target;
+            const pno = parseInt(w.dataset.localPage, 10);
+            const cv = w.querySelector("canvas");
+            if (pno && cv) renderPageCard(pno, w, cv);
+          }
+        }, { root: leftBody, rootMargin: "400px 0px" })
+      : null;
+    localPreviewObserver = obs;
+
+    const w0 = Math.round(vp1.width * fitScale);
+    const h0 = Math.round(vp1.height * fitScale);
+    for (let n = 1; n <= doc.numPages; n++) {
+      const wrap = document.createElement("div");
+      wrap.className = "page-wrap";
+      wrap.dataset.localPage = String(n);
+      wrap.style.width = w0 + "px";
+      wrap.style.height = h0 + "px";
+      const badge = document.createElement("span");
+      badge.className = "page-badge";
+      badge.textContent = "P" + n;
+      const cv = document.createElement("canvas");
+      cv.className = "page-canvas";
+      wrap.appendChild(badge);
+      wrap.appendChild(cv);
+      leftBody.appendChild(wrap);
+      if (n <= 3 || !obs) renderPageCard(n, wrap, cv);
+      else obs.observe(wrap);
+    }
+    setStatus(`已预览 ${file.name}（共 ${doc.numPages} 页），点击「解析并翻译」`, "idle");
+  } catch (err) {
+    if (token !== localPreviewToken) return;
+    setStatus(`已选择 ${file.name}（本地预览失败，可直接点击「解析并翻译」）`, "idle");
+  }
+}
+
 function wireFileInput() {
   const input = document.getElementById("pdfFile");
   input.addEventListener("change", () => {
@@ -454,7 +587,7 @@ function wireFileInput() {
     const nm = document.createElement("span"); nm.textContent = f.name;
     const sz = document.createElement("span"); sz.className = "fsize"; sz.textContent = fmtSize(f.size);
     dz.appendChild(nm); dz.appendChild(sz);
-    setStatus("已选择 " + f.name + "，点击「解析并翻译」", "idle");
+    previewLocalPdf(f);
   });
   const dz = document.getElementById("dzFile");
   if (dz) {
@@ -495,7 +628,7 @@ function wireFileInput() {
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) {
       dropzoneEl.classList.remove("dragover");
-      if (pagesMetaCache.length > 0) dropzoneEl.classList.add("hidden");
+      if (pagesMetaCache.length > 0 || leftBody.children.length > 0) dropzoneEl.classList.add("hidden");
     }
   });
   window.addEventListener("drop", (e) => {
@@ -505,7 +638,7 @@ function wireFileInput() {
     e.preventDefault();
     const f = [...(e.dataTransfer.files || [])].find(x => /\.pdf$/i.test(x.name));
     if (!f) {
-      if (pagesMetaCache.length > 0) dropzoneEl.classList.add("hidden");
+      if (pagesMetaCache.length > 0 || leftBody.children.length > 0) dropzoneEl.classList.add("hidden");
       return;
     }
     try {
@@ -514,7 +647,7 @@ function wireFileInput() {
       input.files = dt.files;
     } catch (err) { /* older engines: fall through to the change handler */ }
     input.dispatchEvent(new Event("change"));
-    if (pagesMetaCache.length > 0) dropzoneEl.classList.add("hidden");
+    dropzoneEl.classList.add("hidden");
   });
 }
 wireFileInput();
@@ -1540,6 +1673,7 @@ document.getElementById("btnStart").onclick = async () => {
       return;
     }
     jobId = job.job_id;
+    clearLocalPreview();
     resetSourceDoc();
     pagesMetaCache = job.pages_meta || [];
     dropzoneEl.classList.add("hidden");
@@ -1783,6 +1917,7 @@ async function deleteJob(targetId) {
 function resetToEmptyState() {
   if (activeES) { try { activeES.close(); } catch (err) { /* ignore */ } activeES = null; }
   jobId = null; irDoc = null; selectedBlock = null; pagesMetaCache = [];
+  clearLocalPreview();
   resetSourceDoc();
   leftBody.innerHTML = "";
   rightBody.innerHTML = "";
@@ -1810,6 +1945,7 @@ async function openJob(targetId, lang) {
     }
     const ir = await irRes.json();
     jobId = targetId;
+    clearLocalPreview();
     resetSourceDoc();
     dstLang = useLang;
     const sel = document.getElementById("dstLang");
