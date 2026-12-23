@@ -38,7 +38,7 @@
    - 多行 `_fits_height()` 容差收紧为 `max_h * 1.01`；非表格 CJK/假名块留 `0.98` 宽度余量。
    - `_SPAN_STYLE_CACHE` 键必须包含脚本 `(fam, bold, italic, eff_script)`；`_wrap_spans()` 传入块级 `block_script`，并在 `cjk`/`rtl` 缺对应字符时补 `\u4e2d`/`\u0627` 探测，禁止首字符 ASCII 空格缓存西文字体导致中文宽度低估 ~36% 跨栏溢出。
    - `typeset_page()` 对 `abs(abs(rotation)-90)<=1` 走 `_fit_rotated_90_block()`（交换宽高且不改 `layout_bbox`）；`pass9_writer.py` 的 `-90°` 自下而上文本原点取 `(lx0+stack_pad+fs*ascent, ly1)`。
-   - `_horizontal_clearance()` 对横向双页跨页画册（`width >= height * 1.25` 且中缝两侧有块、无跨缝正文）禁止左页块越过 `mid - 12pt`；宽正文块（`cur_w >= 140pt`）右扩上限收紧为 `max(cur_w * 1.28, cur_w + 54pt)`，强制折行防横扫空白区。
+   - `_horizontal_clearance()` 对横向双页跨页画册（`width >= height * 1.25` 且中缝两侧有块、无跨缝正文）禁止左页块越过 `mid - 12pt`；宽正文块右扩上限 `max(cur_w * 1.28, cur_w + 54pt)` **仅限横版跨页画册（`cur_w >= 140pt`）或宽多行块（`cur_w >= 0.45W` 且高 `>= 2.2*fs`）**（`FIX-055`），避免误伤高分辨率竖版单栏合同短条款右扩。
 
 5. **`pass3_layout.py` & `pass3_vision_fusion.py`（版面与视觉融合）**
    - `_detect_table_grids(..., page_size=...)` 须将超大 `<=2x2` 刀线/包装框降级为 `frame_boxes`，不建 `TableGrid`。
@@ -64,7 +64,7 @@
    - `dewarp_photo_quad()` 须满足至少 2 个角点位于画幅内侧且至少 3 条外边含暗背景（`>=25%`），防止全出血人像/插画页被误裁切并连锁触发去阴影漂白。
    - `inpaint_page_image()` 在 `bg_is_flat`（`std <= 1.5`）或 `stroke_cov >= 0.78` 时保持零模型纯色填充（保护 `test_lama_inpainter_plugin_invocation_and_telea_fallback`）；有渐变/颗粒纸面仅用 `dist > 16` 笔画掩码做局部 TELEA，配合外圈 `3px` 纸色 `ring_med`；收尾须用 `_build_external_rule_preserve_mask()` 还原延伸出框外的细横/竖表格线（不保框内填空下划线）。
    - `_merge_fill_blank_ocr_lines()` 须用 `_rule_continues_under_box()` 拦截横线贯穿文字底部的表格边框，禁止误插 `______` 或跨列合并（如 `CRI`/`2M`/`3M`）。
-   - `_estimate_fg_bg_rgb()` 须先筛离群笔画像素（`dist2 >= 400`，不足放宽至 `225`）再取前 50% 中位数，避免细体彩字退化为纯黑。
+   - `_estimate_fg_bg_rgb()` 须先筛离群笔画像素（`dist2 >= 400`，不足放宽至 `225`）再取前 50% 中位数，避免细体彩字退化为纯黑；**印章去红防染（`FIX-055`）**：当框内同时存在深灰/黑字笔画与高饱和红章像素（`R>=135` 且 `R-max(G,B)>=35`）时，`_estimate_fg_bg_rgb()` 与 `_estimate_ink_height_pt()` 均须过滤红章像素（保留纯红标题不受影响）；`_harmonize_ocr_font_sizes()` 对长正文行（`>=10` 汉字或 `>=18` 字符）放宽上吸附区间至 `1.55x`，消除微倾虚高；`_detect_centered_titles()` 跳过含冒号的 `paragraph` 键值对行（如 `乙方：...`）。
    - OCR 字号上限保持按页高自适应 `max(72.0, page_h * 0.16)`，禁止写死 `48.0pt`。
 
 7. **`src/fidelpdf/server/static/index.html`（前端画布）**
@@ -143,6 +143,7 @@
 | `FIX-052` | 12-23 | 点击译文块时右侧浮层抽屉遮挡右栏译文，且缺少字体风格、字号直输、加粗/斜体/下划线、文字色/底色、两端对齐与重译指令 | `#inspector` 沿用右侧 `position:fixed` 抽屉样式；`patch_ir`/Pass 9 未暴露 `font_family`/`is_bold`/`is_italic`/`is_underline`/`color_rgb`/`bg_color_rgb` 编辑与导出；`_page_preview_signature` 漏掉样式字段 | `schema.py`, `pipeline.py`, `pass9_writer.py`, `app.py`, `index.html`, `tests/test_inspector_dock_and_styles.py` | `#inspector` 改为 `#workspaceMain` 下方底部停靠栏（左右两栏 100% 不遮挡）；补齐 3 档字体/字号直输/B/I/U/字色+常用色点/底色（仅 `user_edited` 绘底色）/两端对齐/重译指令；`_page_preview_signature` 同步纳入样式字段 | `pytest -q`（358 passed in 58.34s）, `./scripts/gate.sh l2-only`（17 docs PASSED） |
 | `FIX-053` | 12-23 | 连续修改样式或微调时报错 `IR revision conflict: expected 73, got 74`；检查器缺少一键还原到最初版本按钮 | `sendPatch` 未做串行排队导致并发 PATCH 携带同一旧 `ir_revision`；`reset_auto_fit` 仅清标志不还原文本/样式/框体 | `schema.py`, `pipeline.py`, `index.html`, `tests/test_inspector_dock_and_styles.py` | `sendPatch` 改为 `patchQueue` 串行队列并遇 `409` 自动拉最新 IR 同步 `ir_revision` 重试一次；`BlockIR.initial_snapshot` 在首次编辑/重译前自动捕获初始状态，新增 `restore_initial` 与「还原最初」按钮一键回滚 | `pytest -q`（358 passed in 58.11s）, `./scripts/gate.sh l2-only`（17 docs PASSED） |
 | `FIX-054` | 12-23 | 选择或拖入 PDF 后原稿视图一片空白，必须等点击「解析并翻译」且后端 Pass 0–5 完成后才能看到 PDF | 文件选择事件仅更新文件名胶囊与状态文案，未在浏览器本地触发即时预览 | `index.html`, `tests/test_inspector_dock_and_styles.py` | 新增 `previewLocalPdf(file)`（本地 PDF.js 带 `cMapUrl`/`standardFontDataUrl` 渐进懒渲染，离线兜底 `<embed>`）与 `clearLocalPreview()`；解析期间保持左栏可见，就绪后无缝切换为后端任务页并销毁本地文档实例 | `test_inspector_dock_and_styles.py` + `test_e2e_render_and_api.py` + `test_true_pdf_preview.py`（19 passed in 8.39s） |
+| `FIX-055` | 12-24 | 扫描带红章合同（`job_6bf7089c1b`）长正文行字号虚高至 `27~30pt` 并居中、短条款不向右扩、`法人代表` 变 `57.4pt` 红字、`乙方` 被居中锁宽缩成小字 | OCR 长行微倾膨胀超 `1.18x` 吸附带；红章像素混入黑字框导致采红并撑高框体；`FIX-036` 绝对阈值 `140pt` 误伤高宽竖版单栏页；`_detect_centered_titles` 把 `乙方：...` 误居中 | `ocr_inpaint.py`, `pass3_layout.py`, `pass7_typesetter.py`, `app.py`, `tests/test_scanned_seal_contract_fixes.py`, `corpus/golden_manifest.json`, `corpus/golden_baseline.json` | 采色与墨高均在黑红共存时剔除红章像素（不伤纯红字）；长正文行上吸附放宽至 `1.55x`；右扩收紧仅限横版画册或宽多行块；键值对段落禁自动居中；`_PARSE_CACHE_VERSION="v7"`；样卷归档入黄金门禁（17→18 份，全指标 0） | `pytest -q`（361 passed in 58.66s）, `./scripts/gate.sh l2-only`（18 docs PASSED） |
 
 ### 已知待跟踪项
 - **已关闭（`FIX-018`）**：`sanrio_hello_kitty_design_sheet_ja_scan_67p.pdf` P22 透视误触发与人像过曝已修复（实测 67/67 页零 dewarp、零色偏）。

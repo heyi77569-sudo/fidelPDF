@@ -106,6 +106,12 @@
       "pages": "1",
       "lang": "zh",
       "tags": ["academic_twocol", "agl_differences", "native_vector_compaction"]
+    },
+    {
+      "path": "corpus/04_scanned_seal/commercial_vehicle_transport_contract_seal_zh.pdf",
+      "pages": "1,2",
+      "lang": "en",
+      "tags": ["scanned_seal", "ocr_font_harmonize", "portrait_clearance", "zh2en"]
     }
   ]
 }

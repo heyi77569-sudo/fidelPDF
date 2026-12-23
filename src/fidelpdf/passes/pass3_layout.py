@@ -1814,6 +1814,8 @@ def _detect_centered_titles(blocks: list[BlockIR], page_w: float) -> None:
         txt = (b.raw_src_text or "").strip()
         if not txt:
             continue
+        if b.block_type == "paragraph" and (":" in txt or "：" in txt):
+            continue
         fs = max(b.style.font_size, 1.0)
         is_title = b.block_type in ("title", "header") and len(txt) <= 60
         is_short_standalone = (

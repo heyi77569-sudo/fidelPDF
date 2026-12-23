@@ -702,6 +702,13 @@ def _dominant_bg_color(pixels_f32: np.ndarray) -> tuple[np.ndarray, float]:
     return bg_med.astype(np.float32), bg_frac
 
 
+def _red_seal_pixel_mask(px_rgb: np.ndarray) -> np.ndarray:
+    """Identify saturated red/magenta company-seal pixels in an Nx3 float32 RGB array."""
+    r, g, b = px_rgb[:, 0], px_rgb[:, 1], px_rgb[:, 2]
+    max_gb = np.maximum(g, b)
+    return (r >= 135.0) & ((r - max_gb) >= 35.0)
+
+
 def _estimate_fg_bg_rgb(
     rgb_arr: np.ndarray,
     x0: int,
@@ -739,6 +746,12 @@ def _estimate_fg_bg_rgb(
         lum = (bg_rgb[0] + bg_rgb[1] + bg_rgb[2]) / 3.0
         fg_rgb = (255, 255, 255) if lum < 128.0 else (0, 0, 0)
         return fg_rgb, bg_rgb
+    # If dark/neutral text strokes coexist with saturated red seal strokes, drop the red seal
+    # pixels so a company chop overlapping black text never tints the translated text red.
+    seal_mask = _red_seal_pixel_mask(core)
+    non_seal_ink = ink_mask & (~seal_mask)
+    if int(np.sum(seal_mask & ink_mask)) >= 4 and int(np.sum(non_seal_ink)) >= max(6, min_ink_lo // 2):
+        ink_mask = non_seal_ink
     ink_px = core[ink_mask]
     ink_d2 = dist2[ink_mask]
     core_cut = float(np.percentile(ink_d2, 50))
@@ -763,6 +776,11 @@ def _estimate_ink_height_pt(
     patch = rgb_arr[py0:py1, px0:px1].astype(np.float32)
     bg_med, _ = _dominant_bg_color(patch.reshape(-1, 3))
     d = np.sqrt(np.sum((patch - bg_med) ** 2, axis=2))
+    # Exclude red seal pixels when non-red text strokes are present so a stamp ring doesn't inflate height.
+    r_ch, g_ch, b_ch = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+    seal_2d = (r_ch >= 135.0) & ((r_ch - np.maximum(g_ch, b_ch)) >= 35.0)
+    if int(np.sum(seal_2d & (d > 35.0))) >= 8 and int(np.sum((~seal_2d) & (d > 35.0))) >= 12:
+        d = np.where(seal_2d, 0.0, d)
     r0, r1 = 0, patch.shape[0]
     for _ in range(2):
         if (r1 - r0) > 6 and float(np.mean(d[r0, :] > 45.0)) >= 0.65:
@@ -780,11 +798,12 @@ def _estimate_ink_height_pt(
         return fallback_h
     ink_px = float(int(ink_rows[-1]) - int(ink_rows[0]) + 1)
     ink_pt = ink_px * sy
-    return max(fallback_h * 0.60, min(fallback_h, ink_pt * 1.15))
+    min_ratio = 0.30 if int(np.sum(seal_2d & (d == 0.0))) >= 8 else 0.60
+    return max(fallback_h * min_ratio, min(fallback_h, ink_pt * 1.15))
 
 
 def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
-    """Snap body-band OCR lines to their median size to eliminate +/-1.5pt detection-box jitter."""
+    """Snap body-band OCR lines to their median size to eliminate detection-box jitter."""
     if len(ocr_lines) < 4:
         return
     med_fs = statistics.median(ln.font_size for ln in ocr_lines)
@@ -793,6 +812,14 @@ def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
         body_med = round(statistics.median(ln.font_size for ln in body), 2)
         for ln in body:
             ln.font_size = body_med
+        # Long prose lines (e.g. >=10 CJK or >=18 chars) inflated by slight scan tilt or seal overlap
+        # should also snap to body_med instead of triggering false title/center classification.
+        for ln in ocr_lines:
+            txt = (getattr(ln, "text", "") or "").strip()
+            cjk_n = sum(1 for ch in txt if "\u4e00" <= ch <= "\u9fff")
+            is_prose_len = cjk_n >= 10 or len(txt) >= 18
+            if is_prose_len and body_med * 0.80 <= ln.font_size <= body_med * 1.55:
+                ln.font_size = body_med
 
 
 def _has_signature_rule_below(rgb_arr: np.ndarray, px0: int, py0: int, px1: int, py1: int) -> bool:
