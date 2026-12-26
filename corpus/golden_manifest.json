@@ -112,6 +112,12 @@
       "pages": "1,2",
       "lang": "en",
       "tags": ["scanned_seal", "ocr_font_harmonize", "portrait_clearance", "zh2en"]
+    },
+    {
+      "path": "corpus/05_multilang_misc/spanish_bank_statement_demo_es.pdf",
+      "pages": "1",
+      "lang": "en",
+      "tags": ["bank_statement", "es2en", "cognate_date_echo"]
     }
   ]
 }

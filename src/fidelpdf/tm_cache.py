@@ -132,6 +132,8 @@ class CacheStats:
     outlines_cached: int = 0
     shorten_cached: int = 0
     shorten_llm_calls: int = 0
+    last_error: Optional[str] = None
+    circuit_broken: bool = False
     usage_by_stage: dict[str, dict[str, int]] = field(
         default_factory=lambda: {stage: _empty_stage_usage() for stage in LLM_STAGES}
     )
@@ -161,7 +163,7 @@ class CacheStats:
             stages[stage] = clean
             for k in totals:
                 totals[k] += int(clean.get(k, 0) or 0)
-        return {
+        out: dict[str, Any] = {
             "blocks_total": self.blocks_total,
             "passthrough_skipped": self.passthrough_skipped,
             "dedup_reused": self.dedup_reused,
@@ -177,6 +179,11 @@ class CacheStats:
             "usage_by_stage": stages,
             "totals": totals,
         }
+        if self.last_error:
+            out["last_error"] = self.last_error
+        if self.circuit_broken:
+            out["circuit_broken"] = True
+        return out
 
 
 class TranslationMemoryStore:

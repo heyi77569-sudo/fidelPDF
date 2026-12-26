@@ -1731,7 +1731,17 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
     setProgress(1, 1);
     document.getElementById("btnExport").disabled = false;
     unlockBtns();
-    setStatus("翻译完成，点击左右任意文本即可编辑", "done");
+    const txStats = irDoc?.doc_meta?.translation_stats || {};
+    const txFallbacks = Number(txStats.llm_fallbacks || 0);
+    const txTranslated = Number(txStats.llm_translated || 0);
+    const txErr = txStats.last_error || "";
+    if (txErr && txFallbacks > 0 && txTranslated === 0) {
+      setStatus(`翻译失败（${txFallbacks} 块回退原文）：${txErr}`, "err");
+    } else if (txErr && txFallbacks > 0) {
+      setStatus(`翻译完成，但 ${txFallbacks} 块回退原文（${txErr}）`, "err");
+    } else {
+      setStatus("翻译完成，点击左右任意文本即可编辑", "done");
+    }
   });
   es.addEventListener("error", (ev) => {
     if (ev.data) {

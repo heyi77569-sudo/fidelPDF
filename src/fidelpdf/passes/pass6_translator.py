@@ -9,6 +9,7 @@ import contextvars
 import difflib
 import hashlib
 import json
+import logging
 import os
 import re
 import statistics
@@ -33,6 +34,7 @@ from fidelpdf.tm_cache import (
 )
 
 _CURRENT_LLM_STAGE: contextvars.ContextVar[str] = contextvars.ContextVar("_CURRENT_LLM_STAGE", default="other")
+logger = logging.getLogger(__name__)
 
 
 @contextlib.contextmanager
@@ -198,6 +200,17 @@ def _looks_translatable(src_text: str) -> bool:
     return any(len(w) >= 3 for w in words)
 
 
+def _alpha_cmp_form(text: str) -> str:
+    """Normalise only alphabetic/script letters for fuzzy echo comparison.
+
+    Strips digits, dates, punctuation, and placeholders so a translated short label
+    next to a long date/ID (e.g. `Periodo: 01/10/2026 - 31/10/2026` ->
+    `Period: 01/10/2026 - 31/10/2026`) is not falsely rejected as an echo.
+    """
+    out = _KEEP_ANY_RE.sub("", text or "")
+    return "".join(ch for ch in out if ch.isalpha()).casefold()
+
+
 def looks_like_untranslated_echo(src_text: str, dst_text: str) -> str:
     """Return a non-empty reason when the model returned the source instead of translating.
 
@@ -212,14 +225,15 @@ def looks_like_untranslated_echo(src_text: str, dst_text: str) -> str:
         return ""
     if source == out:
         return "untranslated echo: output is the source text"
-    if len(source) < _ECHO_MIN_CHARS:
+    src_alpha, out_alpha = _alpha_cmp_form(src_text), _alpha_cmp_form(dst_text)
+    if len(src_alpha) < _ECHO_MIN_CHARS:
         return ""
     # Only a copy that is no longer than the source counts as an echo. A *longer* output
     # that contains the source is the different "copy the source, then translate it" habit,
     # which a preamble/tag also matches; flagging it here would drown the real signal.
-    if len(out) > len(source):
+    if len(out_alpha) > len(src_alpha):
         return ""
-    if difflib.SequenceMatcher(None, source, out).ratio() >= _ECHO_COPY_RATIO:
+    if difflib.SequenceMatcher(None, src_alpha, out_alpha).ratio() >= _ECHO_COPY_RATIO:
         return "untranslated echo: output copies the source text"
     return ""
 
@@ -1095,6 +1109,31 @@ class _DiskCache:
             self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _summarize_llm_error(exc: Exception) -> str:
+    """Compact, secret-free error description for logs, IR stats, and UI status."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        code = exc.response.status_code
+        reason = (exc.response.reason_phrase or "").strip()
+        return f"HTTP {code} {reason}".strip()[:160]
+    msg = " ".join(str(exc or "").split())
+    name = type(exc).__name__
+    return (f"{name}: {msg}" if msg else name)[:160]
+
+
+def _is_fatal_provider_error(exc: Exception) -> bool:
+    """Errors that will never succeed by splitting a batch into smaller chunks."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        return exc.response.status_code in (401, 403, 404)
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionError))
+
+
+def _is_transport_error(exc: Exception) -> bool:
+    """Provider/network/timeout/5xx failure rather than malformed model JSON."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        return exc.response.status_code in (401, 403, 404, 429) or exc.response.status_code >= 500
+    return isinstance(exc, (httpx.HTTPError, TimeoutError, ConnectionError, OSError))
+
+
 async def _call_with_backoff(fn: Callable[[], Any], retries: int = 3) -> Any:
     delays = [2.0, 5.0, 10.0]
     last_exc: Optional[Exception] = None
@@ -1103,6 +1142,10 @@ async def _call_with_backoff(fn: Callable[[], Any], retries: int = 3) -> Any:
             return await fn()
         except Exception as exc:
             last_exc = exc
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None and exc.response.status_code in (401, 403, 404):
+                raise
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and attempt >= 1:
+                raise
             if attempt < retries - 1:
                 await asyncio.sleep(delays[min(attempt, len(delays) - 1)])
     raise last_exc  # type: ignore[misc]
@@ -2900,8 +2943,29 @@ async def run_pass6_translate(
         batches = _build_char_budget_batches(rep_pending, max_chars=2200, max_blocks=max_blocks)
 
     cont_col_headers = _build_cont_table_col_headers(ir)
+    circuit_open = False
+    consecutive_transport_errors = 0
+    _CIRCUIT_ERROR_THRESHOLD = 3
+
+    def _fallback_batch(batch: list[Any]) -> None:
+        for b in batch:
+            p_obj = blk_meta[b.id][1]
+            if WARN_PAGE_TRANSLATE_FAILED not in p_obj.runtime_warnings:
+                p_obj.runtime_warnings.append(WARN_PAGE_TRANSLATE_FAILED)
+            b.dst_text = b.src_text
+            for sp in b.spans:
+                sp["dst_start"] = None
+                sp["dst_end"] = None
+            if WARN_TRANSLATE_FALLBACK not in b.warnings:
+                b.warnings.append(WARN_TRANSLATE_FALLBACK)
+            run_stats.llm_fallbacks += 1
+            _fan_out_rep(b, None, False, True)
 
     async def run_batch(batch: list[Any], prev_tail: str = "", prev_dst_tail: str = "") -> None:
+        nonlocal circuit_open, consecutive_transport_errors
+        if circuit_open:
+            _fallback_batch(batch)
+            return
         req_map = {b.id: span_src.get(b.id, b.src_text) for b in batch}
         req_text = "\n".join(req_map.values())
         has_tags = any(span_src.get(b.id, b.src_text) != b.src_text for b in batch)
@@ -2937,8 +3001,20 @@ async def run_pass6_translate(
                     provider, "translate_batch", sys_p, json.dumps(req_map, ensure_ascii=False), retries=3
                 )
             res_map = _extract_json_object(raw)
-        except Exception:
-            if len(batch) > 1:
+            consecutive_transport_errors = 0
+        except Exception as exc:
+            err_summary = _summarize_llm_error(exc)
+            run_stats.last_error = err_summary
+            logger.warning("Pass 6 batch translation failed (%d blocks): %s", len(batch), err_summary)
+            if _is_fatal_provider_error(exc):
+                circuit_open = True
+                run_stats.circuit_broken = True
+            elif _is_transport_error(exc):
+                consecutive_transport_errors += 1
+                if consecutive_transport_errors >= _CIRCUIT_ERROR_THRESHOLD:
+                    circuit_open = True
+                    run_stats.circuit_broken = True
+            if len(batch) > 1 and not circuit_open:
                 mid = len(batch) // 2
                 await run_batch(batch[:mid], prev_tail, prev_dst_tail)
                 mid_pi, mid_pg = blk_meta[batch[mid].id][0], blk_meta[batch[mid].id][1]
@@ -2946,15 +3022,7 @@ async def run_pass6_translate(
                 mid_tail, mid_dst_tail = _find_same_column_prev_context(mid_pg.blocks, batch[mid], prev_page=mid_prev_pg)
                 await run_batch(batch[mid:], mid_tail, mid_dst_tail)
                 return
-            for b in batch:
-                p_obj = blk_meta[b.id][1]
-                if WARN_PAGE_TRANSLATE_FAILED not in p_obj.runtime_warnings:
-                    p_obj.runtime_warnings.append(WARN_PAGE_TRANSLATE_FAILED)
-                b.dst_text = b.src_text
-                if WARN_TRANSLATE_FALLBACK not in b.warnings:
-                    b.warnings.append(WARN_TRANSLATE_FALLBACK)
-                run_stats.llm_fallbacks += 1
-                _fan_out_rep(b, None, False, True)
+            _fallback_batch(batch)
             return
 
         for b in batch:
@@ -3078,13 +3146,14 @@ async def run_pass6_translate(
 
         await asyncio.gather(*(_run_page_batches(pb) for pb in page_batch_groups.values()))
 
-    reconciled_pages = await _reconcile_term_consistency(
-        ir, provider, sem=sem, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats
-    )
-    for p_idx in sorted(reconciled_pages):
-        _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
-        if on_page_done and p_idx in emitted_pages:
-            on_page_done(p_idx)
+    if not circuit_open:
+        reconciled_pages = await _reconcile_term_consistency(
+            ir, provider, sem=sem, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats
+        )
+        for p_idx in sorted(reconciled_pages):
+            _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
+            if on_page_done and p_idx in emitted_pages:
+                on_page_done(p_idx)
 
     # Safety sweep: emit any page not yet flushed (e.g. edge cases with empty pending maps).
     for p_idx in range(len(ir.pages)):
@@ -3094,7 +3163,8 @@ async def run_pass6_translate(
             if on_page_done:
                 on_page_done(p_idx)
     _sync_outlines_with_headings(ir)
-    await _translate_pdf_info(ir, provider, tm_store=tm_store, cache_mode=eff_mode)
+    if not circuit_open:
+        await _translate_pdf_info(ir, provider, tm_store=tm_store, cache_mode=eff_mode)
     cache.flush()
     get_usage = getattr(provider, "get_usage_summary", None)
     if callable(get_usage):
