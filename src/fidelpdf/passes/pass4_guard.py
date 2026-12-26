@@ -377,7 +377,7 @@ def apply_pass4_guard(
             and not any(ch.isalpha() for ch in raw_stripped)
             and any(ch.isdigit() for ch in raw_stripped)
             and re.fullmatch(
-                r"[+\-−–]?\s*[$€£¥]?\s*[+\-−–]?\s*\d+(?:[\s.,/:\-−–]\d+)*[.,%$€£¥]?",
+                r"[=+\-−–]?\s*[$€£¥]?\s*[+\-−–]?\s*\d+(?:[\s.,/:\-−–]\d+)*[.,%$€£¥]?",
                 raw_stripped,
             )
         )

@@ -136,6 +136,18 @@
       "pages": "1",
       "lang": "en",
       "tags": ["scanned_bank_statement", "gray_paper_no_ghost_underscore", "locked_stroke_preserve", "de2en"]
+    },
+    {
+      "path": "corpus/01_tables_reports/truist_business_checking_statement_2025_en.pdf",
+      "pages": "1",
+      "lang": "zh",
+      "tags": ["bank_statement", "borderless_row_sibling_split", "eq_amount_lock", "en2zh"]
+    },
+    {
+      "path": "corpus/04_scanned_seal/sbi_netbank_statement_scan_ja.pdf",
+      "pages": "1",
+      "lang": "en",
+      "tags": ["scanned_bank_statement", "cjk_date_row_split", "ja2en"]
     }
   ]
 }

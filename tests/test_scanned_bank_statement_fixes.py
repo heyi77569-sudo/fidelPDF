@@ -226,3 +226,37 @@ def test_find_baseline_rule_ignores_gray_paper_and_inpaint_protects_locked_strok
     # Locked stroke inside the overlap band y=[29..32] must stay dark (<60), while unlocked stroke y=[44..48] is erased (>180).
     assert float(np.mean(out[29:32, 50:110])) < 60.0
     assert float(np.mean(out[44:48, 50:110])) > 180.0
+
+
+def test_borderless_table_splits_rows_with_own_column_siblings_and_locks_eq_amounts() -> None:
+    # Mimic Truist Account Summary (right-column amounts) and SBI Netbank (YYYY年MM月DD日 rows)
+    slines = [
+        _line("Other withdrawals, debits and service charges", (27.4, 352.8, 200.4, 362.0)),
+        _line("- 45,339.14", (420.0, 352.8, 470.0, 362.0)),
+        _line("Deposits, credits and interest", (27.4, 363.0, 148.0, 372.3)),
+        _line("+ 32,822.67", (420.0, 363.0, 470.0, 372.3)),
+    ]
+    blocks: list[BlockIR] = []
+    _emit_borderless_table_blocks(0, slines, (20.0, 345.0, 480.0, 380.0), 8.5, blocks, source_layer="vector_text")
+    texts = [b.raw_src_text for b in blocks]
+    assert "Other withdrawals, debits and service charges" in texts
+    assert "Deposits, credits and interest" in texts
+
+    # Pass 4 must lock leading-equals amounts like "= $1,929.02"
+    eq_blk = BlockIR(
+        id="p0_b1",
+        raw_src_text="= $1,929.02",
+        src_text="= $1,929.02",
+        src_bbox=[400.0, 375.0, 470.0, 385.0],
+        layout_bbox=[400.0, 375.0, 470.0, 385.0],
+    )
+    page = PageIR(
+        page_index=0,
+        width=612.0,
+        height=792.0,
+        media_box=[0.0, 0.0, 612.0, 792.0],
+        crop_box=[0.0, 0.0, 612.0, 792.0],
+        blocks=[eq_blk],
+    )
+    apply_pass4_guard(page, [])
+    assert eq_blk.locked is True

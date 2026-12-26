@@ -1675,13 +1675,26 @@ def _emit_borderless_table_blocks(
                 and (not curr_s or curr_s != curr_s.upper())
             )
             curr_is_structured_line = bool(
-                re.match(r"^(?:\d{2}[./-]\d{2}|[A-Z]{2,}[A-Z0-9+/\-]{2,}\b)", curr_s)
+                re.match(r"^(?:\d{4}[年./-]\d{1,2}|\d{2}[./-]\d{2}|[A-Z]{2,}[A-Z0-9+/\-]{2,}\b)", curr_s)
+            )
+            # If the next line starts a new table record (has its own sibling cell in another column
+            # on the same horizontal row, e.g. a date on the left or an amount on the right), never merge.
+            ln_h = max(ln.bbox[3] - ln.bbox[1], 1.0)
+            prev_h = max(prev.bbox[3] - prev.bbox[1], 1.0)
+            has_own_row_sibling = any(
+                sib is not ln
+                and sib is not prev
+                and (sib.bbox[2] <= ln.bbox[0] - 4.0 or sib.bbox[0] >= ln.bbox[2] + 4.0)
+                and (min(ln.bbox[3], sib.bbox[3]) - max(ln.bbox[1], sib.bbox[1])) >= 0.45 * min(ln_h, max(sib.bbox[3] - sib.bbox[1], 1.0))
+                and (min(prev.bbox[3], sib.bbox[3]) - max(prev.bbox[1], sib.bbox[1])) < 0.25 * min(prev_h, max(sib.bbox[3] - sib.bbox[1], 1.0))
+                for sib in slines
             )
             looks_like_wrapped_prose = (
                 not prev_is_num_or_amt
                 and not curr_is_num_or_amt
                 and not prev_is_short_caps_hdr
                 and not curr_is_structured_line
+                and not has_own_row_sibling
                 and (
                     prev_w >= cw * 0.72
                     or prev_s.endswith("-")

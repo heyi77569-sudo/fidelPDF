@@ -151,7 +151,7 @@ class TranslateJobLangRequest(BaseModel):
     force: bool = False
 
 
-_PARSE_CACHE_VERSION = "v11"
+_PARSE_CACHE_VERSION = "v12"
 
 
 def _compute_parse_key(
