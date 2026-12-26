@@ -892,6 +892,119 @@ def _quad_line_height(quad: Any, sx: float, sy: float, fallback_vh: float) -> fl
     return fallback_vh
 
 
+def _quad_rotation_deg(quad: Any, sx: float, sy: float) -> float:
+    """Estimate clockwise visual rotation angle (degrees) for a tilted single-line OCR quad."""
+    try:
+        pts = [(float(pt[0]) * sx, float(pt[1]) * sy) for pt in quad]
+        if len(pts) != 4:
+            return 0.0
+        dx = 0.5 * ((pts[1][0] - pts[0][0]) + (pts[2][0] - pts[3][0]))
+        dy = 0.5 * ((pts[1][1] - pts[0][1]) + (pts[2][1] - pts[3][1]))
+        if dx <= 2.0:
+            return 0.0
+        ang = math.degrees(math.atan2(dy, dx))
+        return round(ang, 1) if 4.0 <= abs(ang) <= 45.0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _detect_margin_vertical_ocr_blocks(
+    rgb_arr: np.ndarray,
+    eng: Any,
+    existing_blocks: list[BlockIR],
+    page_index: int,
+    page_w: float,
+    page_h: float,
+    sx: float,
+    sy: float,
+    source_layer: str,
+    include_bg: bool,
+) -> list[BlockIR]:
+    """Detect ±90° rotated margin labels along the narrow left/right page edges (e.g. form footers)."""
+    img_h, img_w = rgb_arr.shape[:2]
+    if page_w < 300.0 or img_w < 200 or img_h < 200:
+        return []
+    strip_w = max(24, int(img_w * 0.08))
+    strips = [
+        (0, strip_w, -90.0),          # left margin: typically bottom-to-top (-90° visual)
+        (img_w - strip_w, img_w, 90.0),  # right margin: typically top-to-bottom (+90° visual)
+    ]
+    found: list[BlockIR] = []
+    for sx0, sx1, rot_deg in strips:
+        strip = rgb_arr[:, sx0:sx1]
+        bg_med, _ = _dominant_bg_color(strip.reshape(-1, 3))
+        d = np.sqrt(np.sum((strip.astype(np.float32) - bg_med) ** 2, axis=2))
+        ink = (d > 42.0).astype(np.uint8)
+        if int(np.sum(ink)) < 25:
+            continue
+        # Dilate vertically to connect characters of a rotated margin label into one vertical run.
+        kern = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 15))
+        merged = cv2.dilate(ink, kern, iterations=1)
+        n_lbl, _, stats, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
+        for lbl in range(1, n_lbl):
+            cx, cy, cw, ch, _area = [int(v) for v in stats[lbl]]
+            if ch < max(28, int(cw * 2.4)) or cw < 4 or cw > int(strip_w * 0.75) or ch > int(img_h * 0.45):
+                continue
+            gx0, gy0, gx1, gy1 = sx0 + cx, cy, sx0 + cx + cw, cy + ch
+            cand_v = (gx0 * sx, gy0 * sy, gx1 * sx, gy1 * sy)
+            overlapping_upright = [
+                b for b in existing_blocks if _iou(cand_v, b.src_bbox) >= 0.15
+            ]
+            # Skip only if covered by a normal horizontal block; if covered by a tall narrow
+            # strip (h >= w * 2.2), 0-deg OCR misread a 90-deg margin label — allow replacing it.
+            if any(
+                (b.src_bbox[3] - b.src_bbox[1]) < max(b.src_bbox[2] - b.src_bbox[0], 1.0) * 2.2
+                for b in overlapping_upright
+            ):
+                continue
+            pad = 20
+            px0, py0 = max(0, gx0 - pad), max(0, gy0 - pad)
+            px1, py1 = min(img_w, gx1 + pad), min(img_h, gy1 + pad)
+            crop = rgb_arr[py0:py1, px0:px1]
+            if crop.size == 0:
+                continue
+            rot_code = cv2.ROTATE_90_CLOCKWISE if rot_deg < 0 else cv2.ROTATE_90_COUNTERCLOCKWISE
+            rot_crop = cv2.rotate(crop, rot_code)
+            with _OCR_INFER_LOCK:
+                res = eng(rot_crop)
+            txts = list(getattr(res, "txts", None) or [])
+            scores = list(getattr(res, "scores", None) or [])
+            if not txts:
+                continue
+            best_i = max(range(len(txts)), key=lambda i: float(scores[i]) if i < len(scores) else 0.0)
+            txt = _normalize_ocr_line_text(str(txts[best_i] or "").strip())
+            sc = float(scores[best_i]) if best_i < len(scores) else 0.0
+            if sc < 0.75 or len(txt) < 4 or not any(ch.isalpha() for ch in txt):
+                continue
+            # Refine tight vertical ink box inside the crop for crisp erase & placement.
+            bx = [round(gx0 * sx, 2), round(gy0 * sy, 2), round(gx1 * sx, 2), round(gy1 * sy, 2)]
+            fg_rgb, bg_rgb = _estimate_fg_bg_rgb(rgb_arr, gx0, gy0, gx1, gy1)
+            thick_pt = max(5.0, (gx1 - gx0) * sx)
+            fs = round(max(5.5, min(thick_pt * 0.90, 14.0)), 2)
+            found.append(
+                BlockIR(
+                    id=f"p{page_index}_mrot{len(found) + 1}",
+                    source_layer=source_layer,  # type: ignore[arg-type]
+                    block_type="footer",
+                    src_bbox=bx,
+                    layout_bbox=list(bx),
+                    ocr_line_bboxes=[list(bx)],
+                    rotation=rot_deg,
+                    raw_src_text=txt,
+                    src_text=txt,
+                    style=BlockStyle(
+                        font_family="sans",
+                        font_size=fs,
+                        color_rgb=list(fg_rgb),
+                        bg_color_rgb=list(bg_rgb) if include_bg else None,
+                        align="left",
+                        line_height=1.15,
+                    ),
+                )
+            )
+    return found
+
+
 def _is_valid_ocr_line(
     text: str,
     score: float,
@@ -1254,6 +1367,7 @@ def extract_ocr_blocks_from_pil(
         fs = round(max(6.0, min(fs_raw, max_fs)), 2)
         fg_rgb, bg_rgb = _estimate_fg_bg_rgb(rgb_arr, px0, py0, px1, py1)
         dens = _estimate_ink_density(rgb_arr, px0, py0, px1, py1) if is_full_page else 0.0
+        rot_deg = _quad_rotation_deg(quad, sx, sy) if is_full_page else 0.0
         cands.append(
             {
                 "clean": _normalize_ocr_line_text(clean),
@@ -1265,6 +1379,7 @@ def extract_ocr_blocks_from_pil(
                 "fg": fg_rgb,
                 "bg": bg_rgb,
                 "dens": dens,
+                "rot": rot_deg,
             }
         )
 
@@ -1315,6 +1430,7 @@ def extract_ocr_blocks_from_pil(
             is_italic=False,
             fill_rgb=c["fg"],
             fill_cmyk=None,
+            rotation=float(c.get("rot", 0.0)),
         )
         bg_map[id(ln)] = c["bg"]
         ocr_lines.append(ln)
@@ -1367,6 +1483,21 @@ def extract_ocr_blocks_from_pil(
         for idx, b in enumerate(blocks):
             b.id = f"p{page_index}_b{idx + 1}"
             b.reading_order = idx + 1
+    if is_full_page:
+        margin_blocks = _detect_margin_vertical_ocr_blocks(
+            rgb_arr, eng, blocks, page_index, page_w, page_h, sx, sy, source_layer, include_bg
+        )
+        if margin_blocks:
+            # Drop any tall narrow 0-deg OCR garble replaced by a true ±90° margin label.
+            blocks = [
+                b
+                for b in blocks
+                if not any(_iou(mb.src_bbox, b.src_bbox) >= 0.15 for mb in margin_blocks)
+            ]
+            blocks.extend(margin_blocks)
+            for idx, b in enumerate(blocks):
+                b.id = f"p{page_index}_b{idx + 1}"
+                b.reading_order = idx + 1
     return blocks
 
 

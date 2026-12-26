@@ -78,6 +78,7 @@ class _TextLine:
     fill_cmyk: Optional[tuple[float, float, float, float]]
     table_cell_ref: Optional[str] = None
     col_bbox: Optional[tuple[float, float, float, float]] = None
+    rotation: float = 0.0
 
 
 def _merge_superscript_bands(ybands: list[tuple[float, list[CharMap]]]) -> list[tuple[float, list[CharMap]]]:
@@ -771,6 +772,8 @@ def _should_merge_lines(
 ) -> bool:
     if prev.table_cell_ref != curr.table_cell_ref:
         return False
+    if abs(prev.rotation - curr.rotation) > 3.0 or abs(prev.rotation) >= 4.0 or abs(curr.rotation) >= 4.0:
+        return False
     in_vision_prose = (vr_label in _VISION_PROSE_LABELS) and (
         profile is None or profile.allow_vision_prose_cohesion
     )
@@ -873,6 +876,27 @@ def _should_merge_lines(
                     return False
     if _SENTENCE_END_RE.search(prev.text) and prev_w < eff_col_w * short_line_ratio:
         return False
+    # Preserve line breaks in short structured address / header stacks (e.g. recipient address blocks).
+    if (
+        vr_label not in ("title", "doc_title", "paragraph_title")
+        and abs(prev.bbox[0] - curr.bbox[0]) <= 6.0
+        and len(prev_s) <= 30
+        and not prev_s.endswith(("-", ",", ";"))
+        and not _SENTENCE_END_RE.search(prev_s)
+        and curr_s
+    ):
+        starts_postal_or_num = bool(re.match(r"^\d{4,6}\s+[A-Z\u00c0-\u00de]", curr_s))
+        both_short_entries = (
+            len(prev_s.split()) <= 2
+            and len(curr_s.split()) <= 3
+            and len(prev_s) <= 22
+            and len(curr_s) <= 26
+            and prev_s[0].isupper()
+            and curr_s[0].isupper()
+            and (any(ch.isdigit() for ch in curr_s) or prev_w < eff_col_w * 0.72)
+        )
+        if starts_postal_or_num or both_short_entries:
+            return False
     if abs(prev.bbox[0] - curr.bbox[0]) <= fs * 1.2 and prev_w < eff_col_w * short_line_ratio:
         mid_sentence_cont = (
             in_vision_prose
@@ -1219,6 +1243,7 @@ def _make_block(
         default_italic=bool(rep.is_italic),
         default_rgb=(int(blk_rgb[0]), int(blk_rgb[1]), int(blk_rgb[2])),
     )
+    blk_rotation = round(lines[0].rotation, 1) if (len(lines) == 1 and abs(lines[0].rotation) >= 4.0) else 0.0
     return BlockIR(
         id=f"p{page_index}_b{block_idx}",
         source_layer="vector_text",
@@ -1227,6 +1252,7 @@ def _make_block(
         reading_order=block_idx,
         src_bbox=src_bbox,
         layout_bbox=layout_bbox,
+        rotation=blk_rotation,
         stream_op_refs=_chars_to_op_refs(all_chars),
         raw_src_text=raw_text,
         src_text=raw_text,
@@ -1618,8 +1644,23 @@ def _emit_borderless_table_blocks(
         for ln in ordered[1:]:
             prev = groups[-1][-1]
             vgap = ln.bbox[1] - prev.bbox[3]
+            prev_w = prev.bbox[2] - prev.bbox[0]
+            prev_s = prev.text.strip()
+            curr_s = ln.text.strip()
+            curr_is_structured_line = bool(
+                re.match(r"^(?:\d{2}[./-]\d{2}|[A-Z]{2,}[A-Z0-9+/\-]{2,}\b)", curr_s)
+            )
+            looks_like_wrapped_prose = (
+                not curr_is_structured_line
+                and (
+                    prev_w >= cw * 0.72
+                    or prev_s.endswith("-")
+                    or (bool(curr_s) and curr_s[0].islower())
+                )
+            )
             if (
-                _should_merge_lines(prev, ln, cw, fs_tol=fs_tol, color_tol=color_tol, row_siblings=slines)
+                looks_like_wrapped_prose
+                and _should_merge_lines(prev, ln, cw, fs_tol=fs_tol, color_tol=color_tol, row_siblings=slines)
                 and vgap <= max(ln.font_size * 0.65, 4.0)
                 and abs(ln.bbox[0] - prev.bbox[0]) <= ln.font_size * 2.0
             ):

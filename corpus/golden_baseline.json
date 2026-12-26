@@ -1,7 +1,7 @@
 {
   "version": 1,
   "mode": "tm",
-  "updated_at": "2026-12-26T15:34:09+00:00",
+  "updated_at": "2026-12-26T15:57:05+00:00",
   "documents": {
     "corpus/02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf": {
       "pages_evaluated": 3,
@@ -332,7 +332,7 @@
       "net_oob": 0,
       "layout_overlaps": 0,
       "inverted_boxes": 0,
-      "overflow": 2,
+      "overflow": 0,
       "ghost": 0,
       "ink_stalled": 0,
       "tofu": 0,

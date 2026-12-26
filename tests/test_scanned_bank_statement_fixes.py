@@ -144,3 +144,40 @@ def test_estimate_ink_density_distinguishes_bold_from_regular() -> None:
     d_thin = _estimate_ink_density(img, 5, 8, 110, 26)
     d_bold = _estimate_ink_density(img, 5, 34, 110, 52)
     assert d_bold > d_thin * 1.5
+
+
+def test_quad_rotation_deg_detects_tilted_watermark_and_ignores_jitter() -> None:
+    from fidelpdf.vision.ocr_inpaint import _quad_rotation_deg
+
+    # Tilted -8 deg watermark (top-left -> top-right rises upward)
+    quad_tilted = [[100.0, 200.0], [300.0, 172.0], [304.0, 200.0], [104.0, 228.0]]
+    ang = _quad_rotation_deg(quad_tilted, 0.5, 0.5)
+    assert -9.0 <= ang <= -7.0
+
+    # Slight 1.5 deg scan jitter must snap to 0.0
+    quad_flat = [[100.0, 200.0], [300.0, 195.0], [300.0, 215.0], [100.0, 220.0]]
+    assert _quad_rotation_deg(quad_flat, 0.5, 0.5) == 0.0
+
+
+def test_structured_address_and_borderless_transaction_lines_stay_separate() -> None:
+    from fidelpdf.passes.pass3_layout import _should_merge_lines
+
+    l1 = _line("Musterfirma", (68.0, 146.0, 126.0, 156.0))
+    l2 = _line("Musterstraße 1", (68.0, 158.0, 139.0, 168.0))
+    l3 = _line("12345 Musterstadt", (68.0, 170.0, 156.0, 180.0))
+    assert not _should_merge_lines(l1, l2, col_width=180.0, vr_label="header")
+    assert not _should_merge_lines(l2, l3, col_width=180.0, vr_label="header")
+
+    # Transaction details in borderless table keep separate rows
+    slines = [
+        _line("KBS 93048111 KRT0001/12.15", (157.0, 470.0, 285.0, 481.0)),
+        _line("09.09. 12:30 TA-NR- 44923", (157.0, 483.0, 270.0, 494.0)),
+        _line("MSGID+35434431143-3143131-19", (157.0, 536.0, 290.0, 547.0)),
+        _line("NBOFTX+0000047", (157.0, 549.0, 240.0, 560.0)),
+    ]
+    blocks: list[BlockIR] = []
+    _emit_borderless_table_blocks(0, slines, (150.0, 465.0, 310.0, 570.0), 8.0, blocks, source_layer="ocr_image")
+    texts = [b.raw_src_text for b in blocks]
+    assert "KBS 93048111 KRT0001/12.15" in texts
+    assert "MSGID+35434431143-3143131-19" in texts
+    assert "NBOFTX+0000047" in texts

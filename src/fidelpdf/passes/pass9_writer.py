@@ -448,17 +448,24 @@ def _build_page_overlay_bytes(
                 cur_vx = line_vx + align_off * cos_r
                 cur_vy = line_vy + align_off * sin_r
             elif rotated:
-                # Visual down basis after clockwise rotation: (-sin_r, cos_r)
-                line_vx = lx0 - li * fs * lh * sin_r
-                line_vy = y0_base + li * fs * lh * cos_r
-                if blk.style.align == "center":
-                    align_off = (box_w - line_w) * 0.5
-                elif blk.style.align == "right":
-                    align_off = box_w - line_w
+                if len(tok_lines) == 1:
+                    # Center single-line oblique text (e.g. tilted watermarks) symmetrically inside AABB.
+                    cx = (lx0 + lx1) * 0.5
+                    cy = (ly0 + ly1) * 0.5
+                    cur_vx = cx - 0.5 * line_w * cos_r - 0.35 * fs * sin_r
+                    cur_vy = cy - 0.5 * line_w * sin_r + 0.35 * fs * cos_r
                 else:
-                    align_off = 0.0
-                cur_vx = line_vx + align_off * cos_r
-                cur_vy = line_vy + align_off * sin_r
+                    # Visual down basis after clockwise rotation: (-sin_r, cos_r)
+                    line_vx = lx0 - li * fs * lh * sin_r
+                    line_vy = y0_base + li * fs * lh * cos_r
+                    if blk.style.align == "center":
+                        align_off = (box_w - line_w) * 0.5
+                    elif blk.style.align == "right":
+                        align_off = box_w - line_w
+                    else:
+                        align_off = 0.0
+                    cur_vx = line_vx + align_off * cos_r
+                    cur_vy = line_vy + align_off * sin_r
             else:
                 cur_vy = y0_base + li * fs * lh
                 if blk.style.align == "center":
