@@ -376,10 +376,32 @@ def apply_pass4_guard(
             raw_stripped
             and not any(ch.isalpha() for ch in raw_stripped)
             and any(ch.isdigit() for ch in raw_stripped)
-            and re.fullmatch(r"[+\-−–]?\s*\d+(?:[\s.,/:\-−–]\d+)*[.,%]?", raw_stripped)
+            and re.fullmatch(
+                r"[+\-−–]?\s*[$€£¥]?\s*[+\-−–]?\s*\d+(?:[\s.,/:\-−–]\d+)*[.,%$€£¥]?",
+                raw_stripped,
+            )
+        )
+        _is_barcode_or_symbol_noise = bool(
+            len(raw_stripped) >= 8
+            and not any(ch.isalpha() for ch in raw_stripped)
+            and re.fullmatch(r"[0-9.\s•·|_\-−–]+", raw_stripped)
+        )
+        _is_clearscan_top_logo = bool(
+            non_ws
+            and blk.src_bbox[1] < page_ir.height * 0.12
+            and blk.style.font_size >= 13.0
+            and len(raw_stripped) >= 4
+            and " " not in raw_stripped
+            and raw_stripped.isupper()
+            and all(
+                re.fullmatch(r"(?:[a-z]{6}\+)?fd\d{4,}(?:-.*)?", (c.font_name or "").lstrip("/").lower())
+                for c in non_ws
+            )
         )
         if blk.table_cell_ref is None and raw_stripped and (
             _is_pure_num_or_date
+            or _is_barcode_or_symbol_noise
+            or _is_clearscan_top_logo
             or (len(raw_stripped) == 1 and not ("\u4e00" <= raw_stripped <= "\u9fff"))
             or is_typeface_specimen(raw_stripped)
         ):

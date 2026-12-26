@@ -124,6 +124,12 @@
       "pages": "1,2",
       "lang": "en",
       "tags": ["scanned_bank_statement", "borderless_table_align", "numeric_lock", "de2en"]
+    },
+    {
+      "path": "corpus/01_tables_reports/chase_total_checking_clearscan_en.pdf",
+      "pages": "1,2,5,8",
+      "lang": "es",
+      "tags": ["bank_statement", "clearscan", "borderless_table", "en2es"]
     }
   ]
 }

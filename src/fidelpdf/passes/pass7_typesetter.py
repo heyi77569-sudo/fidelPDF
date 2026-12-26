@@ -1579,10 +1579,11 @@ def _fit_single_block(
                 best_fs, best_lines, best_tok, best_lw = cur_fs, lines, tok_lines, max_lw
         fs -= max(orig_fs * 0.05, 0.3)
 
-    # Stage 4c (narrow Latin table cell): try a true condensed face and mild Tz (>= 78%)
-    # before resorting to mid-word breaks (e.g. "Gr / ade") or extreme shrinking.
+    # Stage 4c (narrow Latin table cell, gridded or borderless): try a true condensed face
+    # and mild Tz (>= 78%) before resorting to mid-word breaks (e.g. "Gr / ade") or extreme shrinking.
+    is_table_cell = blk.table_cell_ref is not None or blk.block_type == "table_cell"
     use_cond = False
-    if blk.table_cell_ref is not None and detect_script(expanded_plain or text) == "latin":
+    if is_table_cell and detect_script(expanded_plain or text) == "latin":
         narrow_spec = resolve_font(
             blk.style.font_family,
             blk.style.is_bold,
@@ -1668,9 +1669,9 @@ def _fit_single_block(
         # could fit ended up at 4.0-5.0pt while its neighbours stayed at 10pt.
         # Exception (D11): if a table cell still exceeds Pass 9's 70% Tz width capacity,
         # step down to 4.5pt so text never punches through adjacent table columns.
-        tz_cap_w = eff_w * 1.38 if blk.table_cell_ref is not None else eff_w
-        hard_floor = max(4.5, min(min_fs, orig_fs * 0.45)) if (blk.table_cell_ref is not None and best_lw > tz_cap_w) else max(min_fs, 4.0)
-        needs_w_fit = blk.table_cell_ref is not None and best_lw > tz_cap_w
+        tz_cap_w = eff_w * 1.38 if is_table_cell else eff_w
+        hard_floor = max(4.5, min(min_fs, orig_fs * 0.45)) if (is_table_cell and best_lw > tz_cap_w) else max(min_fs, 4.0)
+        needs_w_fit = is_table_cell and best_lw > tz_cap_w
         if (not _fits_box(len(best_lines), best_lw, best_fs, best_lh, eff_w, avail_clear) or needs_w_fit) and best_fs > hard_floor:
             cur_fs = max(hard_floor, best_fs - max(best_fs * 0.08, 0.3))
             while cur_fs >= hard_floor - 1e-4:
@@ -1685,7 +1686,7 @@ def _fit_single_block(
             blk.warnings.append(WARN_OVERFLOW)
 
     final_hz = 100.0
-    if blk.table_cell_ref is not None and best_lw > eff_w * 1.005 and eff_w > 0:
+    if is_table_cell and best_lw > eff_w * 1.005 and eff_w > 0:
         final_hz = round(max(55.0, min(100.0, (eff_w / best_lw) * 98.0)), 1)
     _commit_typeset(
         blk, best_fs, best_lh, best_ls, best_lines, best_tok, best_lw, box_w, avail_w, box_h_raw,

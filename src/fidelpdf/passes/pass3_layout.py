@@ -374,6 +374,19 @@ def _build_lines_from_chars(
             maj_rgb = Counter(c.fill_rgb for c in style_pool).most_common(1)[0][0]
             rgb_rep = next((c for c in style_pool if c.fill_rgb == maj_rgb), rep)
             fs_med = statistics.median(c.font_size for c in style_pool)
+            # ClearScan synthesized OCR fonts (/Fd123456) can report inflated nominal font_size (e.g. 19.4pt)
+            # on glyphs whose actual visual height is ~8.7pt; clamp against visual line height only for ClearScan.
+            line_h = y1 - y0
+            is_clearscan_line = bool(
+                re.fullmatch(r"(?:[a-z]{6}\+)?fd\d{4,}(?:-.*)?", (rep.font_name or "").lstrip("/").lower())
+            )
+            if (
+                is_clearscan_line
+                and line_h >= 4.0
+                and fs_med > line_h * 1.45
+                and any(ch.isupper() or ch.isdigit() or ch in "bdfhklt" or ord(ch) > 0x2E7F for ch in text)
+            ):
+                fs_med = round(line_h * 0.95, 2)
             by_med = statistics.median(c.baseline_y for c in non_ws)
             bold_cnt = sum(1 for c in style_pool if c.is_bold)
             ital_cnt = sum(1 for c in style_pool if c.is_italic)
@@ -1647,11 +1660,28 @@ def _emit_borderless_table_blocks(
             prev_w = prev.bbox[2] - prev.bbox[0]
             prev_s = prev.text.strip()
             curr_s = ln.text.strip()
+            prev_is_num_or_amt = bool(
+                prev_s and not any(ch.isalpha() for ch in prev_s) and any(ch.isdigit() for ch in prev_s)
+            )
+            curr_is_num_or_amt = bool(
+                curr_s and not any(ch.isalpha() for ch in curr_s) and any(ch.isdigit() for ch in curr_s)
+            )
+            prev_is_short_caps_hdr = bool(
+                prev_s
+                and len(prev_s) <= 24
+                and any(ch.isalpha() for ch in prev_s)
+                and prev_s == prev_s.upper()
+                and not prev_s.endswith("-")
+                and (not curr_s or curr_s != curr_s.upper())
+            )
             curr_is_structured_line = bool(
                 re.match(r"^(?:\d{2}[./-]\d{2}|[A-Z]{2,}[A-Z0-9+/\-]{2,}\b)", curr_s)
             )
             looks_like_wrapped_prose = (
-                not curr_is_structured_line
+                not prev_is_num_or_amt
+                and not curr_is_num_or_amt
+                and not prev_is_short_caps_hdr
+                and not curr_is_structured_line
                 and (
                     prev_w >= cw * 0.72
                     or prev_s.endswith("-")

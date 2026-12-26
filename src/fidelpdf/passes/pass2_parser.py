@@ -586,7 +586,11 @@ def _classify_font_family(name: str, flags: int) -> tuple[str, bool, bool]:
     is_italic = ("italic" in low or "oblique" in low or bool(flags & (1 << 6)))
     if "mono" in low or "courier" in low or "consolas" in low or "menlo" in low or bool(flags & 1):
         return "mono", is_bold, is_italic
-    if "serif" in low or "times" in low or "song" in low or "ming" in low or "georgia" in low or bool(flags & (1 << 1)):
+    # Adobe ClearScan synthesized OCR fonts (/Fd123456 or Fd123456-Identity-H) routinely set Flags=6 (Serif bit).
+    is_clearscan_synth = bool(re.fullmatch(r"(?:[a-z]{6}\+)?fd\d{4,}(?:-.*)?", low.lstrip("/")))
+    if "serif" in low or "times" in low or "song" in low or "ming" in low or "georgia" in low or (
+        bool(flags & (1 << 1)) and not is_clearscan_synth
+    ):
         if "sans" not in low:
             return "serif", is_bold, is_italic
     return "sans", is_bold, is_italic

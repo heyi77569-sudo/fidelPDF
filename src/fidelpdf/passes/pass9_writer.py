@@ -419,7 +419,7 @@ def _build_page_overlay_bytes(
                 if line_w * (line_hz / 100.0) > rot_line_span * 1.005 and rot_line_span > 0 and line_w > 0:
                     line_hz = min(line_hz, max(55.0, min(100.0, (rot_line_span / line_w) * 98.0)))
                 line_w = line_w * (line_hz / 100.0)
-            elif blk.table_cell_ref is not None and not rotated:
+            elif (blk.table_cell_ref is not None or blk.block_type == "table_cell") and not rotated:
                 line_hz = float(getattr(tr, "horiz_scale", 100.0) or 100.0)
                 if line_w * (line_hz / 100.0) > box_w * 1.005 and box_w > 0 and line_w > 0:
                     line_hz = min(line_hz, max(55.0, min(100.0, (box_w / line_w) * 98.0)))
