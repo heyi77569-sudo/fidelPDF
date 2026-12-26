@@ -1,0 +1,146 @@
+"""Regression tests for FIX-057: borderless table alignment, numeric lock, OCR density, & DNT/URL skip."""
+
+from __future__ import annotations
+
+import asyncio
+
+import numpy as np
+import pytest
+
+from fidelpdf.ir.schema import BlockIR, DocMeta, IRDocument, PageIR
+from fidelpdf.passes.pass3_layout import _TextLine, _emit_borderless_table_blocks
+from fidelpdf.passes.pass4_guard import apply_pass4_guard
+from fidelpdf.passes.pass6_translator import _looks_translatable, run_pass6_translate
+from fidelpdf.vision.ocr_inpaint import _estimate_ink_density
+
+
+def _line(text: str, bbox: tuple[float, float, float, float], fs: float = 8.0) -> _TextLine:
+    return _TextLine(
+        chars=[],
+        text=text,
+        bbox=bbox,
+        baseline_y=bbox[3] - 1.0,
+        font_size=fs,
+        font_name="",
+        font_family="sans",
+        is_bold=False,
+        is_italic=False,
+        fill_rgb=(0, 0, 0),
+        fill_cmyk=None,
+    )
+
+
+def test_borderless_table_preserves_left_and_right_column_alignment() -> None:
+    # Mimic Postbank P2: left-aligned description column (x0=134) & right-aligned amounts (x1=522)
+    slines = [
+        _line("Booking", (50.0, 182.0, 88.0, 194.0)),
+        _line("12.09.", (50.0, 200.0, 80.0, 212.0)),
+        _line("Transaction/booking information", (134.0, 182.0, 248.0, 194.0)),
+        _line("Transfer to Postbank current account", (134.0, 223.0, 270.0, 236.0)),
+        _line("Standing order no. 0000000001", (134.0, 260.0, 254.0, 272.0)),
+        _line("Credit", (494.0, 182.0, 522.0, 194.0)),
+        _line("+ 50,00", (486.0, 200.0, 522.0, 212.0)),
+        _line("+ 19.436,00", (469.0, 240.0, 522.0, 252.0)),
+    ]
+    blocks: list[BlockIR] = []
+    _emit_borderless_table_blocks(0, slines, (45.0, 178.0, 530.0, 300.0), 8.0, blocks, source_layer="ocr_image")
+    by_txt = {b.raw_src_text: b for b in blocks}
+    for txt in ("Transaction/booking information", "Transfer to Postbank current account", "Standing order no. 0000000001"):
+        assert by_txt[txt].style.align == "left"
+        assert abs(by_txt[txt].layout_bbox[0] - 134.0) <= 2.0
+    for txt in ("Credit", "+ 50,00", "+ 19.436,00"):
+        assert by_txt[txt].style.align == "right"
+
+
+def test_pass4_locks_formatted_amounts_dates_and_account_numbers() -> None:
+    samples = [
+        ("+ 730,00", True),
+        ("+ 18.355,75", True),
+        ("- 1.250,00", True),
+        ("09.09.", True),
+        ("1/2", True),
+        ("123 456 789", True),
+        ("EUR 6.100", False),
+        ("47 Stück", False),
+    ]
+    blocks = [
+        BlockIR(
+            id=f"p0_b{i + 1}",
+            raw_src_text=txt,
+            src_text=txt,
+            src_bbox=[40.0, 40.0 + i * 20.0, 160.0, 54.0 + i * 20.0],
+            layout_bbox=[40.0, 40.0 + i * 20.0, 160.0, 54.0 + i * 20.0],
+        )
+        for i, (txt, _) in enumerate(samples)
+    ]
+    page = PageIR(
+        page_index=0,
+        width=595.0,
+        height=842.0,
+        media_box=[0.0, 0.0, 595.0, 842.0],
+        crop_box=[0.0, 0.0, 595.0, 842.0],
+        blocks=blocks,
+    )
+    apply_pass4_guard(page, [])
+    for blk, (txt, should_lock) in zip(page.blocks, samples):
+        assert blk.locked is should_lock, f"{txt!r}: expected locked={should_lock}, got {blk.locked}"
+
+
+def test_pass6_skips_urls_finance_abbrevs_and_exact_dnt(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)
+    for tok in ("IBAN", "EUR", "SWIFT", "BIC", "www.postbank.de", "business@postbank.de"):
+        assert not _looks_translatable(tok)
+    assert _looks_translatable("Account statement")
+
+    class _NoCallProvider:
+        model_name = "test-dnt"
+        batch_calls = 0
+
+        async def complete(self, system_prompt: str, user_prompt: str) -> str:
+            if "terminology extractor" in system_prompt.lower():
+                return '{"doc_summary": "Bank statement", "glossary": {}, "do_not_translate": ["Max Mustermann", "PBNKDEFF"]}'
+            self.batch_calls += 1
+            return "{}"
+
+    ir = IRDocument(
+        job_id="test_dnt_skip",
+        doc_meta=DocMeta(
+            source_lang="de",
+            target_lang="en",
+            page_count=1,
+            doc_summary="Bank statement",
+            glossary={"Auszug": "Statement"},
+            do_not_translate=["Max Mustermann", "PBNKDEFF"],
+        ),
+        pages=[
+            PageIR(
+                page_index=0,
+                width=595.0,
+                height=842.0,
+                media_box=[0.0, 0.0, 595.0, 842.0],
+                crop_box=[0.0, 0.0, 595.0, 842.0],
+                blocks=[
+                    BlockIR(id="p0_b1", src_text="Max Mustermann", src_bbox=[0, 0, 100, 12], layout_bbox=[0, 0, 100, 12]),
+                    BlockIR(id="p0_b2", src_text="PBNKDEFF", src_bbox=[0, 20, 100, 32], layout_bbox=[0, 20, 100, 32]),
+                ],
+            )
+        ],
+    )
+    prov = _NoCallProvider()
+    asyncio.run(run_pass6_translate(ir, prov, cache_mode="off"))
+    assert prov.batch_calls == 0
+    assert ir.doc_meta.translation_stats["passthrough_skipped"] == 2
+    assert ir.doc_meta.translation_stats["llm_fallbacks"] == 0
+
+
+def test_estimate_ink_density_distinguishes_bold_from_regular() -> None:
+    img = np.full((60, 120, 3), 255, dtype=np.uint8)
+    # Thin stroke (1px vertical bars)
+    for x in range(10, 100, 8):
+        img[10:24, x : x + 1] = 20
+    # Bold stroke (3px vertical bars)
+    for x in range(10, 100, 8):
+        img[36:50, x : x + 3] = 20
+    d_thin = _estimate_ink_density(img, 5, 8, 110, 26)
+    d_bold = _estimate_ink_density(img, 5, 34, 110, 52)
+    assert d_bold > d_thin * 1.5

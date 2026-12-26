@@ -372,8 +372,14 @@ def apply_pass4_guard(
             continue
 
         raw_stripped = blk.raw_src_text.strip()
+        _is_pure_num_or_date = bool(
+            raw_stripped
+            and not any(ch.isalpha() for ch in raw_stripped)
+            and any(ch.isdigit() for ch in raw_stripped)
+            and re.fullmatch(r"[+\-−–]?\s*\d+(?:[\s.,/:\-−–]\d+)*[.,%]?", raw_stripped)
+        )
         if blk.table_cell_ref is None and raw_stripped and (
-            re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?%?", raw_stripped)
+            _is_pure_num_or_date
             or (len(raw_stripped) == 1 and not ("\u4e00" <= raw_stripped <= "\u9fff"))
             or is_typeface_specimen(raw_stripped)
         ):

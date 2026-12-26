@@ -175,6 +175,15 @@ def _cmp_form(text: str) -> str:
     return re.sub(r"[\s\u3000]+", "", out).casefold()
 
 
+_NON_TRANSLATABLE_URL_RE = re.compile(
+    r"^(?:https?://\S+|www\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}\S*|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$",
+    re.IGNORECASE,
+)
+_NON_TRANSLATABLE_FINANCE_CODES = frozenset(
+    {"IBAN", "BIC", "SWIFT", "SEPA", "EUR", "USD", "GBP", "CHF", "JPY", "CNY", "RMB", "AUD", "CAD", "HKD", "SGD"}
+)
+
+
 def _looks_translatable(src_text: str) -> bool:
     """False for cells whose content is a code, number, unit or single symbol.
 
@@ -187,6 +196,10 @@ def _looks_translatable(src_text: str) -> bool:
         return False
     # Symbols/digits only: nothing to translate.
     if len(text.replace(" ", "")) <= 1:
+        return False
+    if _NON_TRANSLATABLE_URL_RE.fullmatch(text):
+        return False
+    if text in _NON_TRANSLATABLE_FINANCE_CODES:
         return False
     if _NON_LATIN_SCRIPT_RE.search(text):
         return True
@@ -2599,6 +2612,7 @@ async def run_pass6_translate(
     pending_flows: list[tuple[str, list[tuple[int, Any]], str, list[float], list[dict[int, int]], bool, str, str, str]] = []
     mock_provider = is_mock_model(model_name)
     dnt_terms = ir.doc_meta.do_not_translate or []
+    dnt_exact_set = {t.strip().casefold() for t in dnt_terms if t and t.strip()}
     doc_summary = ir.doc_meta.doc_summary
     # Deterministic mock providers emit "[译] <source>" verbatim; bypass script-leak checks for them.
     val_lang = None if mock_provider else dst_lang
@@ -2667,6 +2681,7 @@ async def run_pass6_translate(
             if not mock_provider and (
                 not _looks_translatable(blk.src_text)
                 or is_already_target_language(blk.src_text, src_lang, dst_lang)
+                or (blk.src_text or "").strip().casefold() in dnt_exact_set
             ):
                 blk.dst_text = blk.src_text
                 run_stats.passthrough_skipped += 1

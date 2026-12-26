@@ -802,6 +802,27 @@ def _estimate_ink_height_pt(
     return max(fallback_h * min_ratio, min(fallback_h, ink_pt * 1.15))
 
 
+def _estimate_ink_density(
+    rgb_arr: np.ndarray,
+    px0: int,
+    py0: int,
+    px1: int,
+    py1: int,
+) -> float:
+    """Estimate stroke ink fill density within the tight glyph ink box (for bold detection)."""
+    if (py1 - py0) < 6 or (px1 - px0) < 8:
+        return 0.0
+    patch = rgb_arr[py0:py1, px0:px1].astype(np.float32)
+    bg_med, _ = _dominant_bg_color(patch.reshape(-1, 3))
+    d = np.sqrt(np.sum((patch - bg_med) ** 2, axis=2))
+    ink_rows = np.where(np.mean(d > 45.0, axis=1) >= 0.04)[0]
+    ink_cols = np.where(np.mean(d > 45.0, axis=0) >= 0.04)[0]
+    if ink_rows.size < 4 or ink_cols.size < 6:
+        return 0.0
+    tight = d[int(ink_rows[0]) : int(ink_rows[-1]) + 1, int(ink_cols[0]) : int(ink_cols[-1]) + 1]
+    return float(np.mean(tight > 55.0))
+
+
 def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
     """Snap body-band OCR lines to their median size to eliminate detection-box jitter."""
     if len(ocr_lines) < 4:
@@ -1225,8 +1246,14 @@ def extract_ocr_blocks_from_pil(
             continue
         h_true = _quad_line_height(quad, sx, sy, vh)
         h_cal = _estimate_ink_height_pt(rgb_arr, px0, py0, px1, py1, sy, h_true)
-        fs = round(max(6.0, min(h_cal * 0.76, max_fs)), 2)
+        has_cjk_or_kana = any(
+            ("\u3040" <= ch <= "\u30ff") or ("\u3400" <= ch <= "\u9fff") or ("\uac00" <= ch <= "\ud7af")
+            for ch in clean
+        )
+        fs_raw = h_cal * 0.76 if has_cjk_or_kana else min(h_true * 0.80, h_cal * 0.92)
+        fs = round(max(6.0, min(fs_raw, max_fs)), 2)
         fg_rgb, bg_rgb = _estimate_fg_bg_rgb(rgb_arr, px0, py0, px1, py1)
+        dens = _estimate_ink_density(rgb_arr, px0, py0, px1, py1) if is_full_page else 0.0
         cands.append(
             {
                 "clean": _normalize_ocr_line_text(clean),
@@ -1237,6 +1264,7 @@ def extract_ocr_blocks_from_pil(
                 "fs": fs,
                 "fg": fg_rgb,
                 "bg": bg_rgb,
+                "dens": dens,
             }
         )
 
@@ -1258,7 +1286,23 @@ def extract_ocr_blocks_from_pil(
         non_sig_cands.append(c)
 
     non_sig_cands = _merge_fill_blank_ocr_lines(non_sig_cands, rgb_arr, sx, sy, page_w)
+    bold_dens_thresh = 1.0
+    if is_full_page and len(non_sig_cands) >= 10:
+        dens_vals = [
+            float(c.get("dens", 0.0))
+            for c in non_sig_cands
+            if float(c.get("dens", 0.0)) > 0.05 and sum(c["fg"]) / 3.0 < 120.0
+        ]
+        if len(dens_vals) >= 6:
+            bold_dens_thresh = max(0.22, statistics.median(dens_vals) * 1.26)
     for c in non_sig_cands:
+        fg_luma = sum(c["fg"]) / 3.0
+        is_bold_line = bool(
+            is_full_page
+            and float(c.get("dens", 0.0)) >= bold_dens_thresh
+            and fg_luma < 100.0
+            and len(c["clean"]) >= 3
+        )
         ln = _TextLine(
             chars=[],
             text=c["clean"],
@@ -1267,7 +1311,7 @@ def extract_ocr_blocks_from_pil(
             font_size=c["fs"],
             font_name="",
             font_family="sans",
-            is_bold=False,
+            is_bold=is_bold_line,
             is_italic=False,
             fill_rgb=c["fg"],
             fill_cmyk=None,

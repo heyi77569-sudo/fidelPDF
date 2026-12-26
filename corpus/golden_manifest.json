@@ -118,6 +118,12 @@
       "pages": "1",
       "lang": "en",
       "tags": ["bank_statement", "es2en", "cognate_date_echo"]
+    },
+    {
+      "path": "corpus/04_scanned_seal/german_postbank_statement_scan_de.pdf",
+      "pages": "1,2",
+      "lang": "en",
+      "tags": ["scanned_bank_statement", "borderless_table_align", "numeric_lock", "de2en"]
     }
   ]
 }

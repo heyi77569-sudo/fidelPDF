@@ -1604,6 +1604,16 @@ def _emit_borderless_table_blocks(
     for (cx0, cx1), col_lines in cluster_borderless_table_columns(slines, vr_bbox):
         ordered = sorted(col_lines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))
         cw = max(cx1 - cx0, 15.0)
+        col_min_x0 = min(ln.bbox[0] for ln in col_lines)
+        col_max_x1 = max(ln.bbox[2] for ln in col_lines)
+        left_aligned_cnt = sum(1 for ln in col_lines if abs(ln.bbox[0] - col_min_x0) <= 6.0)
+        right_aligned_cnt = sum(1 for ln in col_lines if abs(ln.bbox[2] - col_max_x1) <= 6.0)
+        col_align: Optional[str] = None
+        if len(col_lines) >= 2:
+            if right_aligned_cnt >= max(2, len(col_lines) * 0.5) and right_aligned_cnt > left_aligned_cnt:
+                col_align = "right"
+            elif left_aligned_cnt >= max(2, len(col_lines) * 0.5):
+                col_align = "left"
         groups: list[list[_TextLine]] = [[ordered[0]]]
         for ln in ordered[1:]:
             prev = groups[-1][-1]
@@ -1618,9 +1628,23 @@ def _emit_borderless_table_blocks(
                 groups.append([ln])
         for gi, grp in enumerate(groups):
             nxt_y0 = min(ln.bbox[1] for ln in groups[gi + 1]) if gi + 1 < len(groups) else None
-            blk = _make_block(page_index, len(blocks) + 1, grp, cx0, cx1, None, median_fs, next_y0=nxt_y0)
+            grp_x0 = min(ln.bbox[0] for ln in grp)
+            # Do not let expanded inter-column whitespace (cx0 << grp_x0) trick _infer_align into "center".
+            eff_cx0 = cx0 if (col_align == "right" or (grp_x0 - cx0) <= 10.0) else grp_x0
+            blk = _make_block(page_index, len(blocks) + 1, grp, eff_cx0, cx1, None, median_fs, next_y0=nxt_y0)
             blk.block_type = "table_cell"
-            blk.layout_bbox[2] = round(min(blk.layout_bbox[2], max(blk.src_bbox[2], cx1)), 2)
+            if col_align == "left":
+                blk.style.align = "left"
+                blk.layout_bbox[0] = blk.src_bbox[0]
+            elif col_align == "right":
+                blk.style.align = "right"
+                blk.layout_bbox[0] = round(min(blk.src_bbox[0], cx0), 2)
+                blk.layout_bbox[2] = round(min(max(blk.src_bbox[2], col_max_x1), cx1), 2)
+            else:
+                if blk.style.align == "center" and (grp_x0 - cx0) > 10.0:
+                    blk.style.align = "left"
+                    blk.layout_bbox[0] = blk.src_bbox[0]
+                blk.layout_bbox[2] = round(min(blk.layout_bbox[2], max(blk.src_bbox[2], cx1)), 2)
             _apply_layer_metadata(blk, grp, source_layer, include_bg, bg_map)
             blocks.append(blk)
 
