@@ -2553,6 +2553,53 @@ def _build_retry_system_prompt(
     )
 
 
+def _build_doc_spacing_canonical_map(ir: IRDocument) -> dict[str, str]:
+    """Unify short blocks split by spurious PDF text-layer spaces (e.g. `A TM Cash Deposit` -> `ATM Cash Deposit`).
+
+    Groups short unlocked blocks by their whitespace-stripped lowercase form; when a group
+    contains both an unsplit canonical phrasing and variants with 1-2 extra intra-word spaces,
+    maps the fragmented variants to the canonical phrasing for cache lookup, dedup, and LLM input.
+    """
+    buckets: dict[str, Counter[str]] = {}
+    for page in ir.pages:
+        if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+            continue
+        for blk in page.blocks:
+            if blk.locked or blk.flow_link is not None:
+                continue
+            raw = (blk.src_text or "").strip()
+            if not raw or len(raw) > 64 or "{{KEEP_" in raw:
+                continue
+            norm = re.sub(r"\s+", " ", raw)
+            compact = re.sub(r"\s+", "", norm).casefold()
+            if len(compact) < 4:
+                continue
+            buckets.setdefault(compact, Counter())[norm] += 1
+
+    canon_map: dict[str, str] = {}
+    for _compact, counts in buckets.items():
+        if len(counts) < 2:
+            continue
+        # Prefer fewest whitespace-delimited tokens (unsplit words), then highest frequency.
+        best = min(counts.keys(), key=lambda s: (len(s.split()), -counts[s], s))
+        best_n = len(best.split())
+        for variant in counts:
+            if variant == best:
+                continue
+            var_tokens = variant.split()
+            diff = len(var_tokens) - best_n
+            if diff <= 0 or diff > 2:
+                continue
+            # For 1-word canonicals (e.g. "ATM" vs "A TM"), guard against merging distinct
+            # two-word phrases like "in to" -> "into" unless a fragment is uppercase/digits.
+            if best_n == 1 and not any(
+                (len(t) <= 2 and (t.isupper() or t.isdigit())) for t in var_tokens
+            ):
+                continue
+            canon_map[variant] = best
+    return canon_map
+
+
 async def run_pass6_translate(
     ir: IRDocument,
     provider: TranslatorProvider,
@@ -2613,6 +2660,7 @@ async def run_pass6_translate(
     mock_provider = is_mock_model(model_name)
     dnt_terms = ir.doc_meta.do_not_translate or []
     dnt_exact_set = {t.strip().casefold() for t in dnt_terms if t and t.strip()}
+    spacing_canon = {} if mock_provider else _build_doc_spacing_canonical_map(ir)
     doc_summary = ir.doc_meta.doc_summary
     # Deterministic mock providers emit "[译] <source>" verbatim; bypass script-leak checks for them.
     val_lang = None if mock_provider else dst_lang
@@ -2689,16 +2737,23 @@ async def run_pass6_translate(
             bud = _estimate_char_budget(blk, ir.doc_meta.target_lang)
             b_buck = budget_bucket(bud)
             has_spans = tagged != blk.src_text
-            blk_g_hash = block_glossary_hash(blk.src_text, ir.doc_meta.glossary, matcher=_contains_term)
+            eff_src = (
+                spacing_canon.get(re.sub(r"\s+", " ", (blk.src_text or "").strip()), blk.src_text)
+                if not has_spans
+                else blk.src_text
+            )
+            if not has_spans and eff_src != blk.src_text:
+                span_src[blk.id] = eff_src
+            blk_g_hash = block_glossary_hash(eff_src, ir.doc_meta.glossary, matcher=_contains_term)
             preset_key = f"{preset}|b{bud}" if bud is not None else preset
             if has_spans:
                 preset_key = f"{preset_key}|sp"
-            ckey = _DiskCache.make_key(model_name, src_lang, dst_lang, preset_key, g_hash, blk.src_text)
+            ckey = _DiskCache.make_key(model_name, src_lang, dst_lang, preset_key, g_hash, eff_src)
             exact_key = TranslationMemoryStore.make_exact_key(
-                PROMPT_REV, model_name, src_lang, dst_lang, preset, blk_g_hash, b_buck, has_spans, blk.src_text
+                PROMPT_REV, model_name, src_lang, dst_lang, preset, blk_g_hash, b_buck, has_spans, eff_src
             )
             hit, hit_kind = _lookup_cached_translation(
-                src_text=blk.src_text,
+                src_text=eff_src,
                 protected_tokens=blk.protected_tokens,
                 glossary=ir.doc_meta.glossary,
                 tm_store=tm_store,
@@ -2873,7 +2928,8 @@ async def run_pass6_translate(
     # - Everything else keys strictly on (span_src, budget_bucket, blk_g_hash).
     def _dedup_key(blk: Any) -> tuple[Any, ...]:
         _pi, _pg, bud, b_buck, has_sp, blk_g_hash, _ex, _ck = blk_meta[blk.id]
-        norm_short = re.sub(r"\s+", " ", (blk.src_text or "").strip()).casefold()
+        eff_text = span_src.get(blk.id, blk.src_text) if not has_sp else blk.src_text
+        norm_short = re.sub(r"\s+", " ", (eff_text or "").strip()).casefold()
         if norm_short and len(norm_short) <= 40 and not has_sp and not (bud is not None and bud <= 12):
             return ("short", norm_short, blk_g_hash)
         return ("exact", span_src.get(blk.id, blk.src_text), b_buck, blk_g_hash)

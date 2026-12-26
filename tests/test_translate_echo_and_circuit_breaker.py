@@ -129,3 +129,55 @@ def test_index_html_surfaces_translation_error_in_status_bar() -> None:
     html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
     assert "txStats.last_error" in html
     assert "翻译失败" in html
+
+
+def test_doc_spacing_canonicalization_unifies_spurious_split_spaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fidelpdf.passes.pass6_translator import _build_doc_spacing_canonical_map
+
+    monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)
+    ir = _make_ir(
+        [
+            "ATM Cash Deposit",
+            "AT M Cash Deposit",
+            "A TM Cash Deposit",
+            "in to",
+            "into",
+        ],
+        target_lang="es",
+    )
+    cmap = _build_doc_spacing_canonical_map(ir)
+    assert cmap.get("AT M Cash Deposit") == "ATM Cash Deposit"
+    assert cmap.get("A TM Cash Deposit") == "ATM Cash Deposit"
+    # Distinct lowercase 2-word phrase must not be merged into 1-word "into".
+    assert "in to" not in cmap
+
+    seen_prompts: list[str] = []
+
+    class _FakeEsProvider:
+        model_name = "test-es-canon"
+
+        async def complete(self, system_prompt: str, user_prompt: str) -> str:
+            if "terminology extractor" in system_prompt.lower():
+                return '{"doc_summary": "Bank statement", "glossary": {}, "do_not_translate": []}'
+            seen_prompts.append(user_prompt)
+            import json as _json
+
+            req = _json.loads(user_prompt)
+            out = {}
+            for k, v in req.items():
+                if v == "ATM Cash Deposit":
+                    out[k] = "Depósito en efectivo en cajero automático"
+                elif v == "in to":
+                    out[k] = "en para"
+                else:
+                    out[k] = "dentro de"
+            return _json.dumps(out, ensure_ascii=False)
+
+    asyncio.run(run_pass6_translate(ir, _FakeEsProvider(), cache_mode="off"))
+    dsts = [b.dst_text for b in ir.pages[0].blocks[:3]]
+    assert dsts == [
+        "Depósito en efectivo en cajero automático",
+        "Depósito en efectivo en cajero automático",
+        "Depósito en efectivo en cajero automático",
+    ]
+    assert all("A TM" not in p and "AT M" not in p for p in seen_prompts)
