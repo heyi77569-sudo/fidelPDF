@@ -181,3 +181,48 @@ def test_structured_address_and_borderless_transaction_lines_stay_separate() -> 
     assert "KBS 93048111 KRT0001/12.15" in texts
     assert "MSGID+35434431143-3143131-19" in texts
     assert "NBOFTX+0000047" in texts
+
+
+def test_find_baseline_rule_ignores_gray_paper_and_inpaint_protects_locked_strokes() -> None:
+    from PIL import Image
+    from fidelpdf.vision.ocr_inpaint import _find_baseline_rule_run, inpaint_page_image
+
+    # Uniform gray paper (luma ~178) must NOT trigger a fake underline blank.
+    gray_paper = np.full((60, 200), 178.0, dtype=np.float32)
+    assert _find_baseline_rule_run(gray_paper, 10, 10, 180, 40) is None
+
+    # A true dark underline (luma ~40) on the same gray paper must still be detected.
+    gray_with_rule = gray_paper.copy()
+    gray_with_rule[36:38, 20:170] = 40.0
+    assert _find_baseline_rule_run(gray_with_rule, 10, 10, 180, 40) is not None
+
+    # Overlapping unlocked block below a locked block must not erase the locked block's ink strokes.
+    arr = np.full((80, 160, 3), 230, dtype=np.uint8)
+    # Draw dark stroke inside locked block y=[16..34] (extending into overlap y=[28..34])
+    arr[20:33, 40:120] = 20
+    # Draw dark stroke inside unlocked block y=[28..56]
+    arr[42:50, 40:120] = 20
+    locked_blk = BlockIR(
+        id="p0_b1",
+        source_layer="ocr_image",
+        src_bbox=[20.0, 16.0, 140.0, 34.0],
+        layout_bbox=[20.0, 16.0, 140.0, 34.0],
+        ocr_line_bboxes=[[20.0, 16.0, 140.0, 34.0]],
+        src_text="015002-310502/313",
+        base_locked=True,
+        locked=True,
+    )
+    unlocked_blk = BlockIR(
+        id="p0_b2",
+        source_layer="ocr_image",
+        src_bbox=[20.0, 28.0, 140.0, 56.0],
+        layout_bbox=[20.0, 28.0, 140.0, 56.0],
+        ocr_line_bboxes=[[20.0, 28.0, 140.0, 56.0]],
+        src_text="BEZUGSGEBUEHR",
+        base_locked=False,
+        locked=False,
+    )
+    out = np.asarray(inpaint_page_image(Image.fromarray(arr), 160.0, 80.0, [locked_blk, unlocked_blk]))
+    # Locked stroke inside the overlap band y=[29..32] must stay dark (<60), while unlocked stroke y=[44..48] is erased (>180).
+    assert float(np.mean(out[29:32, 50:110])) < 60.0
+    assert float(np.mean(out[44:48, 50:110])) > 180.0

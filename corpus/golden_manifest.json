@@ -130,6 +130,12 @@
       "pages": "1,2,5,8",
       "lang": "es",
       "tags": ["bank_statement", "clearscan", "borderless_table", "en2es"]
+    },
+    {
+      "path": "corpus/04_scanned_seal/volksbank_raiffeisenbank_statement_scan_2002_de.pdf",
+      "pages": "1",
+      "lang": "en",
+      "tags": ["scanned_bank_statement", "gray_paper_no_ghost_underscore", "locked_stroke_preserve", "de2en"]
     }
   ]
 }

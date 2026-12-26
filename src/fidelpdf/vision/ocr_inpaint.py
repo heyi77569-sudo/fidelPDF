@@ -1071,9 +1071,13 @@ def _find_baseline_rule_run(
     if pw < 14 or ph < 8:
         return None
 
+    local_bg = float(np.percentile(gray[py0:py1, px0:px1], 80))
+    upper_thresh = min(175.0, local_bg - 35.0)
+    rule_thresh = min(185.0, local_bg - 38.0)
+
     py_split = py0 + max(1, int(ph * 0.52))
     if not from_right:
-        upper = gray[py0:py_split, px0:px1] < 175.0
+        upper = gray[py0:py_split, px0:px1] < upper_thresh
         if float(np.mean(upper)) >= 0.08 or float(np.max(np.mean(upper, axis=0))) >= 0.55:
             return None
 
@@ -1081,7 +1085,7 @@ def _find_baseline_rule_run(
     y_lo = py_split
     y_hi = min(img_h, py1 + 3)
     for ry in range(y_lo, y_hi):
-        strip = np.min(gray[max(0, ry - 1) : min(img_h, ry + 2), px0:px1], axis=0) < 185.0
+        strip = np.min(gray[max(0, ry - 1) : min(img_h, ry + 2), px0:px1], axis=0) < rule_thresh
         runs: list[tuple[int, int]] = []
         cur_s: Optional[int] = None
         last_on = -10
@@ -1101,13 +1105,13 @@ def _find_baseline_rule_run(
                 if re_idx < pw - 20 or rlen < 28:
                     continue
                 upper_lo = min(py_split - 1, py0 + min(4, max(1, int(ph * 0.24))))
-                upper_sub = gray[upper_lo:py_split, px0 + rs : px0 + re_idx] < 175.0
+                upper_sub = gray[upper_lo:py_split, px0 + rs : px0 + re_idx] < upper_thresh
                 if upper_sub.size > 0 and (float(np.mean(upper_sub)) >= 0.12 or float(np.max(np.mean(upper_sub, axis=0))) >= 0.60):
                     continue
             else:
                 if rlen < max(14, int(pw * 0.60)):
                     continue
-            lower_sub = gray[py_split : min(img_h, py1 + 2), px0 + rs : px0 + re_idx] < 175.0
+            lower_sub = gray[py_split : min(img_h, py1 + 2), px0 + rs : px0 + re_idx] < upper_thresh
             if lower_sub.size > 0 and float(np.mean(lower_sub)) >= 0.48:
                 continue
             if best is None or rlen > best[0]:
@@ -1582,9 +1586,17 @@ def inpaint_page_image(
     sy = float(img_h) / max(page_h, 1.0)
 
     boxes_px: list[tuple[int, int, int, int, bool]] = []
+    locked_boxes_px: list[tuple[int, int, int, int]] = []
     for blk in blocks:
         is_locked = blk.base_locked if use_base_locked else blk.locked
         if is_locked:
+            for lb in blk.ocr_line_bboxes or [blk.src_bbox]:
+                lx0 = max(0, int(lb[0] * sx))
+                ly0 = max(0, int(lb[1] * sy))
+                lx1 = min(img_w, int(round(lb[2] * sx)))
+                ly1 = min(img_h, int(round(lb[3] * sy)))
+                if lx1 > lx0 and ly1 > ly0:
+                    locked_boxes_px.append((lx0, ly0, lx1, ly1))
             continue
         is_tbl = blk.block_type == "table_cell"
         for lb in blk.ocr_line_bboxes or [blk.src_bbox]:
@@ -1723,6 +1735,19 @@ def inpaint_page_image(
 
     if np.any(rule_preserve):
         bgr[rule_preserve > 0] = orig_bgr[rule_preserve > 0]
+
+    # Protect locked (preserved-original) text strokes from overlapping unlocked erase boxes.
+    for lx0, ly0, lx1, ly1 in locked_boxes_px:
+        if not any(min(lx1, x1) > max(lx0, x0) and min(ly1, y1) > max(ly0, y0) for x0, y0, x1, y1, _ in boxes_px):
+            continue
+        lpatch = orig_bgr[ly0:ly1, lx0:lx1].astype(np.float32)
+        if lpatch.size == 0:
+            continue
+        lbg, _ = _dominant_bg_color(lpatch.reshape(-1, 3))
+        ld = np.sqrt(np.sum((lpatch - lbg) ** 2, axis=2))
+        lmask = cv2.dilate((ld > 22.0).astype(np.uint8) * 255, np.ones((3, 3), np.uint8), iterations=1)
+        sel = lmask > 0
+        bgr[ly0:ly1, lx0:lx1][sel] = orig_bgr[ly0:ly1, lx0:lx1][sel]
 
     out_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     return Image.fromarray(out_rgb)

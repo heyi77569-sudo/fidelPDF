@@ -1,7 +1,7 @@
 {
   "version": 1,
   "mode": "tm",
-  "updated_at": "2026-12-26T16:53:18+00:00",
+  "updated_at": "2026-12-26T17:36:44+00:00",
   "documents": {
     "corpus/02_academic_twocol/bone_metastases_checkpoint_blockade_osteopontin_en.pdf": {
       "pages_evaluated": 3,
@@ -359,6 +359,23 @@
       "duplicate_block_ids": 0,
       "erased_rule_ratio": 0.0,
       "scan_luma_drift": 0.0
+    },
+    "corpus/04_scanned_seal/volksbank_raiffeisenbank_statement_scan_2002_de.pdf": {
+      "pages_evaluated": 1,
+      "net_collisions": 0,
+      "net_oob": 0,
+      "layout_overlaps": 0,
+      "inverted_boxes": 0,
+      "overflow": 0,
+      "ghost": 0,
+      "ink_stalled": 0,
+      "tofu": 0,
+      "wrong_script": 0,
+      "ghost_underscores": 0,
+      "locked_translatable": 0,
+      "duplicate_block_ids": 0,
+      "erased_rule_ratio": 0.0,
+      "scan_luma_drift": 0.01
     }
   }
 }
