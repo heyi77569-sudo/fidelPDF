@@ -309,6 +309,9 @@ def _count_locked_translatable_blocks(page: PageIR) -> int:
         txt = (blk.src_text or "").strip()
         if not txt or _PAGE_NUM_ONLY_QA_RE.match(txt):
             continue
+        rgb = blk.style.color_rgb or [0, 0, 0]
+        if blk.base_locked and len(txt) <= 8 and len(rgb) >= 3 and rgb[0] >= 145 and (rgb[0] - max(rgb[1], rgb[2])) >= 45:
+            continue
         cjk_hits = len(_CJK_KANA_HANGUL_RE.findall(txt))
         latin_words = _LATIN_WORD_QA_RE.findall(txt)
         ascii_letters = sum(1 for ch in txt if ch.isascii() and ch.isalpha())

@@ -746,12 +746,20 @@ def _estimate_fg_bg_rgb(
         lum = (bg_rgb[0] + bg_rgb[1] + bg_rgb[2]) / 3.0
         fg_rgb = (255, 255, 255) if lum < 128.0 else (0, 0, 0)
         return fg_rgb, bg_rgb
-    # If dark/neutral text strokes coexist with saturated red seal strokes, drop the red seal
+    # If true dark/neutral text strokes coexist with saturated red seal strokes, drop the red seal
     # pixels so a company chop overlapping black text never tints the translated text red.
+    # Require genuine dark neutral strokes (not pink anti-alias edges of pure red titles like 【見本】).
     seal_mask = _red_seal_pixel_mask(core)
-    non_seal_ink = ink_mask & (~seal_mask)
-    if int(np.sum(seal_mask & ink_mask)) >= 4 and int(np.sum(non_seal_ink)) >= max(6, min_ink_lo // 2):
-        ink_mask = non_seal_ink
+    dark_neutral_ink = (
+        ink_mask
+        & (~seal_mask)
+        & (np.max(core, axis=1) < 150.0)
+        & ((core[:, 0] - np.maximum(core[:, 1], core[:, 2])) < 20.0)
+    )
+    n_seal = int(np.sum(seal_mask & ink_mask))
+    n_dark = int(np.sum(dark_neutral_ink))
+    if n_seal >= 4 and n_dark >= max(6, min_ink_lo // 2) and n_dark >= int((n_seal + n_dark) * 0.15):
+        ink_mask = dark_neutral_ink
     ink_px = core[ink_mask]
     ink_d2 = dist2[ink_mask]
     core_cut = float(np.percentile(ink_d2, 50))
@@ -776,10 +784,20 @@ def _estimate_ink_height_pt(
     patch = rgb_arr[py0:py1, px0:px1].astype(np.float32)
     bg_med, _ = _dominant_bg_color(patch.reshape(-1, 3))
     d = np.sqrt(np.sum((patch - bg_med) ** 2, axis=2))
-    # Exclude red seal pixels when non-red text strokes are present so a stamp ring doesn't inflate height.
+    # Exclude red seal pixels only when true dark/neutral text strokes coexist so pure red titles
+    # (whose pink anti-aliased edges have R-max(G,B) < 35) are never stripped down to thin fringes.
     r_ch, g_ch, b_ch = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
     seal_2d = (r_ch >= 135.0) & ((r_ch - np.maximum(g_ch, b_ch)) >= 35.0)
-    if int(np.sum(seal_2d & (d > 35.0))) >= 8 and int(np.sum((~seal_2d) & (d > 35.0))) >= 12:
+    dark_neutral_2d = (
+        (~seal_2d)
+        & (d > 45.0)
+        & (np.max(patch, axis=2) < 150.0)
+        & ((r_ch - np.maximum(g_ch, b_ch)) < 20.0)
+    )
+    n_seal_2d = int(np.sum(seal_2d & (d > 35.0)))
+    n_dark_2d = int(np.sum(dark_neutral_2d))
+    stripped_seal = n_seal_2d >= 8 and n_dark_2d >= 12 and n_dark_2d >= int((n_seal_2d + n_dark_2d) * 0.15)
+    if stripped_seal:
         d = np.where(seal_2d, 0.0, d)
     r0, r1 = 0, patch.shape[0]
     for _ in range(2):
@@ -798,8 +816,50 @@ def _estimate_ink_height_pt(
         return fallback_h
     ink_px = float(int(ink_rows[-1]) - int(ink_rows[0]) + 1)
     ink_pt = ink_px * sy
-    min_ratio = 0.30 if int(np.sum(seal_2d & (d == 0.0))) >= 8 else 0.60
+    min_ratio = 0.30 if stripped_seal else 0.60
     return max(fallback_h * min_ratio, min(fallback_h, ink_pt * 1.15))
+
+
+def _is_red_seal_box(
+    rgb_arr: np.ndarray,
+    px0: int,
+    py0: int,
+    px1: int,
+    py1: int,
+    fg_rgb: tuple[int, int, int],
+    clean: str,
+) -> bool:
+    """Detect short red text enclosed inside a red square/round company stamp missed by layout detection."""
+    s = (clean or "").strip()
+    if not s or len(s) > 8:
+        return False
+    r, g, b = fg_rgb
+    if r < 145 or (r - max(g, b)) < 45:
+        return False
+    img_h, img_w = rgb_arr.shape[:2]
+    pad = max(10, min(28, int(max(py1 - py0, px1 - px0) * 0.55)))
+    ox0, oy0 = max(0, px0 - pad), max(0, py0 - pad)
+    ox1, oy1 = min(img_w, px1 + pad), min(img_h, py1 + pad)
+    if ox1 <= ox0 or oy1 <= oy0:
+        return False
+
+    def _has_red(arr: np.ndarray) -> bool:
+        if arr.size == 0:
+            return False
+        af = arr.astype(np.float32)
+        rm = (af[:, :, 0] >= 140.0) & ((af[:, :, 0] - np.maximum(af[:, :, 1], af[:, :, 2])) >= 35.0)
+        return int(np.sum(rm)) >= 6
+
+    sides = 0
+    if py0 > oy0 and _has_red(rgb_arr[oy0:py0, ox0:ox1]):
+        sides += 1
+    if oy1 > py1 and _has_red(rgb_arr[py1:oy1, ox0:ox1]):
+        sides += 1
+    if px0 > ox0 and _has_red(rgb_arr[oy0:oy1, ox0:px0]):
+        sides += 1
+    if ox1 > px1 and _has_red(rgb_arr[oy0:oy1, px1:ox1]):
+        sides += 1
+    return sides == 4
 
 
 def _estimate_ink_density(
@@ -1397,6 +1457,9 @@ def extract_ocr_blocks_from_pil(
     locked_sigs: list[dict[str, Any]] = []
     non_sig_cands: list[dict[str, Any]] = []
     for c in cands:
+        if is_full_page and _is_red_seal_box(rgb_arr, *c["px"], c["fg"], c["clean"]):
+            locked_sigs.append(c)
+            continue
         if is_full_page and len(cands) >= 6:
             has_rule = _has_signature_rule_below(rgb_arr, *c["px"])
             if _is_handwritten_signature_line(c["clean"], c["sc"], c["h_true"], page_med_sc, page_med_h, has_rule):
@@ -1688,11 +1751,13 @@ def inpaint_page_image(
                 if ring_frac >= 0.55 and float(np.linalg.norm(ring_med - bg_med)) <= 26.0:
                     bg_ref = ring_med
             sub_d = np.sqrt(np.sum((sub - bg_ref) ** 2, axis=2))
-            bg_px = sub.reshape(-1, 3)[sub_d.reshape(-1) <= 16.0]
+            sub_rule = rule_preserve[ry0:ry1, rx0:rx1] > 0
+            bg_sel = (sub_d <= 16.0) & (~sub_rule)
+            bg_px = sub[bg_sel]
             if bg_px.size >= 12 and float(np.mean(np.std(bg_px, axis=0))) <= 1.5:
                 bg_is_flat = True
             sub_h, sub_w = sub.shape[:2]
-            stroke = (sub_d > 16.0).astype(np.uint8) * 255
+            stroke = ((sub_d > 16.0) & (~sub_rule)).astype(np.uint8) * 255
             k = max(3, min(7, (int(round(min(sub_h, sub_w) * 0.06)) | 1)))
             stroke = cv2.dilate(stroke, np.ones((k, k), np.uint8), iterations=1)
             stroke_cov = float(np.mean(stroke > 0))
@@ -1703,7 +1768,11 @@ def inpaint_page_image(
                     cx0, cx1 = max(0, rx0 - pad), min(img_w, rx1 + pad)
                     crop_mask = np.zeros((cy1 - cy0, cx1 - cx0), dtype=np.uint8)
                     crop_mask[ry0 - cy0 : ry1 - cy0, rx0 - cx0 : rx1 - cx0] = stroke
-                    crop_in = bgr[cy0:cy1, cx0:cx1]
+                    crop_in = bgr[cy0:cy1, cx0:cx1].copy()
+                    # Neutralize dark table rules before TELEA so rule ink cannot bleed into cell interiors.
+                    crop_rule = rule_preserve[cy0:cy1, cx0:cx1] > 0
+                    if np.any(crop_rule):
+                        crop_in[crop_rule] = np.clip(np.round(bg_ref), 0, 255).astype(np.uint8)
                     crop_out = cv2.inpaint(crop_in, crop_mask, 3, cv2.INPAINT_TELEA)
                     sel = stroke > 0
                     bgr[ry0:ry1, rx0:rx1][sel] = crop_out[ry0 - cy0 : ry1 - cy0, rx0 - cx0 : rx1 - cx0][sel]

@@ -260,3 +260,55 @@ def test_borderless_table_splits_rows_with_own_column_siblings_and_locks_eq_amou
     )
     apply_pass4_guard(page, [])
     assert eq_blk.locked is True
+
+
+def test_pure_red_title_not_stripped_and_red_seal_box_detected() -> None:
+    from fidelpdf.vision.ocr_inpaint import _estimate_fg_bg_rgb, _estimate_ink_height_pt, _is_red_seal_box
+
+    # Pure red title strokes (~20% area) with pink anti-aliased fringe pixels on white paper
+    img = np.full((60, 160, 3), 255, dtype=np.uint8)
+    for x in range(24, 136, 14):
+        img[10:50, x - 1 : x + 4] = (242, 214, 218)  # pink anti-alias halo (R-max(G,B) < 35)
+        img[12:48, x : x + 3] = (200, 10, 30)        # vivid red core stroke
+    fg, _bg = _estimate_fg_bg_rgb(img, 10, 6, 150, 54)
+    assert fg[0] >= 180 and fg[1] <= 40, f"Pure red title got tinted to {fg}"
+    h_est = _estimate_ink_height_pt(img, 10, 6, 150, 54, sy=0.5, fallback_h=24.0)
+    assert h_est >= 16.0, f"Pure red title height shrank to {h_est}"
+
+    # Red square seal enclosing short red text -> True; bare red text without border -> False
+    assert not _is_red_seal_box(img, 20, 10, 140, 50, (200, 10, 30), "見本")
+    seal_img = np.full((80, 80, 3), 255, dtype=np.uint8)
+    seal_img[10:12, 10:70] = (210, 40, 40)
+    seal_img[68:70, 10:70] = (210, 40, 40)
+    seal_img[10:70, 10:12] = (210, 40, 40)
+    seal_img[10:70, 68:70] = (210, 40, 40)
+    seal_img[30:50, 24:56] = (210, 40, 40)
+    assert _is_red_seal_box(seal_img, 24, 30, 56, 50, (210, 40, 40), "発行印")
+
+
+def test_inpaint_table_rule_does_not_bleed_gray_shadow_into_cell() -> None:
+    from PIL import Image
+    from fidelpdf.vision.ocr_inpaint import inpaint_page_image
+
+    # White cell with slight paper noise (forces TELEA path) bounded by a dark horizontal rule at y=42
+    rng = np.random.default_rng(42)
+    arr = np.clip(250 + rng.integers(-4, 4, size=(60, 200, 3)), 240, 255).astype(np.uint8)
+    arr[42:44, 0:200] = 15   # full-width black table rule
+    for x in range(32, 120, 8):
+        arr[24:41, x : x + 2] = 25  # thin glyph strokes touching just above the rule
+    blk = BlockIR(
+        id="p0_b1",
+        source_layer="ocr_image",
+        block_type="table_cell",
+        src_bbox=[25.0, 20.0, 130.0, 44.0],
+        layout_bbox=[25.0, 20.0, 130.0, 44.0],
+        ocr_line_bboxes=[[25.0, 20.0, 130.0, 44.0]],
+        src_text="SBI Hybrid Deposit",
+        base_locked=False,
+        locked=False,
+    )
+    out = np.asarray(inpaint_page_image(Image.fromarray(arr), 200.0, 60.0, [blk]))
+    # Interior just above the rule (y=36..40) must stay clean bright (>220), no dark TELEA bleed
+    assert float(np.mean(out[36:40, 35:115])) > 220.0
+    # The horizontal rule itself at y=42..44 must remain sharp and dark (<60)
+    assert float(np.mean(out[42:44, 35:115])) < 60.0
