@@ -78,5 +78,6 @@
 #canvasToast .toast-act.sec{background:rgba(255,255,255,.18)}
 #canvasToast .toast-act.sec:hover{background:rgba(255,255,255,.30)}
 
-/* Ensure #rightBody is positioned so #ctxFloatBar coordinates work cleanly */
+/* Ensure #rightBody is positioned for #ctxFloatBar and leave bottom clearance for #canvasDock */
+#leftBody,#rightBody{padding-bottom:74px}
 #rightBody{position:relative}

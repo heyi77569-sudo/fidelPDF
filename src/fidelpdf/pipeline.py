@@ -16,6 +16,7 @@ import pypdfium2 as pdfium
 from fidelpdf.canvas_ops import (
     PageHistoryStore,
     merge_blocks_on_page,
+    page_base_signature,
     sample_block_bg_rgb,
     split_block_on_page,
     sync_pages_clean_base,
@@ -799,6 +800,14 @@ class FidelPDFEngine:
                 f"IR revision conflict: expected {expected_revision}, got {ir.ir_revision}",
                 409,
             )
+        if not block_patches:
+            return {
+                "ir_revision": ir.ir_revision,
+                "base_pdf_updated": False,
+                "clean_base_pdf": ir.doc_meta.clean_base_pdf,
+                "updated_pages": [],
+                "history": PageHistoryStore(ws, target_lang).meta(),
+            }
         block_map = {blk.id: (page, blk) for page in ir.pages for blk in page.blocks}
         touched_pages: set[int] = set()
         lock_changed_pages: set[int] = set()
@@ -1081,6 +1090,9 @@ class FidelPDFEngine:
             )
 
         before_snap = {page.page_index: page.model_dump()}
+        was_bypassed = bool(getattr(page, "page_bypass_original", False))
+        if was_bypassed:
+            page.page_bypass_original = False
         page.runtime_warnings = [w for w in page.runtime_warnings if w != WARN_PAGE_TRANSLATE_FAILED]
         for blk in page.blocks:
             blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
@@ -1097,26 +1109,37 @@ class FidelPDFEngine:
                 tm_store.close()
 
         typeset_page_with_layout(page)
+        base_updated = sync_pages_clean_base(ws, target_lang, ir, {page.page_index}) if was_bypassed else False
         ir.ir_revision += 1
         ws.save_lang_ir(target_lang, ir)
         hist_meta = PageHistoryStore(ws, target_lang).push(
             f"重译第 {page.page_index + 1} 页",
             before_snap,
             {page.page_index: page.model_dump()},
-            affects_base=False,
+            affects_base=base_updated,
         )
-        return {"ir_revision": ir.ir_revision, "page": serialize_page_for_ui(page), "history": hist_meta}
+        return {
+            "ir_revision": ir.ir_revision,
+            "base_pdf_updated": base_updated,
+            "page": serialize_page_for_ui(page),
+            "history": hist_meta,
+        }
 
     def history_step(self, workspace_dir: Path | str, target_lang: str, direction: str) -> dict[str, Any]:
         """Apply one Undo or Redo step and rebuild affected CoW clean_base pages if needed."""
         ws = JobWorkspace(workspace_dir)
         ir = ws.load_lang_ir(target_lang)
+        prev_sigs = {p.page_index: page_base_signature(p) for p in ir.pages}
         label, affected_pages, affects_base, hist_meta = PageHistoryStore(ws, target_lang).apply_step(ir, direction)
-        base_updated = False
-        if affects_base and affected_pages:
-            base_updated = sync_pages_clean_base(ws, target_lang, ir, set(affected_pages))
+        base_changed = {
+            p_idx for p_idx in affected_pages if prev_sigs.get(p_idx) != page_base_signature(ir.pages[p_idx])
+        }
+        if affects_base:
+            base_changed.update(affected_pages)
+        base_updated = sync_pages_clean_base(ws, target_lang, ir, base_changed) if base_changed else False
         for p_idx in affected_pages:
-            typeset_page_with_layout(ir.pages[p_idx])
+            if not getattr(ir.pages[p_idx], "page_bypass_original", False):
+                typeset_page_with_layout(ir.pages[p_idx])
         ir.ir_revision += 1
         ws.save_lang_ir(target_lang, ir)
         return {

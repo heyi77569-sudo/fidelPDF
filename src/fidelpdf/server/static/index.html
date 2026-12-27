@@ -1217,7 +1217,7 @@ function clampBboxToPage(nb, page, preserveSize) {
 
 function mountHandles(db, b) {
   db.querySelectorAll(":scope > .handle").forEach(h => h.remove());
-  if (!b || b.locked) return;
+  if (!b || b.locked || b.erased) return;
   for (const hc of ["h-nw", "h-ne", "h-sw", "h-se", "h-n", "h-s", "h-w", "h-e"]) {
     const h = document.createElement("div"); h.className = "handle " + hc;
     h.onmousedown = (ev) => startDragOrResize(ev, b, db, hc);
@@ -1302,9 +1302,9 @@ function drawPageOverlay(p) {
     } else if (!b.locked && !(b.typeset_result && b.typeset_result.warning)) {
       txt.style.overflow = "visible";
     }
-    txt.style.color = b.locked ? "transparent" : `rgb(${b.style.color_rgb.join(",")})`;
+    txt.style.color = (b.locked || b.erased) ? "transparent" : `rgb(${b.style.color_rgb.join(",")})`;
     txt.style.textAlign = b.style.align;
-    if (b.locked) {
+    if (b.locked || b.erased) {
       txt.textContent = "";
     } else {
       txt.appendChild(buildStyledPreview(b));
@@ -1501,6 +1501,7 @@ function selectBlock(b) {
     flushCoalescedPatch();
   }
   const prevId = prev ? prev.id : null;
+  if (window.CanvasTools && CanvasTools.clearMultiSelect) CanvasTools.clearMultiSelect(false);
   selectedBlock = b;
   syncInspector(b);
   updateSelectionUI(prevId, b);

@@ -2141,7 +2141,7 @@ async def retranslate_page_blocks(
     targets = [
         blk
         for blk in getattr(page, "blocks", [])
-        if not blk.locked and (blk.src_text or "").strip()
+        if not blk.locked and not getattr(blk, "erased", False) and (blk.src_text or "").strip()
     ]
     if not targets:
         return
@@ -2736,7 +2736,7 @@ async def run_pass6_translate(
         if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
             continue
         for blk in page.blocks:
-            if blk.locked or not blk.src_text.strip():
+            if blk.locked or getattr(blk, "erased", False) or not blk.src_text.strip():
                 continue
             run_stats.blocks_total += 1
             tagged = wrap_inline_span_tags(blk)

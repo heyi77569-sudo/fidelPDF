@@ -42,6 +42,24 @@ def next_block_id(page: PageIR) -> str:
     return f"p{page.page_index}_b{max_idx + 1}"
 
 
+def page_base_signature(page: PageIR) -> tuple[Any, ...]:
+    """Deterministic fingerprint of everything on `page` that affects clean_base.pdf rendering."""
+    return (
+        bool(getattr(page, "page_bypass_original", False)),
+        tuple(
+            (
+                b.id,
+                bool(b.locked),
+                bool(b.base_locked),
+                bool(getattr(b, "erased", False)),
+                bool(getattr(b, "user_created", False)),
+                tuple(round(float(v), 1) for v in (b.src_bbox or [])[:4]),
+            )
+            for b in page.blocks
+        ),
+    )
+
+
 def page_needs_custom_base(page: PageIR) -> bool:
     """True when a page deviates from shared clean_base.pdf and requires language-private CoW base."""
     return bool(
@@ -326,6 +344,7 @@ async def merge_blocks_on_page(
     primary = ordered[0]
     absorbed_ids = {m.id for m in ordered[1:]}
     any_locked = any(m.locked for m in ordered)
+    any_base_locked = any(m.base_locked for m in ordered)
 
     if primary.initial_snapshot is None:
         primary.initial_snapshot = {
@@ -418,6 +437,10 @@ async def merge_blocks_on_page(
             if b.flow_link is not None and b.flow_link.group_id in touched_groups:
                 b.flow_link = None
 
+    if any_base_locked:
+        # Preserve base_locked=True on the merged block so page_needs_custom_base() stays True
+        # (prevents reverting to shared clean_base.pdf where an absorbed base_locked block wasn't stripped).
+        primary.base_locked = True
     primary.locked = False
     primary.erased = False
     primary.user_edited = True
@@ -449,7 +472,7 @@ async def merge_blocks_on_page(
 
     typeset_page_with_layout(page)
     base_updated = False
-    if any_locked:
+    if any_locked or any_base_locked:
         base_updated = sync_pages_clean_base(ws, target_lang, ir, {page_index})
     ir.ir_revision += 1
     ws.save_lang_ir(target_lang, ir)
@@ -551,17 +574,47 @@ def _partition_vector_op_refs(
         return None
     bx0, by0, bx1, by1 = [float(v) for v in blk.src_bbox[:4]]
     tol = 2.0
-    c_first: list[Any] = []
-    c_second: list[Any] = []
+    in_blk: list[Any] = []
     for ch in chars:
         cx = (ch.src_bbox[0] + ch.src_bbox[2]) * 0.5
         cy = (ch.src_bbox[1] + ch.src_bbox[3]) * 0.5
-        if not (bx0 - tol <= cx <= bx1 + tol and by0 - tol <= cy <= by1 + tol):
-            continue
-        if axis == "vertical":
-            (c_first if cx < split_pos else c_second).append(ch)
-        else:
-            (c_first if cy < split_pos else c_second).append(ch)
+        if bx0 - tol <= cx <= bx1 + tol and by0 - tol <= cy <= by1 + tol:
+            in_blk.append(ch)
+    if len(in_blk) < 2:
+        return None
+
+    # Cluster chars into physical text lines so horizontal splits NEVER slice low-sitting
+    # punctuation (e.g. CJK '，；。') off a single physical line.
+    in_blk.sort(key=lambda c: (float(c.baseline_y or c.src_bbox[3]), float(c.src_bbox[0])))
+    phys_lines: list[list[Any]] = []
+    for ch in in_blk:
+        base_y = float(ch.baseline_y or ch.src_bbox[3])
+        fs = max(float(ch.font_size or 8.0), 4.0)
+        if phys_lines:
+            rep = phys_lines[-1][0]
+            rep_y = float(rep.baseline_y or rep.src_bbox[3])
+            rep_fs = max(float(rep.font_size or 8.0), 4.0)
+            if abs(base_y - rep_y) <= max(fs, rep_fs) * 0.55:
+                phys_lines[-1].append(ch)
+                continue
+        phys_lines.append([ch])
+    for ln in phys_lines:
+        ln.sort(key=lambda c: float(c.src_bbox[0]))
+
+    c_first: list[Any] = []
+    c_second: list[Any] = []
+    if axis == "vertical":
+        for ln in phys_lines:
+            for ch in ln:
+                cx = (ch.src_bbox[0] + ch.src_bbox[2]) * 0.5
+                (c_first if cx < split_pos else c_second).append(ch)
+    else:
+        if len(phys_lines) < 2:
+            # Single physical source line cannot be horizontally sliced into two vector halves.
+            return None
+        for ln in phys_lines:
+            line_cy = sum((c.src_bbox[1] + c.src_bbox[3]) * 0.5 for c in ln) / len(ln)
+            (c_first if line_cy < split_pos else c_second).extend(ln)
     if not c_first or not c_second:
         return None
     txt1 = "".join(c.char for c in c_first).strip()
@@ -626,8 +679,10 @@ async def split_block_on_page(
         sbox1, sbox2 = [sx0, sy0, sx1, src_split_y], [sx0, src_split_y, sx1, sy1]
         vec_axis, vec_pos = "horizontal", src_split_y
     elif axis == "vertical":
+        if lw < 24.0:
+            raise FidelPDFError("ERR_INVALID_SPLIT", "该块宽度过窄，无法继续竖切分列", 400)
         sx_cut = float(split_pos_pt) if split_pos_pt is not None else (lx0 + lw * 0.5)
-        sx_cut = round(max(lx0 + 8.0, min(lx1 - 8.0, sx_cut)), 2)
+        sx_cut = round(max(lx0 + 12.0, min(lx1 - 12.0, sx_cut)), 2)
         ratio = max(0.15, min(0.85, (sx_cut - lx0) / lw))
         src_cut = round(sx0 + sw * ratio, 2)
         if "\n" in full_dst:
@@ -647,8 +702,10 @@ async def split_block_on_page(
         sbox1, sbox2 = [sx0, sy0, src_cut, sy1], [src_cut, sy0, sx1, sy1]
         vec_axis, vec_pos = "vertical", src_cut
     else:
+        if lh < 12.0:
+            raise FidelPDFError("ERR_INVALID_SPLIT", "该块高度过窄，无法继续横切（按住 Shift 可竖切分列）", 400)
         sy_cut = float(split_pos_pt) if split_pos_pt is not None else (ly0 + lh * 0.5)
-        sy_cut = round(max(ly0 + 4.0, min(ly1 - 4.0, sy_cut)), 2)
+        sy_cut = round(max(ly0 + 6.0, min(ly1 - 6.0, sy_cut)), 2)
         ratio = max(0.15, min(0.85, (sy_cut - ly0) / lh))
         src_cut = round(sy0 + sh * ratio, 2)
         ts_lines = (blk.typeset_result.lines if blk.typeset_result and blk.typeset_result.lines else [])

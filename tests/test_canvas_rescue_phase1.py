@@ -251,3 +251,78 @@ def test_split_block_horizontal_vertical_cursor_and_independent_restore(tmp_path
     cb1 = next(b for b in r_sc.json()["updated_pages"][0]["blocks"] if b["id"] == c_id1)
     cb2 = next(b for b in r_sc.json()["updated_pages"][0]["blocks"] if b["id"] == c_id2)
     assert cb1["dst_text"] == "前半段内容" and cb2["dst_text"] == "后半段内容"
+
+
+def test_fix076_empty_patch_narrow_split_guard_base_locked_merge_and_bypass_retranslate(
+    tmp_path: Path, make_sample_pdf, monkeypatch
+) -> None:
+    monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)
+    src = make_sample_pdf()
+    ws_root = tmp_path / "ws_fix076"
+    app = create_app(workspace_root=ws_root)
+    client = TestClient(app)
+    job_id, ir_data = _create_mock_job(client, src, "zh")
+
+    # 1. Empty PATCH blocks list returns 200 without IndexError.
+    r_empty = client.patch(
+        f"/api/v1/jobs/{job_id}/ir?lang=zh",
+        json={"ir_revision": ir_data["ir_revision"], "blocks": []},
+    )
+    assert r_empty.status_code == 200 and r_empty.json()["updated_pages"] == []
+
+    # 2. Horizontal split on a 10pt single-line block is cleanly rejected with 400.
+    ws = JobWorkspace(ws_root / job_id)
+    ir = ws.load_lang_ir("zh")
+    b0 = ir.pages[0].blocks[0]
+    b0.layout_bbox = [b0.layout_bbox[0], b0.layout_bbox[1], b0.layout_bbox[2], b0.layout_bbox[1] + 10.0]
+    ws.save_lang_ir("zh", ir)
+    r_tiny = client.post(
+        f"/api/v1/jobs/{job_id}/blocks/{b0.id}/split",
+        json={"lang": "zh", "axis": "horizontal", "retranslate": False},
+    )
+    assert r_tiny.status_code == 400 and r_tiny.json()["code"] == "ERR_INVALID_SPLIT"
+
+    # 3. Merging an unlocked base_locked=True block into base_locked=False keeps custom CoW base active.
+    ir2 = ws.load_lang_ir("zh")
+    b_a, b_b = ir2.pages[0].blocks[0], ir2.pages[0].blocks[1]
+    b_a.base_locked = False
+    b_a.locked = False
+    b_b.base_locked = True
+    b_b.locked = False
+    ws.save_lang_ir("zh", ir2)
+    r_m = client.post(
+        f"/api/v1/jobs/{job_id}/pages/0/blocks/merge",
+        json={"lang": "zh", "block_ids": [b_a.id, b_b.id], "retranslate": False},
+    )
+    assert r_m.status_code == 200
+    ir_merged = ws.load_lang_ir("zh")
+    merged_blk = next(b for b in ir_merged.pages[0].blocks if b.id == r_m.json()["merged_block_id"])
+    assert merged_blk.base_locked is True and merged_blk.locked is False
+    assert ir_merged.pages[0].has_custom_lock_override is True
+    assert ws.lang_clean_base_path("zh").exists()
+
+    # 4. Page retranslate skips erased blocks and exits page_bypass_original=True cleanly.
+    ir_merged.pages[0].blocks[0].erased = True
+    ir_merged.pages[0].blocks[0].dst_text = "SHOULD_STAY_ERASED"
+    ws.save_lang_ir("zh", ir_merged)
+    assert client.post(f"/api/v1/jobs/{job_id}/pages/0/mode", json={"lang": "zh", "bypass_original": True}).status_code == 200
+    r_rp = client.post(
+        f"/api/v1/jobs/{job_id}/pages/0/retranslate",
+        json={"lang": "zh", "provider": "mock"},
+    )
+    assert r_rp.status_code == 200
+    ir_after = ws.load_lang_ir("zh")
+    assert ir_after.pages[0].page_bypass_original is False
+    assert ir_after.pages[0].blocks[0].erased is True
+    assert ir_after.pages[0].blocks[0].dst_text == "SHOULD_STAY_ERASED"
+
+    # 5. Frontend FIX-076 interaction contracts.
+    js = Path("src/fidelpdf/server/static/canvas_tools.js").read_text(encoding="utf-8")
+    css = Path("src/fidelpdf/server/static/canvas_tools.css").read_text(encoding="utf-8")
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    assert "let busyAction = false;" in js
+    assert "let splitLastClient = null;" in js
+    assert "b.user_edited && Array.isArray(b.style.bg_color_rgb)" in js
+    assert "clearMultiSelect," in js
+    assert "#leftBody,#rightBody{padding-bottom:74px}" in css
+    assert "if (b.locked || b.erased)" in html

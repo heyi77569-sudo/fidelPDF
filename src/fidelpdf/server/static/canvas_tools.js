@@ -15,9 +15,14 @@
   let toastTimer = null;
   let splitGuideEl = null;
   let splitTargetBlock = null;
+  let splitTargetEl = null;
+  let splitLastClient = null;
   let splitHoverAxis = "horizontal";
   let splitHoverPosPt = null;
   let splitShiftHeld = false;
+  let busyAction = false;
+  let groupNudgeTimer = null;
+  let groupNudgePending = null;
 
   function el(id) { return document.getElementById(id); }
 
@@ -144,14 +149,17 @@
   async function doHistoryStep(dir) {
     const host = H();
     const jobId = host.getJobId(), lang = host.getDstLang();
-    if (!jobId) return;
+    if (!jobId || busyAction) return;
     if (dir === "undo" && !historyMeta.can_undo) return;
     if (dir === "redo" && !historyMeta.can_redo) return;
+    busyAction = true;
     closeInlineEditor(false);
-    await host.flushAllPendingEdits();
     try {
+      await host.flushAllPendingEdits();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
       const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/history/${dir}?lang=${encodeURIComponent(lang)}`, { method: "POST" });
       const data = await res.json();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
       if (!res.ok) return host.setStatus((dir === "undo" ? "撤销失败: " : "重做失败: ") + (data.message || res.status), "err");
       clearMultiSelect(false);
       applyServerPageUpdates(data);
@@ -161,42 +169,49 @@
       host.setStatus(dir === "undo" ? `已撤销：${lbl}` : `已重做：${lbl}`, "done");
     } catch (err) {
       host.setStatus("历史操作异常: " + err.message, "err");
-    }
+    } finally { busyAction = false; }
   }
 
   async function sampleBgForBlock(blk) {
     const host = H();
     const b = blk || host.getSelectedBlock();
     const jobId = host.getJobId(), lang = host.getDstLang();
-    if (!jobId || !b || b.locked) return;
-    await host.flushAllPendingEdits();
+    if (!jobId || !b || b.locked || b.erased || busyAction) return;
+    busyAction = true;
     try {
+      await host.flushAllPendingEdits();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
       const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(b.id)}/sample-bg`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lang, apply: true }),
       });
       const data = await res.json();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
       if (!res.ok) return host.setStatus("吸色遮底失败: " + (data.message || res.status), "err");
       applyServerPageUpdates(data, b.id);
       const rgb = data.sampled_rgb || [255, 255, 255];
       showToast(`已吸取周边底色 rgb(${rgb.join(",")}) 遮盖残影`, [{ label: "撤销", onClick: () => doHistoryStep("undo") }]);
     } catch (err) { host.setStatus("吸色异常: " + err.message, "err"); }
+    finally { busyAction = false; }
   }
 
   async function togglePageBypass(pageIndex) {
     const host = H();
     const jobId = host.getJobId(), lang = host.getDstLang(), irDoc = host.getIrDoc();
-    if (!jobId || !irDoc) return;
+    if (!jobId || !irDoc || busyAction) return;
     const pg = irDoc.pages.find(p => p.page_index === pageIndex);
     if (!pg) return;
     const nextBypass = !pg.page_bypass_original;
-    await host.flushAllPendingEdits();
+    busyAction = true;
     try {
+      await host.flushAllPendingEdits();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
       const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${pageIndex}/mode`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lang, bypass_original: nextBypass }),
       });
       const data = await res.json();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
       if (!res.ok) return host.setStatus("切页模式失败: " + (data.message || res.status), "err");
       if (nextBypass) { clearMultiSelect(false); host.closeInspector(); }
       applyServerPageUpdates(data);
@@ -204,6 +219,7 @@
         { label: "撤销", onClick: () => doHistoryStep("undo") },
       ]);
     } catch (err) { host.setStatus("切页模式异常: " + err.message, "err"); }
+    finally { busyAction = false; }
   }
 
   async function eraseBlocks(blocks, erasedFlag) {
@@ -242,16 +258,22 @@
     const host = H();
     const jobId = host.getJobId(), lang = host.getDstLang();
     const blks = getMultiSelectedBlocks();
-    if (!jobId || blks.length < 2 || selectedPageIdx === null) return;
-    await host.flushAllPendingEdits();
-    host.setStatus(retranslate ? `正在合并 ${blks.length} 个块并 AI 重译...` : `正在合并 ${blks.length} 个块...`, "live");
+    if (!jobId || blks.length < 2 || selectedPageIdx === null || busyAction) return;
+    busyAction = true;
     try {
+      await host.flushAllPendingEdits();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
+      host.setStatus(retranslate ? `正在合并 ${blks.length} 个块并 AI 重译...` : `正在合并 ${blks.length} 个块...`, "live");
       const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${selectedPageIdx}/blocks/merge`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lang, block_ids: blks.map(b => b.id), retranslate: Boolean(retranslate) }),
       });
       const data = await res.json();
-      if (!res.ok) return host.setStatus("合并失败: " + (data.message || res.status), "err");
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
+      if (!res.ok) {
+        showToast(data.message || "合并失败");
+        return host.setStatus("合并失败: " + (data.message || res.status), "err");
+      }
       clearMultiSelect(false);
       applyServerPageUpdates(data, data.merged_block_id);
       showToast(retranslate ? `已合并 ${blks.length} 块并完成重译` : `已合并 ${blks.length} 块`, [
@@ -259,15 +281,18 @@
       ]);
       host.setStatus("合并完成", "done");
     } catch (err) { host.setStatus("合并异常: " + err.message, "err"); }
+    finally { busyAction = false; }
   }
 
   async function splitBlockAction(blk, axis, splitPosPt, cursorIndex, retranslate) {
     const host = H();
     const jobId = host.getJobId(), lang = host.getDstLang();
-    if (!jobId || !blk || blk.locked || blk.erased) return;
-    await host.flushAllPendingEdits();
-    host.setStatus("正在拆分块...", "live");
+    if (!jobId || !blk || blk.locked || blk.erased || busyAction) return;
+    busyAction = true;
     try {
+      await host.flushAllPendingEdits();
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
+      host.setStatus("正在拆分块...", "live");
       const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(blk.id)}/split`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -279,7 +304,11 @@
         }),
       });
       const data = await res.json();
-      if (!res.ok) return host.setStatus("拆分失败: " + (data.message || res.status), "err");
+      if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
+      if (!res.ok) {
+        showToast(data.message || "无法拆分此块");
+        return host.setStatus("拆分失败: " + (data.message || res.status), "err");
+      }
       setToolMode("select");
       const ids = Array.isArray(data.block_ids) ? data.block_ids : [blk.id];
       applyServerPageUpdates(data, ids[0]);
@@ -289,26 +318,42 @@
           label: "AI重译两块",
           secondary: true,
           onClick: async () => {
-            for (const bid of ids) {
-              await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(bid)}/retranslate`, {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ lang, instruction: "" }),
-              });
-            }
-            const irRes = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(lang)}`);
-            if (irRes.ok) {
-              const latest = await irRes.json();
-              const pgIdx = (data.updated_pages && data.updated_pages[0]) ? data.updated_pages[0].page_index : 0;
-              const pg = (latest.pages || []).find(p => p.page_index === pgIdx);
-              if (pg) applyServerPageUpdates({ ir_revision: latest.ir_revision, history: latest.history, updated_pages: [pg] }, ids[0]);
-              showToast("已完成两块重译");
-            }
+            if (busyAction || host.getJobId() !== jobId || host.getDstLang() !== lang) return;
+            busyAction = true;
+            host.setStatus("正在 AI 重译拆分后的两块...", "live");
+            try {
+              for (const bid of ids) {
+                const rr = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(bid)}/retranslate`, {
+                  method: "POST", headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ lang, instruction: "" }),
+                });
+                if (!rr.ok) {
+                  const errD = await rr.json().catch(() => ({}));
+                  host.setStatus("重译失败: " + (errD.message || rr.status), "err");
+                  showToast("部分块重译失败，请重试");
+                  return;
+                }
+              }
+              if (host.getJobId() !== jobId || host.getDstLang() !== lang) return;
+              const irRes = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(lang)}`);
+              if (irRes.ok && host.getJobId() === jobId && host.getDstLang() === lang) {
+                const latest = await irRes.json();
+                const pgIdx = (data.updated_pages && data.updated_pages[0]) ? data.updated_pages[0].page_index : 0;
+                const pg = (latest.pages || []).find(p => p.page_index === pgIdx);
+                if (pg) applyServerPageUpdates({ ir_revision: latest.ir_revision, history: latest.history, updated_pages: [pg] }, ids[0]);
+                showToast("已完成两块重译");
+                host.setStatus("两块重译完成", "done");
+              }
+            } catch (err) {
+              host.setStatus("重译异常: " + err.message, "err");
+            } finally { busyAction = false; }
           },
         });
       }
       showToast("已拆分为 2 个独立块", actions);
       host.setStatus("拆分完成", "done");
     } catch (err) { host.setStatus("拆分异常: " + err.message, "err"); }
+    finally { busyAction = false; }
   }
 
   async function splitAtCursor() {
@@ -370,7 +415,7 @@
       align: b.style.align || "left",
       valign: b.style.valign || "top",
       color_rgb: [...(b.style.color_rgb || [29, 29, 31])],
-      bg_color_rgb: Array.isArray(b.style.bg_color_rgb) ? [...b.style.bg_color_rgb] : null,
+      bg_color_rgb: (b.user_edited && Array.isArray(b.style.bg_color_rgb)) ? [...b.style.bg_color_rgb] : null,
     };
     setToolMode("painter");
   }
@@ -486,6 +531,8 @@
       maxR = Math.max(maxR, r.right - rbRect.left + rb.scrollLeft);
       maxB = Math.max(maxB, r.bottom - rbRect.top + rb.scrollTop);
     }
+    bar.style.left = "0px";
+    bar.style.top = "0px";
     bar.classList.add("open");
     const bw = bar.offsetWidth || 320;
     const bh = bar.offsetHeight || 34;
@@ -494,7 +541,7 @@
     const maxLeft = rb.scrollLeft + Math.max(20, rb.clientWidth - bw - 14);
     left = Math.max(minLeft, Math.min(maxLeft, left));
     let top = minT - bh - 10;
-    if (top < rb.scrollTop + 8) top = maxB + 10;
+    if (top < 8) top = maxB + 10;
     bar.style.left = Math.round(left) + "px";
     bar.style.top = Math.round(top) + "px";
   }
@@ -579,11 +626,13 @@
     ta.value = origVal;
     const fittedFs = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
     const lh = b.typeset_result ? b.typeset_result.fitted_line_height : (b.style.line_height || 1.2);
-    const wPx = Math.max(48, (b.layout_bbox[2] - b.layout_bbox[0]) * vs);
-    const hPx = Math.max(24, (b.layout_bbox[3] - b.layout_bbox[1]) * vs);
-    ta.style.left = (b.layout_bbox[0] * vs - 2) + "px";
-    ta.style.top = (b.layout_bbox[1] * vs - 2) + "px";
-    ta.style.width = (wPx + 8) + "px";
+    const isRot = Math.abs(Number(b.rotation || 0)) > 15;
+    const wPx = Math.max(isRot ? 180 : 120, (b.layout_bbox[2] - b.layout_bbox[0]) * vs + 12);
+    const hPx = Math.max(26, (b.layout_bbox[3] - b.layout_bbox[1]) * vs);
+    const maxLeftPx = Math.max(0, (rov.clientWidth || 600) - wPx - 4);
+    ta.style.left = Math.min(maxLeftPx, Math.max(0, b.layout_bbox[0] * vs - 2)) + "px";
+    ta.style.top = Math.max(0, b.layout_bbox[1] * vs - 2) + "px";
+    ta.style.width = wPx + "px";
     ta.style.minHeight = (hPx + 6) + "px";
     ta.style.fontSize = Math.max(10, fittedFs * vs) + "px";
     ta.style.lineHeight = String(lh);
@@ -633,9 +682,11 @@
       const insTa = el("insText");
       if (insTa) { insTa.value = nextVal; insTa.classList.remove("dirty"); }
       host.sendPatch([{ id: block.id, dst_text: nextVal }]);
-    } else if (!commit) {
-      const insTa = el("insText");
-      if (insTa) { insTa.value = origVal; insTa.classList.remove("dirty"); }
+    } else {
+      if (!commit) {
+        const insTa = el("insText");
+        if (insTa) { insTa.value = origVal; insTa.classList.remove("dirty"); }
+      }
       updateFloatBar();
     }
   }
@@ -852,18 +903,22 @@
   function clearSplitGuide() {
     if (splitGuideEl) { splitGuideEl.remove(); splitGuideEl = null; }
     splitTargetBlock = null;
+    splitTargetEl = null;
+    splitLastClient = null;
     splitHoverPosPt = null;
   }
 
   function updateSplitGuide(ev, b, db) {
-    if (toolMode !== "split" || !b || b.locked || b.erased) { clearSplitGuide(); return; }
+    if (toolMode !== "split" || !b || b.locked || b.erased || !db || !db.isConnected) { clearSplitGuide(); return; }
     const rect = db.getBoundingClientRect();
     const vs = H().getViewScale();
     const axis = (ev.shiftKey || splitShiftHeld) ? "vertical" : "horizontal";
     splitTargetBlock = b;
+    splitTargetEl = db;
+    splitLastClient = { x: ev.clientX, y: ev.clientY };
     splitHoverAxis = axis;
     if (!splitGuideEl || splitGuideEl.parentElement !== db) {
-      clearSplitGuide();
+      if (splitGuideEl) splitGuideEl.remove();
       splitGuideEl = document.createElement("div");
       splitGuideEl.className = "split-guide";
       const tip = document.createElement("span");
@@ -972,7 +1027,12 @@
       doHistoryStep("redo");
       return;
     }
-    if (e.key === "Shift") splitShiftHeld = true;
+    if (e.key === "Shift") {
+      splitShiftHeld = true;
+      if (toolMode === "split" && splitTargetBlock && splitTargetEl && splitLastClient) {
+        updateSplitGuide({ clientX: splitLastClient.x, clientY: splitLastClient.y, shiftKey: true }, splitTargetBlock, splitTargetEl);
+      }
+    }
     if (isInputFocused()) return;
 
     if (e.code === "Space" && !e.repeat) {
@@ -1005,18 +1065,36 @@
       const irDoc = host.getIrDoc();
       const page = irDoc && irDoc.pages.find(p => p.page_index === selectedPageIdx);
       if (blks.length && page) {
+        const vs = host.getViewScale();
         const patches = blks.map((b) => {
           const nb = host.clampBboxToPage([b.layout_bbox[0] + dx, b.layout_bbox[1] + dy, b.layout_bbox[2] + dx, b.layout_bbox[3] + dy], page, true);
           b.layout_bbox = nb;
+          const boxEl = document.querySelector(`.dst-box[data-block-id="${CSS.escape(b.id)}"]`);
+          if (boxEl) {
+            boxEl.style.left = (nb[0] * vs) + "px";
+            boxEl.style.top = (nb[1] * vs) + "px";
+          }
           return { id: b.id, layout_bbox: nb };
         });
-        host.sendPatch(patches);
+        updateFloatBar();
+        groupNudgePending = patches;
+        if (groupNudgeTimer) clearTimeout(groupNudgeTimer);
+        groupNudgeTimer = setTimeout(() => {
+          const payload = groupNudgePending;
+          groupNudgePending = null; groupNudgeTimer = null;
+          if (payload && payload.length) host.sendPatch(payload);
+        }, 150);
       }
     }
   });
 
   window.addEventListener("keyup", (e) => {
-    if (e.key === "Shift") splitShiftHeld = false;
+    if (e.key === "Shift") {
+      splitShiftHeld = false;
+      if (toolMode === "split" && splitTargetBlock && splitTargetEl && splitLastClient) {
+        updateSplitGuide({ clientX: splitLastClient.x, clientY: splitLastClient.y, shiftKey: false }, splitTargetBlock, splitTargetEl);
+      }
+    }
     if (e.code === "Space" && peeking) setPeekOriginal(false);
   });
   window.addEventListener("blur", () => { if (peeking) setPeekOriginal(false); });
@@ -1034,6 +1112,8 @@
     onJobCleared() {
       const dk = el("canvasDock");
       if (dk) dk.classList.remove("visible");
+      if (groupNudgeTimer) { clearTimeout(groupNudgeTimer); groupNudgeTimer = null; groupNudgePending = null; }
+      busyAction = false;
       closeInlineEditor(false);
       clearMultiSelect(false);
       hideFloatBar();
@@ -1098,6 +1178,7 @@
     isToolActive() { return toolMode !== "select" || selectedIds.size > 0 || Boolean(inlineEditor); },
     computeSnap,
     setToolMode,
+    clearMultiSelect,
     doHistoryStep,
     sampleBgForBlock,
     splitAtCursor,
