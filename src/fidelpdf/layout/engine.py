@@ -30,7 +30,7 @@ _HARD_FLOOR_RATIO = 0.5
 
 
 def _eligible(block: BlockIR) -> bool:
-    if block.locked or block.user_edited or block.custom_font_size:
+    if block.locked or getattr(block, "erased", False) or block.user_edited or block.custom_font_size:
         return False
     if block.block_type == "display_math":
         return False
@@ -221,7 +221,7 @@ def _clamp_same_cell_stacking(page: PageIR) -> int:
     by_cell: dict[str, list[BlockIR]] = {}
     for blk in page.blocks:
         ref = blk.table_cell_ref
-        if ref and not blk.locked and blk.typeset_result is not None:
+        if ref and not blk.locked and not getattr(blk, "erased", False) and blk.typeset_result is not None:
             by_cell.setdefault(ref, []).append(blk)
     clamped = 0
     for group in by_cell.values():

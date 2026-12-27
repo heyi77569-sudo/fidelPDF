@@ -244,6 +244,8 @@ class BlockIR(BaseModel):
     initial_snapshot: Optional[dict[str, Any]] = None
     base_locked: bool = False
     locked: bool = False
+    erased: bool = False
+    user_created: bool = False
     # Promoted standalone vector list bullet (erased in Pass 5, re-drawn in Pass 9 aligned with layout_bbox).
     list_marker: Optional[dict[str, Any]] = None
     # True when a left-margin vector icon is too complex to erase safely; Pass 7 keeps the block vertically anchored.
@@ -285,6 +287,7 @@ class PageIR(BaseModel):
     crop_box: list[float]
     page_rotation: int = 0
     has_custom_lock_override: bool = False
+    page_bypass_original: bool = False
     preflight: PagePreflight = Field(default_factory=PagePreflight)
     runtime_warnings: list[str] = Field(default_factory=list)
     foreground_overlays: list[str] = Field(default_factory=list)

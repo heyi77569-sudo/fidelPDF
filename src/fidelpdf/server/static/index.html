@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>FidelPDF · 手术级 PDF 翻译工作台</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cpath d='M22 6h22a7.5 7.5 0 0 1 0 15H30v29.5a7.5 7.5 0 0 1-15 0V13a7 7 0 0 1 7-7Z' fill='%231877F2'/%3E%3Cpath d='M15 48.5C16.2 42.8 21.8 40 30 40v3.6c-7.4 0-12.5 2.2-15 6.4Z' fill='%230D5BD9'/%3E%3Cpath d='M15 48.5C15 35.5 20.8 27 30 27v13.5c-8.2 0-13.2 3.1-15 8Z' fill='%23FFD147'/%3E%3Cpath d='M30 27h14a6.75 6.75 0 0 1 0 13.5H30V27Z' fill='%230FB978'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/static/canvas_tools.css" />
 <style>
 :root{
   --bg: #f5f5f7;
@@ -332,6 +333,18 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       </div>
     </div>
     <div class="pane-body" id="rightBody" data-empty="译文将在此显示 · 选中文本即可编辑"></div>
+    <div id="canvasModeBanner" aria-live="polite"></div>
+    <div id="canvasToast" aria-live="polite"></div>
+    <div id="canvasDock" role="toolbar" aria-label="画布工具">
+      <button id="dockSelect" class="dk-btn active" onclick="window.CanvasTools && CanvasTools.setToolMode('select')" title="选择 / 拖拽 / 空白拉框多选 (V)">↖ 选择 <span class="dk-kbd">V</span></button>
+      <button id="dockSplit" class="dk-btn" onclick="window.CanvasTools && CanvasTools.setToolMode('split')" title="拆分刀：横切拆行 / 按住 Shift 竖切分列 (C)">✂ 拆分 <span class="dk-kbd">C</span></button>
+      <button id="dockPainter" class="dk-btn" onclick="window.CanvasTools && CanvasTools.startFormatPainter()" title="格式刷：复制选中块样式并点击套用">🖌 格式刷</button>
+      <span class="dk-sep"></span>
+      <button id="dockUndo" class="dk-btn" disabled onclick="window.CanvasTools && CanvasTools.doHistoryStep('undo')" title="撤销 (⌘Z)">↶ 撤销</button>
+      <button id="dockRedo" class="dk-btn" disabled onclick="window.CanvasTools && CanvasTools.doHistoryStep('redo')" title="重做 (⇧⌘Z)">↷ 重做</button>
+      <span class="dk-sep"></span>
+      <button id="dockPeek" class="dk-btn" onmousedown="window.CanvasTools && CanvasTools.setPeekOriginal(true)" onmouseup="window.CanvasTools && CanvasTools.setPeekOriginal(false)" onmouseleave="window.CanvasTools && CanvasTools.setPeekOriginal(false)" title="按住透视原稿（也可按住 Space 键）">👁 透视 <span class="dk-kbd">Space</span></button>
+    </div>
   </section>
 </main>
 
@@ -367,7 +380,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
     <div class="ins-label"><span id="insId" style="color:var(--brand);font-weight:600">未选中</span><span id="insMeta"></span></div>
     <div id="insLockedBanner">🔒 已保留原图（只读）· 点击右侧「解锁编辑」即可修改译文或重译</div>
     <div id="insSrc"></div>
-    <div class="ins-label ins-edit-only"><span>译文（回车换行 · 框选可局部样式 · Cmd/Ctrl+Enter 应用）</span><span style="display:inline-flex;align-items:center;gap:6px"><span id="insSelBadge" style="font-size:10.5px;padding:1px 7px;border-radius:980px;background:var(--elevated);color:var(--muted)">整块</span><button id="btnClearSpans" class="secondary" style="display:none;height:22px;padding:0 8px;font-size:10.5px" onmousedown="event.preventDefault()" onclick="clearLocalSpans()">清局部</button><button class="secondary" style="height:24px;padding:0 10px;font-size:11px" onclick="applyInspectorText()">应用文本</button></span></div>
+    <div class="ins-label ins-edit-only"><span>译文（回车换行 · 框选可局部样式 · Cmd/Ctrl+Enter 应用）</span><span style="display:inline-flex;align-items:center;gap:6px"><span id="insSelBadge" style="font-size:10.5px;padding:1px 7px;border-radius:980px;background:var(--elevated);color:var(--muted)">整块</span><button id="btnClearSpans" class="secondary" style="display:none;height:22px;padding:0 8px;font-size:10.5px" onmousedown="event.preventDefault()" onclick="clearLocalSpans()">清局部</button><button id="btnSplitCursor" class="secondary" style="height:24px;padding:0 8px;font-size:11px" onmousedown="event.preventDefault()" onclick="window.CanvasTools && CanvasTools.splitAtCursor()" title="从光标所在位置拆成两块">✂ 光标拆块</button><button class="secondary" style="height:24px;padding:0 10px;font-size:11px" onclick="applyInspectorText()">应用文本</button></span></div>
     <textarea id="insText" class="ins-edit-only"></textarea>
     <div id="insOriginRow" class="ins-edit-only" style="display:none">
       <div class="ins-label"><span>压缩前原译文</span><button class="secondary" style="height:22px;padding:0 8px;font-size:11px" onclick="restoreOriginTranslation()">还原原译</button></div>
@@ -398,6 +411,10 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <button class="secondary" id="btnAlignCenter" onclick="setAlign('center')">中</button>
       <button class="secondary" id="btnAlignRight" onclick="setAlign('right')">右</button>
       <button class="secondary" id="btnAlignJustify" onclick="setAlign('justify')">两端</button>
+      <span class="tl" style="margin-left:4px">垂直</span>
+      <button class="secondary" id="btnValignTop" onclick="setValign('top')" title="顶部对齐">上</button>
+      <button class="secondary" id="btnValignMiddle" onclick="setValign('middle')" title="垂直居中">中</button>
+      <button class="secondary" id="btnValignBottom" onclick="setValign('bottom')" title="底部对齐">下</button>
     </div>
     <div class="tgroup">
       <span class="tl">字色</span>
@@ -410,6 +427,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <span class="tl" style="margin-left:6px">底色</span>
       <button class="secondary" id="btnBgNone" onclick="setBgColorRgb(null)">透明</button>
       <button class="secondary" id="btnBgWhite" onclick="setBgColorRgb([255,255,255])">白底</button>
+      <button class="secondary" id="btnSampleBg" onclick="window.CanvasTools && CanvasTools.sampleBgForBlock()" title="自动吸取原稿周边 3px 底色遮盖残影">🎨 吸色</button>
       <input type="color" id="insBgColor" onchange="setBgColorHex(this.value)" title="背景填充色" />
     </div>
   </div>
@@ -432,6 +450,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
     <div class="tgroup">
       <span class="tl">操作</span>
       <button class="secondary" id="btnLock" onclick="toggleLock()">锁定原文</button>
+      <button class="secondary" id="btnErase" onclick="window.CanvasTools && CanvasTools.eraseSelected()" title="保留干净底板且不渲染译文（去噪点/水印）">彻底擦除</button>
       <button class="secondary ins-edit-only" onclick="resetAutoFit()">自动排版</button>
       <button class="secondary" id="btnRestoreInitial" onclick="restoreInitialBlock()" title="一键还原文本、样式、位置到最初翻译版本">还原最初</button>
       <button class="secondary" onclick="closeInspector()">关闭</button>
@@ -549,6 +568,7 @@ async function previewLocalPdf(file) {
   syncInspector(null);
   document.getElementById("warnPanel").classList.remove("open");
   document.getElementById("glossaryDrawer").classList.remove("open");
+  if (window.CanvasTools) CanvasTools.onJobCleared();
   resetSourceDoc();
   jobId = null;
   irDoc = null;
@@ -1300,10 +1320,12 @@ function drawPageOverlay(p) {
     db.onmousedown = (ev) => {
       if (ev.button !== 0) return;
       if (ev.target.classList.contains("handle")) return;
+      if (window.CanvasTools && CanvasTools.onBlockMouseDown(ev, p, b, db)) return;
       selectBlock(b);
-      if (b.locked) return;
+      if (b.locked || b.erased) return;
       startDragOrResize(ev, b, db, "move");
     };
+    if (window.CanvasTools) CanvasTools.onBlockElementCreated(p, b, db, sb);
     rov.appendChild(db);
     const irHz = (b.typeset_result && typeof b.typeset_result.horiz_scale === "number") ? b.typeset_result.horiz_scale : 100;
     if (isRot90) {
@@ -1327,14 +1349,16 @@ function drawPageOverlay(p) {
       txt.style.overflow = "visible";
     }
   }
+  if (window.CanvasTools) CanvasTools.onPageRendered(p, rov.parentElement);
 }
 
 function updateWarnBadge() {
   if (!irDoc) return;
   let warns = 0;
   for (const p of irDoc.pages) {
+    if (p.page_bypass_original) continue;
     for (const b of p.blocks) {
-      if (!b.locked && ((b.warnings && b.warnings.length > 0) || (b.typeset_result && b.typeset_result.warning))) warns++;
+      if (!b.locked && !b.erased && ((b.warnings && b.warnings.length > 0) || (b.typeset_result && b.typeset_result.warning))) warns++;
     }
   }
   document.getElementById("warnCount").textContent = String(warns);
@@ -1353,7 +1377,13 @@ function syncInspector(b) {
   const ins = document.getElementById("inspector");
   if (!b) { ins.classList.remove("open", "is-locked"); return; }
   ins.classList.add("open");
-  ins.classList.toggle("is-locked", !!b.locked);
+  ins.classList.toggle("is-locked", !!(b.locked || b.erased));
+  const banner = document.getElementById("insLockedBanner");
+  if (banner) {
+    banner.textContent = b.erased
+      ? "⌫ 此块已彻底擦除（留白）· 点击右侧「恢复译文」或「还原原图」即可找回"
+      : "🔒 已保留原图（只读）· 点击右侧「解锁编辑」即可修改译文或重译";
+  }
   const fitted = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
   document.getElementById("insId").textContent = b.id + (b.locked ? " [已锁定]" : "");
   const bWarns = b.warnings || [];
@@ -1391,6 +1421,11 @@ function syncInspector(b) {
   document.getElementById("btnAlignCenter").classList.toggle("active", al === "center");
   document.getElementById("btnAlignRight").classList.toggle("active", al === "right");
   document.getElementById("btnAlignJustify").classList.toggle("active", al === "justify");
+  const va = b.style.valign || "top";
+  const vt = document.getElementById("btnValignTop"), vm = document.getElementById("btnValignMiddle"), vb = document.getElementById("btnValignBottom");
+  if (vt) vt.classList.toggle("active", va === "top");
+  if (vm) vm.classList.toggle("active", va === "middle");
+  if (vb) vb.classList.toggle("active", va === "bottom");
   document.getElementById("insColor").value = rgbToHex(b.style.color_rgb || [29, 29, 31]);
   const hasBg = Array.isArray(b.style.bg_color_rgb) && b.style.bg_color_rgb.length >= 3;
   document.getElementById("btnBgNone").classList.toggle("active", !hasBg);
@@ -1399,6 +1434,8 @@ function syncInspector(b) {
   const lockBtn = document.getElementById("btnLock");
   lockBtn.textContent = b.locked ? "解锁编辑" : "还原原图";
   lockBtn.className = b.locked ? "primary" : "secondary";
+  const eraseBtn = document.getElementById("btnErase");
+  if (eraseBtn) eraseBtn.textContent = b.erased ? "恢复译文" : "彻底擦除";
 }
 
 function rgbToHex(rgb) {
@@ -1467,10 +1504,12 @@ function selectBlock(b) {
   selectedBlock = b;
   syncInspector(b);
   updateSelectionUI(prevId, b);
+  if (window.CanvasTools) CanvasTools.onSelectionChanged(b);
   if (wasClosed && b) {
     requestAnimationFrame(() => {
       const boxEl = document.querySelector(`.dst-box[data-block-id="${CSS.escape(b.id)}"]`);
       if (boxEl) boxEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      if (window.CanvasTools) CanvasTools.onSelectionChanged(b);
     });
   }
 }
@@ -1488,16 +1527,19 @@ function closeInspector() {
   selectedBlock = null;
   syncInspector(null);
   updateSelectionUI(prevId, null);
+  if (window.CanvasTools) CanvasTools.onSelectionChanged(null);
 }
 [leftBody, rightBody].forEach((paneEl) => {
   paneEl.addEventListener("click", (ev) => {
     if (suppressNextPaneClick) { suppressNextPaneClick = false; return; }
+    if (ev.target.closest(".src-box, .dst-box, #inspector, #ctxFloatBar, .page-tools, .inline-edit-box")) return;
+    if (window.CanvasTools) CanvasTools.onPaneEmptyClick();
     if (!selectedBlock) return;
-    if (ev.target.closest(".src-box, .dst-box, #inspector")) return;
     closeInspector();
   });
 });
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && window.CanvasTools && CanvasTools.isToolActive()) return;
   if (e.key === "Escape" && selectedBlock) { closeInspector(); return; }
   if (!selectedBlock || selectedBlock.locked) return;
   const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
@@ -1519,6 +1561,7 @@ function startDragOrResize(ev, b, el, mode) {
   const onMove = (me) => {
     const distPx = Math.hypot(me.clientX - sx, me.clientY - sy);
     if (!moved && distPx < thresholdPx) return;
+    if (!moved && window.CanvasTools) CanvasTools.onDragStart();
     moved = true;
     el.classList.add("dragging");
     const dx = (me.clientX - sx) / viewScale, dy = (me.clientY - sy) / viewScale;
@@ -1528,6 +1571,7 @@ function startDragOrResize(ev, b, el, mode) {
     if (mode.includes("s")) nb[3] = Math.max(nb[1] + 8, orig[3] + dy);
     if (mode.includes("w")) nb[0] = Math.min(nb[2] - 12, orig[0] + dx);
     if (mode.includes("n")) nb[1] = Math.min(nb[3] - 8, orig[1] + dy);
+    if (window.CanvasTools) nb = CanvasTools.computeSnap(page, b.id, nb, mode, me.altKey);
     nb = clampBboxToPage(nb, page, mode === "move");
     b.layout_bbox = nb;
     el.style.left = (nb[0] * viewScale) + "px"; el.style.top = (nb[1] * viewScale) + "px";
@@ -1537,6 +1581,7 @@ function startDragOrResize(ev, b, el, mode) {
     window.removeEventListener("mousemove", onMove);
     window.removeEventListener("mouseup", onUp);
     el.classList.remove("dragging");
+    if (window.CanvasTools) CanvasTools.onDragEnd();
     if (moved) {
       suppressNextPaneClick = true;
       setTimeout(() => { suppressNextPaneClick = false; }, 0);
@@ -1632,6 +1677,7 @@ async function _execPatch(blocks, allowRetry, reqJobId, reqLang) {
     }
     if (!res.ok) return setStatus("保存失败: " + (data.message || res.status), "err");
     irDoc.ir_revision = data.ir_revision;
+    if (data.history && window.CanvasTools) CanvasTools.onHistoryUpdate(data.history);
     for (const up of data.updated_pages) {
       const idx = irDoc.pages.findIndex(p => p.page_index === up.page_index);
       if (idx >= 0) irDoc.pages[idx] = up;
@@ -1737,8 +1783,8 @@ function applySelectionSpanPatch(mutator) {
 }
 function requireEditableSelection() {
   if (!selectedBlock) return false;
-  if (selectedBlock.locked) {
-    setStatus("当前块已保留原图，请先点击「解锁编辑」", "idle");
+  if (selectedBlock.locked || selectedBlock.erased) {
+    setStatus(selectedBlock.erased ? "当前块已擦除，请先点击「恢复译文」" : "当前块已保留原图，请先点击「解锁编辑」", "idle");
     return false;
   }
   return true;
@@ -1805,6 +1851,7 @@ async function adjustLH(delta) {
   scheduleCoalescedPatch(selectedBlock.id, pf);
 }
 async function setAlign(align) { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, align }]); }
+async function setValign(valign) { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, valign }]); }
 async function toggleLock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, locked: !selectedBlock.locked }]); }
 async function resetAutoFit() { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, reset_auto_fit: true }]); }
 async function restoreInitialBlock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, restore_initial: true }]); }
@@ -1846,6 +1893,7 @@ async function retranslateSelected() {
     if (jobId !== reqJobId || dstLang !== reqLang) return;
     if (!res.ok) return setStatus("重译失败: " + (data.message || res.status), "err");
     irDoc.ir_revision = data.ir_revision;
+    if (data.history && window.CanvasTools) CanvasTools.onHistoryUpdate(data.history);
     for (const p of irDoc.pages) {
       const i = p.blocks.findIndex(x => x.id === data.block.id);
       if (i >= 0) {
@@ -1940,6 +1988,7 @@ async function retranslatePage(pageIndex) {
     if (jobId !== reqJobId || dstLang !== reqLang) return;
     if (!res.ok) { clearRightLoading(); return setStatus("单页重译失败: " + (data.message || res.status), "err"); }
     irDoc.ir_revision = data.ir_revision;
+    if (data.history && window.CanvasTools) CanvasTools.onHistoryUpdate(data.history);
     const idx = irDoc.pages.findIndex(p => p.page_index === data.page.page_index);
     if (idx >= 0) irDoc.pages[idx] = data.page;
     rebindSelectedBlock();
@@ -2189,6 +2238,7 @@ document.getElementById("btnStart").onclick = async () => {
   closeInspector();
   document.getElementById("warnPanel").classList.remove("open");
   document.getElementById("glossaryDrawer").classList.remove("open");
+  if (window.CanvasTools) CanvasTools.onJobCleared();
   resetSourceDoc();
   dstLang = document.getElementById("dstLang").value;
   const fd = new FormData();
@@ -2222,6 +2272,7 @@ document.getElementById("btnStart").onclick = async () => {
     setRightStageBar(job.reused_base ? "已命中底板缓存 · 正在启动翻译..." : "底板就绪 · 正在抽取术语与启动翻译...", `0 / ${job.page_count} 页`);
     irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
     drawAllOverlays();
+    if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
     setProgress(0, job.page_count);
     rememberJob();
     document.getElementById("btnSwitchLang").style.display = "inline-flex";
@@ -2279,6 +2330,7 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
     irDoc = await (await fetch(`/api/v1/jobs/${targetJobId}/ir?lang=${encodeURIComponent(targetLang)}`)).json();
     rebindSelectedBlock();
     drawAllOverlays();
+    if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
     if (truePdfRightEnabled()) refreshAllRightPageImages();
     setProgress(1, 1);
     document.getElementById("btnExport").disabled = false;
@@ -2347,6 +2399,7 @@ document.getElementById("btnSwitchLang").onclick = async () => {
     setRightStageBar(`已复用底板 · 正在翻译为 ${targetLang}...`, `0 / ${data.page_count} 页`);
     irDoc = await (await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
     drawAllOverlays();
+    if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
     rememberJob();
     setProgress(0, data.page_count);
     setStatus(`已复用底板跳过剥离，正在翻译为 ${targetLang}...`, "live");
@@ -2499,6 +2552,7 @@ function resetToEmptyState() {
   document.getElementById("inspector").classList.remove("open", "is-locked");
   document.getElementById("warnPanel").classList.remove("open");
   document.getElementById("glossaryDrawer").classList.remove("open");
+  if (window.CanvasTools) CanvasTools.onJobCleared();
   document.getElementById("btnExport").disabled = true;
   document.getElementById("btnSwitchLang").style.display = "none";
   document.getElementById("btnWarn").style.display = "none";
@@ -2544,6 +2598,7 @@ async function openJob(targetId, lang) {
     buildPageContainers(pagesMetaCache, leftBody, "left", "source");
     buildPageContainers(pagesMetaCache, rightBody, "right", rightImageVariant());
     drawAllOverlays();
+    if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
     clearRightLoading();
     document.getElementById("btnExport").disabled = false;
     document.getElementById("btnSwitchLang").style.display = "inline-flex";
@@ -2573,7 +2628,35 @@ async function restoreLastJob() {
   } catch (err) { forgetJob(); return; }
   await openJob(remembered.jobId, remembered.dstLang);
 }
+window.FidelCanvasHost = {
+  getJobId: () => jobId,
+  getDstLang: () => dstLang,
+  getIrDoc: () => irDoc,
+  getViewScale: () => viewScale,
+  getSelectedBlock: () => selectedBlock,
+  setSelectedBlock: (b) => { selectedBlock = b; },
+  setIrRevision: (rev) => { if (irDoc) irDoc.ir_revision = rev; },
+  setSuppressNextPaneClick: () => { suppressNextPaneClick = true; setTimeout(() => { suppressNextPaneClick = false; }, 0); },
+  findPageForBlock,
+  clampBboxToPage,
+  sendPatch,
+  flushAllPendingEdits,
+  drawPageOverlay,
+  drawAllOverlays,
+  refreshRightPageImage,
+  refreshAllRightPageImages,
+  updateWarnBadge,
+  syncInspector,
+  selectBlock,
+  closeInspector,
+  setStatus,
+  retranslateSelected,
+  retranslatePage,
+  expandTokenText,
+  mountHandles,
+};
 window.addEventListener("load", () => { restoreLastJob(); });
 </script>
+<script src="/static/canvas_tools.js" defer></script>
 </body>
 </html>

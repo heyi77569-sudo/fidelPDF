@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
+from fidelpdf.canvas_ops import PageHistoryStore
 from fidelpdf.errors import ERR_JOB_NOT_FOUND, FidelPDFError
 from fidelpdf.ir.schema import PageIR
 from fidelpdf.ir.workspace import JobWorkspace
@@ -26,7 +27,8 @@ from fidelpdf.passes.pass9_writer import render_single_page_pdf
 from fidelpdf.pdfium_guard import render_page_png
 from fidelpdf.pipeline import FidelPDFEngine, build_provider, serialize_ir_for_ui
 
-_STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+_STATIC_DIR = Path(__file__).parent / "static"
+_STATIC_INDEX = _STATIC_DIR / "index.html"
 
 ENV_WORKSPACE_TTL_HOURS = "FIDELPDF_WORKSPACE_TTL_HOURS"
 _DEFAULT_TTL_HOURS = 24.0
@@ -151,6 +153,36 @@ class TranslateJobLangRequest(BaseModel):
     force: bool = False
 
 
+class SampleBgRequest(BaseModel):
+    lang: str = "zh"
+    apply: bool = True
+
+
+class PageModeRequest(BaseModel):
+    lang: str = "zh"
+    bypass_original: bool = False
+
+
+class MergeBlocksRequest(BaseModel):
+    lang: str = "zh"
+    block_ids: list[str] = Field(default_factory=list)
+    retranslate: bool = True
+    instruction: str = ""
+    provider: str = "openai"
+    model: Optional[str] = None
+
+
+class SplitBlockRequest(BaseModel):
+    lang: str = "zh"
+    axis: str = "horizontal"
+    split_pos_pt: Optional[float] = None
+    cursor_index: Optional[int] = None
+    retranslate: bool = False
+    instruction: str = ""
+    provider: str = "openai"
+    model: Optional[str] = None
+
+
 _PARSE_CACHE_VERSION = "v18"
 
 
@@ -240,11 +272,13 @@ def _page_preview_signature(page_ir: PageIR, clean_base_path: Path) -> str:
         base_mtime = 0
     payload = {
         "base_mtime": base_mtime,
+        "bypass_orig": bool(getattr(page_ir, "page_bypass_original", False)),
         "fg": list(page_ir.foreground_overlays or []),
         "blocks": [
             [
                 b.id,
                 bool(b.locked),
+                bool(getattr(b, "erased", False)),
                 list(b.layout_bbox),
                 b.dst_text,
                 b.style.font_family,
@@ -254,6 +288,7 @@ def _page_preview_signature(page_ir: PageIR, clean_base_path: Path) -> str:
                 b.style.font_size,
                 b.style.line_height,
                 b.style.align,
+                b.style.valign,
                 list(b.style.color_rgb),
                 list(b.style.bg_color_rgb) if b.style.bg_color_rgb else None,
                 b.spans or [],
@@ -399,6 +434,14 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         if _STATIC_INDEX.is_file():
             return HTMLResponse(_STATIC_INDEX.read_text(encoding="utf-8"))
         return HTMLResponse("<h1>FidelPDF Workbench</h1>")
+
+    @app.get("/static/{asset_path:path}")
+    async def static_asset(asset_path: str) -> FileResponse:
+        root_resolved = _STATIC_DIR.resolve()
+        candidate = (root_resolved / asset_path).resolve()
+        if not str(candidate).startswith(str(root_resolved)) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Static asset not found")
+        return FileResponse(candidate, headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/v1/jobs")
     async def list_jobs() -> dict[str, Any]:
@@ -609,29 +652,35 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
                 page_ir = next((p for p in ir.pages if p.page_index == page_index), None)
                 if page_ir is None:
                     raise HTTPException(status_code=404, detail="Page index out of range")
-                clean_base_path = ws.active_clean_base_path(ir)
-                if not clean_base_path.is_file():
-                    clean_base_path = ws.shared_clean_base_path
-                if not clean_base_path.is_file():
-                    raise HTTPException(status_code=404, detail="PDF file not found")
-                has_content = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks) or bool(page_ir.foreground_overlays)
-                if has_content and page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
-                    page_copy = page_ir.model_copy(deep=True)
-                    sig = _page_preview_signature(page_copy, clean_base_path)
-                    try:
-                        png_bytes = await asyncio.to_thread(
-                            _render_translated_preview_png,
-                            ws,
-                            clean_base_path,
-                            page_copy,
-                            active_lang,
-                            sig,
-                            scale,
-                        )
-                    except IndexError as exc:
-                        raise HTTPException(status_code=404, detail="Page index out of range") from exc
-                    return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
-                pdf_path = clean_base_path
+                if getattr(page_ir, "page_bypass_original", False):
+                    pdf_path = ws.source_ref_path
+                else:
+                    clean_base_path = ws.active_clean_base_path(ir)
+                    if not clean_base_path.is_file():
+                        clean_base_path = ws.shared_clean_base_path
+                    if not clean_base_path.is_file():
+                        raise HTTPException(status_code=404, detail="PDF file not found")
+                    has_content = any(
+                        (not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None)
+                        for b in page_ir.blocks
+                    ) or bool(page_ir.foreground_overlays)
+                    if has_content and page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
+                        page_copy = page_ir.model_copy(deep=True)
+                        sig = _page_preview_signature(page_copy, clean_base_path)
+                        try:
+                            png_bytes = await asyncio.to_thread(
+                                _render_translated_preview_png,
+                                ws,
+                                clean_base_path,
+                                page_copy,
+                                active_lang,
+                                sig,
+                                scale,
+                            )
+                        except IndexError as exc:
+                            raise HTTPException(status_code=404, detail="Page index out of range") from exc
+                        return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
+                    pdf_path = clean_base_path
         elif variant == "base":
             if lang and ws.lang_ir_path(lang).is_file():
                 ir = ws.load_lang_ir(lang)
@@ -659,10 +708,70 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
     async def get_ir(job_id: str, lang: Optional[str] = Query(None)) -> dict[str, Any]:
         ws = _get_ws(job_id)
         if lang and (job_id, lang) in live_irs:
-            return serialize_ir_for_ui(live_irs[(job_id, lang)])
+            out = serialize_ir_for_ui(live_irs[(job_id, lang)])
+            out["history"] = PageHistoryStore(ws, lang).meta()
+            return out
         if lang and ws.lang_ir_path(lang).is_file():
-            return serialize_ir_for_ui(ws.load_lang_ir(lang))
+            out = serialize_ir_for_ui(ws.load_lang_ir(lang))
+            out["history"] = PageHistoryStore(ws, lang).meta()
+            return out
         return serialize_ir_for_ui(ws.load_base_ir())
+
+    @app.post("/api/v1/jobs/{job_id}/history/undo")
+    async def history_undo(job_id: str, lang: str = Query("zh")) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, lang), None)
+        return await asyncio.to_thread(engine.history_step, ws.root, lang, "undo")
+
+    @app.post("/api/v1/jobs/{job_id}/history/redo")
+    async def history_redo(job_id: str, lang: str = Query("zh")) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, lang), None)
+        return await asyncio.to_thread(engine.history_step, ws.root, lang, "redo")
+
+    @app.post("/api/v1/jobs/{job_id}/blocks/{block_id}/sample-bg")
+    async def sample_block_bg(job_id: str, block_id: str, body: SampleBgRequest) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, body.lang), None)
+        return await asyncio.to_thread(engine.sample_block_bg, ws.root, body.lang, block_id, body.apply)
+
+    @app.post("/api/v1/jobs/{job_id}/pages/{page_index}/mode")
+    async def set_page_mode(job_id: str, page_index: int, body: PageModeRequest) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, body.lang), None)
+        return await asyncio.to_thread(engine.set_page_mode, ws.root, body.lang, page_index, body.bypass_original)
+
+    @app.post("/api/v1/jobs/{job_id}/pages/{page_index}/blocks/merge")
+    async def merge_blocks(job_id: str, page_index: int, body: MergeBlocksRequest) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, body.lang), None)
+        prov = build_provider(provider_name=body.provider, target_lang=body.lang, model=body.model) if body.retranslate else None
+        return await engine.merge_blocks_async(
+            ws.root,
+            body.lang,
+            page_index,
+            body.block_ids,
+            retranslate=body.retranslate,
+            instruction=body.instruction,
+            provider=prov,
+        )
+
+    @app.post("/api/v1/jobs/{job_id}/blocks/{block_id}/split")
+    async def split_block(job_id: str, block_id: str, body: SplitBlockRequest) -> dict[str, Any]:
+        ws = _get_ws(job_id)
+        live_irs.pop((job_id, body.lang), None)
+        prov = build_provider(provider_name=body.provider, target_lang=body.lang, model=body.model) if body.retranslate else None
+        return await engine.split_block_async(
+            ws.root,
+            body.lang,
+            block_id,
+            axis=body.axis,
+            split_pos_pt=body.split_pos_pt,
+            cursor_index=body.cursor_index,
+            retranslate=body.retranslate,
+            instruction=body.instruction,
+            provider=prov,
+        )
 
     @app.patch("/api/v1/jobs/{job_id}/ir")
     async def patch_ir(

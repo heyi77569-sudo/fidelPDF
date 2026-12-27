@@ -259,7 +259,7 @@ def _build_page_overlay_bytes(
     chunks: list[str] = ["q\n"]
 
     for blk in page_ir.blocks:
-        if blk.locked or blk.typeset_result is None:
+        if blk.locked or getattr(blk, "erased", False) or blk.typeset_result is None:
             continue
         tr = blk.typeset_result
         fs = max(tr.fitted_font_size, 4.0)
@@ -838,10 +838,10 @@ def _collect_texts_by_spec(pages: list[PageIR]) -> dict[tuple[str, int], tuple[F
     """Collect main + inline-span glyph samples grouped by resolved FontSpec BEFORE subsetting."""
     texts_by_spec: dict[tuple[str, int], tuple[FontSpec, list[str]]] = {}
     for page_ir in pages:
-        if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+        if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted") or getattr(page_ir, "page_bypass_original", False):
             continue
         for blk in page_ir.blocks:
-            if blk.locked or blk.typeset_result is None:
+            if blk.locked or getattr(blk, "erased", False) or blk.typeset_result is None:
                 continue
             raw_full = blk.dst_text if blk.dst_text is not None else blk.src_text
             plain = "".join(v for k, v in expand_display_tokens(blk, raw_full) if k == "text")
@@ -868,10 +868,10 @@ def _collect_texts_by_spec(pages: list[PageIR]) -> dict[tuple[str, int], tuple[F
 
     # G5: collect bold/italic span glyph samples BEFORE subsetting (avoids <0000> tofu).
     for page_ir in pages:
-        if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
+        if page_ir.preflight.route_channel not in ("native_vector", "ocr_inpainted") or getattr(page_ir, "page_bypass_original", False):
             continue
         for blk in page_ir.blocks:
-            if blk.locked or blk.typeset_result is None:
+            if blk.locked or getattr(blk, "erased", False) or blk.typeset_result is None:
                 continue
             span_text, runs = _span_text_and_runs(blk)
             if not runs:
@@ -900,7 +900,9 @@ def _overlay_page_in_pdf(
     base_dir: Path,
 ) -> None:
     """Mount embedded fonts and stamp translated text overlay + foreground seals onto `page`."""
-    has_unlocked = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks)
+    if getattr(page_ir, "page_bypass_original", False):
+        return
+    has_unlocked = any((not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None) for b in page_ir.blocks)
     has_fg = bool(page_ir.foreground_overlays)
     if not has_unlocked and not has_fg:
         return
@@ -945,8 +947,8 @@ def render_single_page_pdf(
     try:
         with pikepdf.open(base_path) as src_pdf, pikepdf.new() as single_pdf:
             single_pdf.pages.append(src_pdf.pages[page_ir.page_index])
-            if page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
-                has_unlocked = any((not b.locked and b.typeset_result is not None) for b in page_ir.blocks)
+            if page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted") and not getattr(page_ir, "page_bypass_original", False):
+                has_unlocked = any((not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None) for b in page_ir.blocks)
                 if has_unlocked or page_ir.foreground_overlays:
                     texts_by_spec = _collect_texts_by_spec([page_ir])
                     font_handles: dict[tuple[str, int], EmbeddedFontHandle] = {}

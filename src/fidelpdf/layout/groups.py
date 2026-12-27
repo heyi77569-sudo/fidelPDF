@@ -32,7 +32,7 @@ class GroupMap:
 
 
 def _eligible(block: BlockIR) -> bool:
-    if block.locked or block.user_edited or block.custom_font_size:
+    if block.locked or getattr(block, "erased", False) or block.user_edited or block.custom_font_size:
         return False
     if block.block_type in _SKIP_TYPES:
         return False

@@ -1021,6 +1021,8 @@ def strip_page_in_pdf(
 
     Returns the vector-outline erasure stats for this page (``None`` when erasure did not apply).
     """
+    if not use_base_locked and getattr(page_ir, "page_bypass_original", False):
+        return None
     if page_ir.preflight.route_channel == "ocr_inpainted":
         if source_ref_path is None:
             return None

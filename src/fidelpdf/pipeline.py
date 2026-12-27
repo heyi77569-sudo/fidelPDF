@@ -13,6 +13,13 @@ from typing import Any, Callable, Optional
 import pikepdf
 import pypdfium2 as pdfium
 
+from fidelpdf.canvas_ops import (
+    PageHistoryStore,
+    merge_blocks_on_page,
+    sample_block_bg_rgb,
+    split_block_on_page,
+    sync_pages_clean_base,
+)
 from fidelpdf.config import LLMConfig, LayoutConfig, TranslationConfig
 from fidelpdf.errors import (
     ERR_BLOCK_LOCKED,
@@ -795,16 +802,21 @@ class FidelPDFEngine:
         block_map = {blk.id: (page, blk) for page in ir.pages for blk in page.blocks}
         touched_pages: set[int] = set()
         lock_changed_pages: set[int] = set()
+        before_snaps: dict[int, dict[str, Any]] = {}
+        patch_labels: list[str] = []
 
         for patch in block_patches:
             bid = str(patch.get("id", ""))
             if bid not in block_map:
                 raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Block {bid} not found", 404)
             page, blk = block_map[bid]
+            if page.page_index not in before_snaps:
+                before_snaps[page.page_index] = page.model_dump()
             touched_pages.add(page.page_index)
             if patch.get("restore_initial"):
                 snap = blk.initial_snapshot
                 old_lock = blk.locked
+                old_erased = bool(getattr(blk, "erased", False))
                 if isinstance(snap, dict):
                     if "dst_text" in snap:
                         blk.dst_text = snap["dst_text"]
@@ -819,15 +831,18 @@ class FidelPDFEngine:
                         blk.spans = [dict(sp) for sp in snap["spans"]]
                     if "locked" in snap:
                         blk.locked = bool(snap["locked"])
+                    blk.erased = bool(snap.get("erased", False))
                 else:
                     blk.layout_bbox = list(blk.src_bbox)
                     blk.intent_bbox = None
                     blk.locked = bool(blk.base_locked)
+                    blk.erased = False
                     blk.style.is_underline = False
                 blk.custom_font_size = False
                 blk.user_edited = False
-                if blk.locked != old_lock:
+                if blk.locked != old_lock or bool(blk.erased) != old_erased:
                     lock_changed_pages.add(page.page_index)
+                patch_labels.append("还原最初")
                 continue
             if blk.initial_snapshot is None:
                 blk.initial_snapshot = {
@@ -837,6 +852,7 @@ class FidelPDFEngine:
                     "style": blk.style.model_dump(),
                     "spans": [dict(sp) for sp in (blk.spans or [])],
                     "locked": bool(blk.locked),
+                    "erased": bool(getattr(blk, "erased", False)),
                 }
             if "layout_bbox" in patch and isinstance(patch["layout_bbox"], list) and len(patch["layout_bbox"]) == 4:
                 blk.layout_bbox = [float(v) for v in patch["layout_bbox"]]
@@ -890,6 +906,15 @@ class FidelPDFEngine:
             if "align" in patch and patch["align"] in ("left", "center", "right", "justify"):
                 blk.style.align = patch["align"]
                 blk.user_edited = True
+            if "valign" in patch and patch["valign"] in ("top", "middle", "bottom"):
+                blk.style.valign = patch["valign"]
+                blk.user_edited = True
+            if "rotation" in patch and patch["rotation"] is not None:
+                try:
+                    blk.rotation = round(float(patch["rotation"]), 2)
+                    blk.user_edited = True
+                except (TypeError, ValueError):
+                    pass
             if "font_family" in patch and patch["font_family"] in ("sans", "serif", "mono"):
                 blk.style.font_family = patch["font_family"]
                 blk.user_edited = True
@@ -928,32 +953,46 @@ class FidelPDFEngine:
                 if new_lock != blk.locked:
                     blk.locked = new_lock
                     lock_changed_pages.add(page.page_index)
+                if new_lock and getattr(blk, "erased", False):
+                    blk.erased = False
+                    lock_changed_pages.add(page.page_index)
+                patch_labels.append("还原原图" if new_lock else "解锁编辑")
+            if "erased" in patch and patch["erased"] is not None:
+                new_erased = bool(patch["erased"])
+                old_erased = bool(getattr(blk, "erased", False))
+                if new_erased != old_erased:
+                    blk.erased = new_erased
+                    blk.user_edited = True
+                    if new_erased and blk.locked:
+                        blk.locked = False
+                    lock_changed_pages.add(page.page_index)
+                patch_labels.append("彻底擦除" if new_erased else "恢复译文")
+            if not patch_labels:
+                if "dst_text" in patch:
+                    patch_labels.append("编辑译文")
+                elif "layout_bbox" in patch:
+                    patch_labels.append("调整位置")
+                else:
+                    patch_labels.append("修改样式")
 
-        base_pdf_updated = False
-        if lock_changed_pages:
-            for p_idx in sorted(lock_changed_pages):
-                p_ir = ir.pages[p_idx]
-                p_ir.has_custom_lock_override = any(b.locked != b.base_locked for b in p_ir.blocks)
-            if any(p.has_custom_lock_override for p in ir.pages):
-                target_base = ws.ensure_lang_clean_base(target_lang, ir)
-                for p_idx in sorted(lock_changed_pages):
-                    rebuild_single_page_base(ws.source_ref_path, target_base, ir.pages[p_idx])
-            else:
-                ws.revert_lang_clean_base_if_clean(target_lang, ir)
-                if ws.lang_clean_base_path(target_lang).exists():
-                    for p_idx in sorted(lock_changed_pages):
-                        rebuild_single_page_base(ws.source_ref_path, ws.lang_clean_base_path(target_lang), ir.pages[p_idx])
-            base_pdf_updated = True
+        base_pdf_updated = sync_pages_clean_base(ws, target_lang, ir, lock_changed_pages)
 
         for p_idx in touched_pages:
             typeset_page_with_layout(ir.pages[p_idx])
 
         ws.save_lang_ir(target_lang, ir, expected_revision=expected_revision)
+        hist_meta = PageHistoryStore(ws, target_lang).push(
+            patch_labels[0] if len(block_patches) == 1 else f"批量{patch_labels[0]} ({len(block_patches)} 块)",
+            before_snaps,
+            {p_idx: ir.pages[p_idx].model_dump() for p_idx in touched_pages},
+            affects_base=base_pdf_updated,
+        )
         return {
             "ir_revision": ir.ir_revision,
             "base_pdf_updated": base_pdf_updated,
             "clean_base_pdf": ir.doc_meta.clean_base_pdf,
             "updated_pages": [serialize_page_for_ui(ir.pages[i]) for i in sorted(touched_pages)],
+            "history": hist_meta,
         }
 
     async def retranslate_block_async(
@@ -978,6 +1017,7 @@ class FidelPDFEngine:
                                 f"Block {block_id} is locked; unlock before retranslating",
                                 400,
                             )
+                        before_snap = {page.page_index: page.model_dump()}
                         if blk.initial_snapshot is None:
                             blk.initial_snapshot = {
                                 "dst_text": blk.dst_text,
@@ -986,6 +1026,7 @@ class FidelPDFEngine:
                                 "style": blk.style.model_dump(),
                                 "spans": [dict(sp) for sp in (blk.spans or [])],
                                 "locked": bool(blk.locked),
+                                "erased": bool(getattr(blk, "erased", False)),
                             }
                         new_dst = await retranslate_block_text(
                             provider,
@@ -1004,7 +1045,17 @@ class FidelPDFEngine:
                         typeset_page_with_layout(page)
                         ir.ir_revision += 1
                         ws.save_lang_ir(target_lang, ir)
-                        return {"ir_revision": ir.ir_revision, "block": blk.model_dump(exclude=_UI_BLOCK_EXCLUDE)}
+                        hist_meta = PageHistoryStore(ws, target_lang).push(
+                            "AI 重译",
+                            before_snap,
+                            {page.page_index: page.model_dump()},
+                            affects_base=False,
+                        )
+                        return {
+                            "ir_revision": ir.ir_revision,
+                            "block": blk.model_dump(exclude=_UI_BLOCK_EXCLUDE),
+                            "history": hist_meta,
+                        }
         finally:
             if tm_store is not None:
                 tm_store.close()
@@ -1029,6 +1080,7 @@ class FidelPDFEngine:
                 404,
             )
 
+        before_snap = {page.page_index: page.model_dump()}
         page.runtime_warnings = [w for w in page.runtime_warnings if w != WARN_PAGE_TRANSLATE_FAILED]
         for blk in page.blocks:
             blk.warnings = [w for w in blk.warnings if w != WARN_TRANSLATE_FALLBACK]
@@ -1047,7 +1099,164 @@ class FidelPDFEngine:
         typeset_page_with_layout(page)
         ir.ir_revision += 1
         ws.save_lang_ir(target_lang, ir)
-        return {"ir_revision": ir.ir_revision, "page": serialize_page_for_ui(page)}
+        hist_meta = PageHistoryStore(ws, target_lang).push(
+            f"重译第 {page.page_index + 1} 页",
+            before_snap,
+            {page.page_index: page.model_dump()},
+            affects_base=False,
+        )
+        return {"ir_revision": ir.ir_revision, "page": serialize_page_for_ui(page), "history": hist_meta}
+
+    def history_step(self, workspace_dir: Path | str, target_lang: str, direction: str) -> dict[str, Any]:
+        """Apply one Undo or Redo step and rebuild affected CoW clean_base pages if needed."""
+        ws = JobWorkspace(workspace_dir)
+        ir = ws.load_lang_ir(target_lang)
+        label, affected_pages, affects_base, hist_meta = PageHistoryStore(ws, target_lang).apply_step(ir, direction)
+        base_updated = False
+        if affects_base and affected_pages:
+            base_updated = sync_pages_clean_base(ws, target_lang, ir, set(affected_pages))
+        for p_idx in affected_pages:
+            typeset_page_with_layout(ir.pages[p_idx])
+        ir.ir_revision += 1
+        ws.save_lang_ir(target_lang, ir)
+        return {
+            "ir_revision": ir.ir_revision,
+            "action_label": label,
+            "base_pdf_updated": base_updated,
+            "clean_base_pdf": ir.doc_meta.clean_base_pdf,
+            "updated_pages": [serialize_page_for_ui(ir.pages[i]) for i in affected_pages],
+            "history": hist_meta,
+        }
+
+    def sample_block_bg(
+        self, workspace_dir: Path | str, target_lang: str, block_id: str, apply: bool = True
+    ) -> dict[str, Any]:
+        """Sample outer 3px background color around a block from source_ref and optionally apply as bg_color_rgb."""
+        ws = JobWorkspace(workspace_dir)
+        ir = ws.load_lang_ir(target_lang)
+        for page in ir.pages:
+            for blk in page.blocks:
+                if blk.id == block_id:
+                    rgb = sample_block_bg_rgb(ws, page, blk)
+                    if not apply:
+                        return {
+                            "ir_revision": ir.ir_revision,
+                            "sampled_rgb": rgb,
+                            "history": PageHistoryStore(ws, target_lang).meta(),
+                        }
+                    before_snap = {page.page_index: page.model_dump()}
+                    if blk.initial_snapshot is None:
+                        blk.initial_snapshot = {
+                            "dst_text": blk.dst_text,
+                            "layout_bbox": list(blk.layout_bbox),
+                            "intent_bbox": list(blk.intent_bbox) if blk.intent_bbox else None,
+                            "style": blk.style.model_dump(),
+                            "spans": [dict(sp) for sp in (blk.spans or [])],
+                            "locked": bool(blk.locked),
+                            "erased": bool(getattr(blk, "erased", False)),
+                        }
+                    blk.style.bg_color_rgb = rgb
+                    blk.user_edited = True
+                    typeset_page_with_layout(page)
+                    ir.ir_revision += 1
+                    ws.save_lang_ir(target_lang, ir)
+                    hist_meta = PageHistoryStore(ws, target_lang).push(
+                        "吸色遮底", before_snap, {page.page_index: page.model_dump()}, affects_base=False
+                    )
+                    return {
+                        "ir_revision": ir.ir_revision,
+                        "sampled_rgb": rgb,
+                        "base_pdf_updated": False,
+                        "updated_pages": [serialize_page_for_ui(page)],
+                        "history": hist_meta,
+                    }
+        raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Block {block_id} not found", 404)
+
+    def set_page_mode(
+        self, workspace_dir: Path | str, target_lang: str, page_index: int, bypass_original: bool
+    ) -> dict[str, Any]:
+        """Toggle whole-page original passthrough (no erasure, no translated overlay)."""
+        ws = JobWorkspace(workspace_dir)
+        ir = ws.load_lang_ir(target_lang)
+        if page_index < 0 or page_index >= len(ir.pages):
+            raise FidelPDFError(ERR_BLOCK_NOT_FOUND, f"Page {page_index} out of range", 404)
+        page = ir.pages[page_index]
+        before_snap = {page_index: page.model_dump()}
+        page.page_bypass_original = bool(bypass_original)
+        base_updated = sync_pages_clean_base(ws, target_lang, ir, {page_index})
+        if not page.page_bypass_original:
+            typeset_page_with_layout(page)
+        ir.ir_revision += 1
+        ws.save_lang_ir(target_lang, ir)
+        hist_meta = PageHistoryStore(ws, target_lang).push(
+            f"第 {page_index + 1} 页保留原稿" if page.page_bypass_original else f"第 {page_index + 1} 页恢复译文",
+            before_snap,
+            {page_index: page.model_dump()},
+            affects_base=True,
+        )
+        return {
+            "ir_revision": ir.ir_revision,
+            "base_pdf_updated": base_updated,
+            "clean_base_pdf": ir.doc_meta.clean_base_pdf,
+            "updated_pages": [serialize_page_for_ui(page)],
+            "history": hist_meta,
+        }
+
+    async def merge_blocks_async(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        page_index: int,
+        block_ids: list[str],
+        retranslate: bool = True,
+        instruction: str = "",
+        provider: Optional[TranslatorProvider] = None,
+    ) -> dict[str, Any]:
+        ws = JobWorkspace(workspace_dir)
+        ir, merged, base_updated, hist_meta = await merge_blocks_on_page(
+            ws, target_lang, page_index, block_ids, retranslate=retranslate, instruction=instruction, provider=provider
+        )
+        return {
+            "ir_revision": ir.ir_revision,
+            "merged_block_id": merged.id,
+            "base_pdf_updated": base_updated,
+            "clean_base_pdf": ir.doc_meta.clean_base_pdf,
+            "updated_pages": [serialize_page_for_ui(ir.pages[page_index])],
+            "history": hist_meta,
+        }
+
+    async def split_block_async(
+        self,
+        workspace_dir: Path | str,
+        target_lang: str,
+        block_id: str,
+        axis: str = "horizontal",
+        split_pos_pt: Optional[float] = None,
+        cursor_index: Optional[int] = None,
+        retranslate: bool = False,
+        instruction: str = "",
+        provider: Optional[TranslatorProvider] = None,
+    ) -> dict[str, Any]:
+        ws = JobWorkspace(workspace_dir)
+        ir, page_index, parts, base_updated, hist_meta = await split_block_on_page(
+            ws,
+            target_lang,
+            block_id,
+            axis=axis,
+            split_pos_pt=split_pos_pt,
+            cursor_index=cursor_index,
+            retranslate=retranslate,
+            instruction=instruction,
+            provider=provider,
+        )
+        return {
+            "ir_revision": ir.ir_revision,
+            "block_ids": [b.id for b in parts],
+            "base_pdf_updated": base_updated,
+            "clean_base_pdf": ir.doc_meta.clean_base_pdf,
+            "updated_pages": [serialize_page_for_ui(ir.pages[page_index])],
+            "history": hist_meta,
+        }
 
     def update_glossary(
         self,

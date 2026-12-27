@@ -1786,7 +1786,7 @@ def typeset_page(
         if blk.intent_bbox is None and len(blk.layout_bbox) >= 4:
             blk.intent_bbox = [float(v) for v in blk.layout_bbox[:4]]
     unlocked_by_y = sorted(
-        (b for b in page.blocks if not b.locked),
+        (b for b in page.blocks if not b.locked and not getattr(b, "erased", False)),
         key=lambda b: (b.layout_bbox[1], b.layout_bbox[0]),
     )
     ordered_blocks: list[BlockIR] = []
@@ -1821,7 +1821,7 @@ def typeset_page(
 
     row_blocks: dict[tuple[str, int], list[BlockIR]] = {}
     for blk in page.blocks:
-        if not blk.locked and blk.table_cell_ref in cell_row_map and blk.typeset_result is not None:
+        if not blk.locked and not getattr(blk, "erased", False) and blk.table_cell_ref in cell_row_map and blk.typeset_result is not None:
             key = cell_row_map[blk.table_cell_ref]
             if key[0] in sync_grids:
                 row_blocks.setdefault(key, []).append(blk)

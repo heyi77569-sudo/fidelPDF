@@ -1,0 +1,82 @@
+/* FidelPDF Phase 1 Canvas Rescue & Interaction Styles (Apple Light Frosted Aesthetic) */
+
+/* Erased blocks: invisible in clean reading mode; soft red dashed outline when show-boxes is on */
+.dst-box.erased{pointer-events:none;opacity:0}
+.show-boxes .dst-box.erased{pointer-events:auto;opacity:1;border:1px dashed rgba(215,0,21,.45);background:rgba(215,0,21,.04);cursor:pointer}
+.show-boxes .dst-box.erased.selected{border-color:#d70015;box-shadow:0 0 0 2px rgba(215,0,21,.22)}
+
+/* Multi-select visual cue */
+.dst-box.multi-selected{border-color:var(--brand)!important;background:rgba(0,113,227,.07);box-shadow:0 0 0 2px rgba(0,113,227,.22)}
+.src-box.multi-active{border:1px dashed rgba(0,113,227,.85);background:rgba(0,113,227,.08)}
+
+/* Page-level micro action bar (outside top-right, symmetrical with P1 badge, never overlaps content) */
+.page-tools{position:absolute;right:2px;top:-24px;z-index:7;display:inline-flex;align-items:center;gap:4px}
+.page-tools button{height:20px;padding:0 8px;border:1px solid var(--line-strong);border-radius:980px;background:rgba(255,255,255,.92);color:var(--muted);font-size:10px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:3px;transition:.14s ease;white-space:nowrap}
+.page-tools button:hover{color:var(--ink);border-color:rgba(0,113,227,.45);background:#fff}
+.page-tools button.active{background:var(--brand);border-color:var(--brand);color:#fff}
+.page-wrap.page-bypassed{box-shadow:0 8px 28px rgba(0,113,227,.10),0 0 0 2px rgba(0,113,227,.35)}
+.page-wrap.page-bypassed .overlay-layer .dst-box{pointer-events:none;opacity:0}
+
+/* Right-pane floating mode & history dock (bottom-center Apple frosted pill) */
+#canvasDock{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:26;display:none;align-items:center;gap:4px;padding:5px 7px;border-radius:980px;border:1px solid rgba(0,0,0,.10);background:rgba(255,255,255,.88);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);box-shadow:0 10px 30px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.06);user-select:none}
+#canvasDock.visible{display:inline-flex}
+#canvasDock .dk-btn{height:28px;padding:0 10px;border:0;border-radius:980px;background:transparent;color:var(--ink);font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:.14s ease;white-space:nowrap}
+#canvasDock .dk-btn:hover:not(:disabled){background:rgba(0,0,0,.06)}
+#canvasDock .dk-btn.active{background:var(--brand);color:#fff;font-weight:600;box-shadow:0 2px 8px rgba(0,113,227,.28)}
+#canvasDock .dk-btn:disabled{opacity:.35;cursor:not-allowed}
+#canvasDock .dk-sep{width:1px;height:16px;background:var(--line-strong);margin:0 2px}
+#canvasDock .dk-kbd{font-size:9.5px;opacity:.62;font-weight:600}
+
+/* Context floating action bar anchored above selected block(s) inside #rightBody */
+#ctxFloatBar{position:absolute;z-index:240;display:none;align-items:center;gap:3px;padding:4px 6px;border-radius:980px;border:1px solid rgba(0,0,0,.10);background:rgba(255,255,255,.94);backdrop-filter:saturate(180%) blur(18px);-webkit-backdrop-filter:saturate(180%) blur(18px);box-shadow:0 8px 26px rgba(0,0,0,.14),0 1px 3px rgba(0,0,0,.06);white-space:nowrap;user-select:none;animation:fpFloatIn .14s cubic-bezier(.2,.8,.2,1)}
+#ctxFloatBar.open{display:inline-flex}
+#ctxFloatBar .cf-btn{height:25px;padding:0 8px;border:0;border-radius:980px;background:transparent;color:var(--ink);font-size:11px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:.12s ease}
+#ctxFloatBar .cf-btn:hover{background:rgba(0,0,0,.065)}
+#ctxFloatBar .cf-btn.primary{background:var(--brand);color:#fff;font-weight:600}
+#ctxFloatBar .cf-btn.primary:hover{background:var(--brand-hover)}
+#ctxFloatBar .cf-btn.danger{color:#d70015}
+#ctxFloatBar .cf-btn.danger:hover{background:rgba(215,0,21,.10)}
+#ctxFloatBar .cf-sep{width:1px;height:14px;background:var(--line-strong);margin:0 2px}
+#ctxFloatBar .cf-tag{font-size:10.5px;font-weight:600;color:var(--muted);padding:0 6px}
+@keyframes fpFloatIn{from{opacity:0;transform:translateY(4px) scale(.97)}to{opacity:1;transform:none}}
+
+/* Double-click inline direct editor directly over the canvas block */
+.inline-edit-box{position:absolute;z-index:260;margin:0;padding:1px 3px;box-sizing:border-box;border:1.5px solid var(--brand);border-radius:4px;background:rgba(255,255,255,.96);box-shadow:0 0 0 3px rgba(0,113,227,.20),0 8px 22px rgba(0,0,0,.12);outline:none;resize:none;overflow:hidden;white-space:pre-wrap;word-break:break-word;color:#1d1d1f}
+
+/* Marquee multi-select box */
+.marquee-rect{position:absolute;z-index:230;pointer-events:none;border:1px solid var(--brand);background:rgba(0,113,227,.10);border-radius:3px}
+
+/* Smart magnetic snap alignment guides */
+.snap-guide-v,.snap-guide-h{position:absolute;z-index:220;pointer-events:none}
+.snap-guide-v{top:0;bottom:0;width:0;border-left:1px dashed var(--brand);opacity:.85}
+.snap-guide-h{left:0;right:0;height:0;border-top:1px dashed var(--brand);opacity:.85}
+
+/* Split knife interactive cut preview */
+#rightBody.tool-split .dst-box:not(.locked):not(.erased){cursor:crosshair}
+.split-guide{position:absolute;z-index:250;pointer-events:none}
+.split-guide.horiz{left:-4px;right:-4px;height:0;border-top:2px dashed #e11d48;box-shadow:0 0 0 1px rgba(255,255,255,.85)}
+.split-guide.vert{top:-4px;bottom:-4px;width:0;border-left:2px dashed #e11d48;box-shadow:0 0 0 1px rgba(255,255,255,.85)}
+.split-guide-tip{position:absolute;left:50%;top:-22px;transform:translateX(-50%);padding:2px 7px;border-radius:980px;background:#e11d48;color:#fff;font-size:10px;font-weight:600;white-space:nowrap;box-shadow:0 3px 10px rgba(225,29,72,.30)}
+
+/* Format painter cursor & banner */
+#rightBody.tool-painter .dst-box:not(.locked):not(.erased){cursor:copy}
+#canvasModeBanner{position:absolute;left:50%;top:48px;transform:translateX(-50%);z-index:28;display:none;align-items:center;gap:8px;padding:6px 14px;border-radius:980px;background:rgba(29,29,31,.88);color:#fff;font-size:11.5px;font-weight:500;backdrop-filter:blur(12px);box-shadow:0 8px 24px rgba(0,0,0,.18);pointer-events:auto}
+#canvasModeBanner.visible{display:inline-flex}
+#canvasModeBanner button{height:20px;padding:0 8px;border:0;border-radius:980px;background:rgba(255,255,255,.18);color:#fff;font-size:10.5px;font-weight:600;cursor:pointer}
+#canvasModeBanner button:hover{background:rgba(255,255,255,.30)}
+
+/* Hold Space to X-Ray / Peek Original overlay */
+.peek-src-img{position:absolute;inset:0;width:100%;height:100%;border-radius:6px;pointer-events:none;opacity:0;transition:opacity .12s ease;z-index:15}
+#rightBody.peeking-original .peek-src-img{opacity:.54}
+#rightBody.peeking-original .overlay-layer{opacity:.22}
+
+/* Non-intrusive toast notification with inline Undo / Action */
+#canvasToast{position:absolute;left:50%;bottom:60px;transform:translateX(-50%) translateY(8px);z-index:30;display:inline-flex;align-items:center;gap:10px;padding:8px 14px;border-radius:980px;background:rgba(29,29,31,.92);color:#fff;font-size:12px;font-weight:500;backdrop-filter:blur(14px);box-shadow:0 12px 32px rgba(0,0,0,.22);opacity:0;pointer-events:none;transition:opacity .18s ease,transform .18s ease}
+#canvasToast.visible{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
+#canvasToast .toast-act{height:22px;padding:0 10px;border:0;border-radius:980px;background:var(--brand);color:#fff;font-size:11px;font-weight:600;cursor:pointer}
+#canvasToast .toast-act:hover{background:var(--brand-hover)}
+#canvasToast .toast-act.sec{background:rgba(255,255,255,.18)}
+#canvasToast .toast-act.sec:hover{background:rgba(255,255,255,.30)}
+
+/* Ensure #rightBody is positioned so #ctxFloatBar coordinates work cleanly */
+#rightBody{position:relative}
