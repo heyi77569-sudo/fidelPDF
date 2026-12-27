@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDS &amp; MSDS Translation · Keep 16-Section GHS Tables, CAS Numbers &amp; Pictograms | FidelPDF</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cpath d='M22 6h22a7.5 7.5 0 0 1 0 15H30v29.5a7.5 7.5 0 0 1-15 0V13a7 7 0 0 1 7-7Z' fill='%231877F2'/%3E%3Cpath d='M15 48.5C16.2 42.8 21.8 40 30 40v3.6c-7.4 0-12.5 2.2-15 6.4Z' fill='%230D5BD9'/%3E%3Cpath d='M15 48.5C15 35.5 20.8 27 30 27v13.5c-8.2 0-13.2 3.1-15 8Z' fill='%23FFD147'/%3E%3Cpath d='M30 27h14a6.75 6.75 0 0 1 0 13.5H30V27Z' fill='%230FB978'/%3E%3C/svg%3E">
+<meta name="description" content="Translate GHS Safety Data Sheets (SDS / MSDS) and chemical inspection reports into German, Spanish, Chinese, Russian, and 15+ export languages while locking CAS numbers, H/P codes, and GHS pictograms.">
+<link rel="canonical" href="https://fidelpdf.com/translate-sds">
+<meta property="og:type" content="website">
+<meta property="og:title" content="SDS &amp; MSDS Translation · Keep 16-Section GHS Tables, CAS Numbers &amp; Pictograms | FidelPDF">
+<meta property="og:description" content="Translate GHS Safety Data Sheets (SDS / MSDS) and chemical inspection reports into German, Spanish, Chinese, Russian, and 15+ export languages while locking CAS numbers, H/P codes, and GHS pictograms.">
+<meta property="og:image" content="./assets/sds_de_p1_dst.webp">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "FidelPDF Safety Data Sheet (SDS / MSDS) Translator", "applicationCategory": "BusinessApplication", "operatingSystem": "Web", "description": "Translate GHS Safety Data Sheets (SDS / MSDS) and chemical inspection reports into German, Spanish, Chinese, Russian, and 15+ export languages while locking CAS numbers, H/P codes, and GHS pictograms."}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Will CAS numbers, UN numbers, and exposure limits ever be modified?", "acceptedAnswer": {"@type": "Answer", "text": "No. FidelPDF locks numeric values, chemical registry numbers (CAS/EC/UN), concentrations, and SI units before translation so critical safety figures are never altered."}}, {"@type": "Question", "name": "Do GHS hazard pictograms and multi-page Section 1–16 tables stay intact?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. All vector pictograms, table borders, and 16-section headers stay at their exact original coordinates without text spilling across cells."}}, {"@type": "Question", "name": "Can compliance reviewers edit specific H/P phrases before final export?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Every translated block can be clicked and edited directly in the live browser canvas, or controlled upfront with your company's approved GHS glossary CSV."}}]}</script>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-alt: #f5f5f7;
+    --surface: #ffffff;
+    --ink: #1d1d1f;
+    --muted: #6e6e73;
+    --line: rgba(0, 0, 0, 0.08);
+    --line-strong: rgba(0, 0, 0, 0.14);
+    --brand: #0071e3;
+    --brand-hover: #0077ed;
+    --radius-lg: 24px;
+    --radius-md: 18px;
+    --radius-pill: 980px;
+    --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.04);
+    --shadow-hover: 0 16px 40px rgba(0, 0, 0, 0.09);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--brand); text-decoration: none; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+
+  /* Frosted Apple-style sticky nav */
+  header.nav {
+    position: sticky; top: 0; z-index: 40;
+    background: rgba(255, 255, 255, 0.82);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid var(--line);
+  }
+  header.nav .wrap { height: 52px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .brand { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; font-size: 17px; color: #0f172a; letter-spacing: -0.025em; }
+  .brand svg { width: 26px; height: 26px; flex: none; }
+  .brand .pdf { color: #0fb978; }
+  .nav-links { display: flex; align-items: center; gap: 26px; font-size: 13px; color: var(--muted); }
+  .nav-links a { color: var(--ink); opacity: 0.82; transition: opacity .15s; }
+  .nav-links a:hover { opacity: 1; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 12px 24px; border-radius: var(--radius-pill);
+    font-size: 15px; font-weight: 500; border: none; cursor: pointer;
+    transition: transform .15s ease, background .15s ease, box-shadow .15s ease;
+  }
+  .btn-primary { background: var(--brand); color: #fff; }
+  .btn-primary:hover { background: var(--brand-hover); }
+  .btn-secondary { background: var(--bg-alt); color: var(--ink); }
+  .btn-secondary:hover { background: #e8e8ed; }
+  .btn-sm { padding: 7px 16px; font-size: 13px; }
+
+  /* Hero */
+  .hero { padding: 84px 0 64px; text-align: center; background: linear-gradient(180deg, #ffffff 0%, #f5f5f7 100%); }
+  .eyebrow {
+    display: inline-block; font-size: 13px; font-weight: 600; color: var(--brand);
+    letter-spacing: 0.02em; margin-bottom: 14px;
+  }
+  .hero h1 {
+    margin: 0 auto 18px; max-width: 820px;
+    font-size: clamp(36px, 5.4vw, 60px); line-height: 1.08; font-weight: 700;
+    letter-spacing: -0.035em; color: var(--ink);
+  }
+  .hero p.sub {
+    margin: 0 auto 30px; max-width: 680px;
+    font-size: clamp(17px, 2vw, 21px); line-height: 1.48; color: var(--muted); font-weight: 400;
+  }
+  .hero-cta { display: flex; justify-content: center; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+  .hero-meta { font-size: 13px; color: var(--muted); margin-bottom: 44px; }
+  /* Hero Wide Side-by-Side Preview (simplifyai.cn style x Apple polish) */
+  .hero-stage {
+    position: relative; max-width: 1080px; margin: 0 auto;
+    background: var(--surface); border-radius: var(--radius-lg);
+    border: 1px solid var(--line); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.08);
+    overflow: hidden; cursor: pointer; text-align: left;
+  }
+  .stage-bar {
+    display: grid; grid-template-columns: 1fr 1fr;
+    background: #fafafa; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted);
+  }
+  .stage-bar span { padding: 11px 18px; display: flex; align-items: center; gap: 8px; font-weight: 500; }
+  .stage-bar span:first-child { border-right: 1px solid var(--line); }
+  .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: #86868b; }
+  .pill-dot.blue { background: var(--brand); }
+  .stage-imgs {
+    position: relative; display: grid; grid-template-columns: 1fr 1fr;
+    max-height: 460px; overflow: hidden; background: #fff;
+  }
+  .stage-imgs img { width: 100%; height: auto; display: block; }
+  .stage-imgs .pane:first-child { border-right: 1px solid var(--line-strong); }
+  .stage-fade {
+    position: absolute; inset: auto 0 0 0; height: 150px;
+    background: linear-gradient(180deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.92) 72%, #ffffff 100%);
+    display: flex; align-items: flex-end; justify-content: center; padding-bottom: 24px;
+  }
+  .stage-btn {
+    background: rgba(29, 29, 31, 0.9); color: #fff; padding: 11px 22px; border-radius: var(--radius-pill);
+    font-size: 14px; font-weight: 500; box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+    transition: transform .15s, background .15s;
+  }
+  .hero-stage:hover .stage-btn { background: var(--brand); transform: translateY(-2px); }
+
+  /* Sections */
+  section { padding: 92px 0; }
+  section.alt { background: var(--bg-alt); }
+  .sec-head { text-align: center; max-width: 720px; margin: 0 auto 44px; }
+  .sec-head h2 {
+    margin: 0 0 12px; font-size: clamp(28px, 4vw, 44px); line-height: 1.12;
+    font-weight: 700; letter-spacing: -0.03em;
+  }
+  .sec-head p { margin: 0; font-size: 18px; color: var(--muted); }
+
+  /* Filter Pills */
+  .filters { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-bottom: 36px; }
+  .filter-pill {
+    padding: 8px 18px; border-radius: var(--radius-pill); font-size: 14px; font-weight: 500;
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
+    cursor: pointer; transition: all .15s;
+  }
+  .filter-pill:hover { border-color: var(--ink); }
+  .filter-pill.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+  /* 3-Column Showcase Cards */
+  .gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; }
+  .ex-card {
+    background: var(--surface); border-radius: var(--radius-md); border: 1px solid var(--line);
+    box-shadow: var(--shadow-card); overflow: hidden; cursor: pointer;
+    display: flex; flex-direction: column; transition: transform .2s ease, box-shadow .2s ease, border-color .2s;
+  }
+  .ex-card:hover { transform: translateY(-4px); box-shadow: var(--shadow-hover); border-color: rgba(0, 113, 227, 0.35); }
+  .ex-thumb {
+    position: relative; display: grid; grid-template-columns: 1fr 1fr;
+    aspect-ratio: 16 / 10; overflow: hidden; background: #fff; border-bottom: 1px solid var(--line);
+  }
+  .ex-thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; }
+  .ex-thumb .split-l { border-right: 1px solid var(--line-strong); overflow: hidden; }
+  .ex-thumb .split-r { overflow: hidden; }
+  .ex-tag-mini {
+    position: absolute; top: 8px; padding: 2px 8px; border-radius: 6px;
+    font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.88);
+    color: var(--ink); backdrop-filter: blur(8px); border: 1px solid var(--line);
+  }
+  .ex-tag-mini.l { left: 8px; }
+  .ex-tag-mini.r { right: 8px; color: var(--brand); }
+  .ex-body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .ex-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .lang-badge {
+    padding: 3px 10px; border-radius: var(--radius-pill); background: var(--bg-alt);
+    color: var(--ink); font-weight: 600;
+  }
+  .type-badge { color: var(--muted); font-weight: 500; }
+  .ex-title { margin: 2px 0 0; font-size: 17px; font-weight: 600; letter-spacing: -0.015em; color: var(--ink); }
+  .ex-desc { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+
+  /* Bento Feature Grid */
+  .bento { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .bento-card {
+    background: var(--surface); border-radius: var(--radius-lg); padding: 30px 28px;
+    border: 1px solid var(--line); box-shadow: var(--shadow-card);
+  }
+  .bento-card.wide { grid-column: span 2; }
+  .bento-kicker { font-size: 12px; font-weight: 600; color: var(--brand); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 10px; }
+  .bento-card h3 { margin: 0 0 10px; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+  .bento-card p { margin: 0; font-size: 15px; color: var(--muted); line-height: 1.6; }
+
+  /* Scenarios & FAQ */
+  .use-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+  .use-card { background: var(--bg-alt); border-radius: var(--radius-md); padding: 24px 22px; }
+  .use-card h3 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+  .use-card p { margin: 0; font-size: 14px; color: var(--muted); }
+  .faq-list { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  details.faq {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md);
+    padding: 18px 22px;
+  }
+  details.faq summary { font-size: 16px; font-weight: 600; cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+  details.faq summary::after { content: "+"; font-size: 20px; color: var(--muted); font-weight: 400; }
+  details.faq[open] summary::after { content: "−"; }
+  details.faq p { margin: 12px 0 0; font-size: 15px; color: var(--muted); line-height: 1.65; }
+
+  /* Fullscreen Comparison Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 100; display: none;
+    background: rgba(29, 29, 31, 0.56); backdrop-filter: blur(12px);
+    padding: 20px; align-items: center; justify-content: center;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: min(1420px, 100%); height: min(92vh, 960px);
+    background: var(--surface); border-radius: 20px; overflow: hidden;
+    display: flex; flex-direction: column; box-shadow: 0 32px 80px rgba(0,0,0,0.28);
+  }
+  .modal-head {
+    padding: 14px 20px; border-bottom: 1px solid var(--line); background: #fafafa;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .modal-title-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .modal-title { font-size: 16px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .modal-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg { display: inline-flex; background: #e8e8ed; padding: 3px; border-radius: var(--radius-pill); }
+  .seg button {
+    border: none; background: transparent; padding: 5px 12px; border-radius: var(--radius-pill);
+    font-size: 12.5px; font-weight: 500; color: var(--muted); cursor: pointer;
+  }
+  .seg button.active { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,0.12); }
+  .icon-btn {
+    border: 1px solid var(--line-strong); background: #fff; color: var(--ink);
+    height: 32px; padding: 0 11px; border-radius: var(--radius-pill); font-size: 13px; cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--bg-alt); }
+  .modal-body { flex: 1; min-height: 0; position: relative; background: #ebebf0; overflow: hidden; }
+  .split-view { display: grid; grid-template-columns: 1fr 1fr; height: 100%; }
+  .split-pane { display: flex; flex-direction: column; min-height: 0; }
+  .split-pane:first-child { border-right: 1px solid var(--line-strong); }
+  .pane-label {
+    padding: 8px 16px; font-size: 12.5px; font-weight: 600; color: var(--muted);
+    background: #f5f5f7; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between;
+  }
+  .pane-scroll { flex: 1; overflow: auto; padding: 18px; text-align: center; }
+  .pane-scroll img {
+    width: var(--zoom, 100%); max-width: none; height: auto; border-radius: 8px;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.12); background: #fff; display: inline-block;
+  }
+  .page-stack-item { margin-bottom: 22px; }
+  .page-stack-item:last-child { margin-bottom: 4px; }
+  .page-stack-tag {
+    display: inline-block; margin-bottom: 8px; padding: 2px 10px; border-radius: 980px;
+    background: rgba(0,0,0,0.06); color: var(--muted); font-size: 11.5px; font-weight: 600;
+  }
+  /* Curtain Slider Mode */
+  .curtain-view { height: 100%; overflow: auto; padding: 20px; text-align: center; display: none; }
+  .curtain-wrap {
+    position: relative; display: inline-block; width: min(920px, 100%);
+    border-radius: 10px; overflow: hidden; box-shadow: 0 12px 36px rgba(0,0,0,0.16);
+    user-select: none; background: #fff;
+  }
+  .curtain-wrap img.base { width: 100%; display: block; }
+  .curtain-overlay { position: absolute; inset: 0; overflow: hidden; clip-path: inset(0 50% 0 0); }
+  .curtain-overlay img { width: 100%; display: block; }
+  .curtain-line {
+    position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: var(--brand);
+    pointer-events: none;
+  }
+  .curtain-knob {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 38px; height: 38px; border-radius: 50%; background: var(--brand); color: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700;
+    box-shadow: 0 4px 16px rgba(0,113,227,0.4); pointer-events: none;
+  }
+  .curtain-range {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize;
+  }
+  .modal-foot {
+    padding: 10px 20px; border-top: 1px solid var(--line); background: #fafafa;
+    display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted);
+  }
+  .mobile-tabs { display: none; }
+  footer { padding: 40px 0; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); text-align: center; }
+
+  @media (max-width: 960px) {
+    .gallery { grid-template-columns: repeat(2, 1fr); }
+    .bento { grid-template-columns: 1fr; }
+    .bento-card.wide { grid-column: span 1; }
+    .use-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 680px) {
+    .nav-links { display: none; }
+    .gallery, .use-grid { grid-template-columns: 1fr; }
+    .stage-imgs { max-height: 280px; }
+    .split-view { grid-template-columns: 1fr; }
+    .split-pane.mob-hide { display: none; }
+    .mobile-tabs { display: inline-flex; }
+  }
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#"><svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><path d="M22 6h22a7.5 7.5 0 0 1 0 15H30v29.5a7.5 7.5 0 0 1-15 0V13a7 7 0 0 1 7-7Z" fill="#1877F2"/><path d="M15 48.5C16.2 42.8 21.8 40 30 40v3.6c-7.4 0-12.5 2.2-15 6.4Z" fill="#0D5BD9"/><path d="M15 48.5C15 35.5 20.8 27 30 27v13.5c-8.2 0-13.2 3.1-15 8Z" fill="#FFD147"/><path d="M30 27h14a6.75 6.75 0 0 1 0 13.5H30V27Z" fill="#0FB978"/></svg><span>Fidel<span class="pdf">PDF</span></span></a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="#examples">Real Examples</a><a href="#features">Why FidelPDF</a>
+      <a href="#scenarios">Use Cases</a><a href="#faq">FAQ</a>
+    </nav>
+    <a class="btn btn-primary btn-sm" href="http://127.0.0.1:8000/?utm_source=seo&utm_campaign=translate-sds">Translate Now</a>
+  </div>
+</header>
+<main>
+  <section class="hero"><div class="wrap">
+    <div class="eyebrow">FidelPDF · Global Chemical &amp; Export Documentation Engine</div>
+    <h1>Safety Data Sheet (SDS) Translation.<br>16-Section GHS Structure &amp; CAS Numbers Locked.</h1>
+    <p class="sub">Built for chemical exporters, material suppliers, and EHS teams. Translate multi-page SDS/MSDS documents and lab test reports into destination languages while preserving GHS hazard pictograms, CAS/EC numbers, and exposure limit tables.</p>
+    <div class="hero-cta">
+      <a class="btn btn-primary" href="http://127.0.0.1:8000/?utm_source=seo&utm_campaign=translate-sds&utm_content=hero">Upload SDS / MSDS Free</a>
+      <a class="btn btn-secondary" href="#examples">Inspect 5 Real Comparisons</a>
+    </div>
+    <div class="hero-meta">19+ languages (EN · ZH · DE · ES · FR · JA · KO · AR · PT) · Multi-page 1:1 layout · Inline visual editor</div>
+    <div class="hero-stage" id="heroStage" role="button" tabindex="0" aria-label="Open fullscreen comparison">
+      <div class="stage-bar">
+        <span><i class="pill-dot"></i>Original · English (SGS Chromium Target Safety Data Sheet (4 Pages))</span>
+        <span><i class="pill-dot blue"></i>FidelPDF · German (1:1 Layout Preserved)</span>
+      </div>
+      <div class="stage-imgs">
+        <div class="pane"><img src="./assets/sds_de_p1_src.webp" alt="SGS Chromium Target Safety Data Sheet (4 Pages) original"></div>
+        <div class="pane"><img src="./assets/sds_de_p1_dst.webp" alt="SGS Chromium Target Safety Data Sheet (4 Pages) translated"></div>
+        <div class="stage-fade"><span class="stage-btn">Click for Fullscreen HD Comparison · Sync Scroll &amp; Curtain Slider</span></div>
+      </div>
+    </div>
+  </div></section>
+  <section id="examples"><div class="wrap">
+    <div class="sec-head"><h2>5 Real Multi-Language GHS Safety Data Sheets &amp; Lab Reports.</h2><p>Same real 22-page SGS Chromium Target SDS translated cleanly into German, Chinese, Spanish, and Russian, plus accredited chemical test reports.</p></div>
+    <div class="filters" id="filterBar" role="tablist"><button class="filter-pill active" data-filter="all">All Examples (5)</button><button class="filter-pill" data-filter="to_eu">To German / Spanish / Russian</button><button class="filter-pill" data-filter="to_zh">To Chinese</button><button class="filter-pill" data-filter="to_en">To English</button></div>
+    <div class="gallery" id="galleryGrid"></div>
+  </div></section>
+  <section id="features" class="alt"><div class="wrap">
+    <div class="sec-head"><h2>Why General Translators Are Unsafe for 16-Section SDS Files.</h2><p>Copy-paste tools misalign ingredient tables, corrupt CAS numbers, or drop hazard symbols. FidelPDF locks every safety code and table border.</p></div>
+    <div class="bento"><div class="bento-card wide"><div class="bento-kicker">CAS, EC &amp; Hazard Codes Locked</div><h3>Zero tampered chemical identifiers or limits</h3><p>CAS registry numbers (<code>7440-47-3</code>), UN numbers, H/P statement codes, boiling points, and exposure limits (<code>mg/m³</code>) are locked verbatim.</p></div><div class="bento-card"><div class="bento-kicker">GHS Pictograms &amp; Tables Intact</div><h3>16-section layout stays audit-ready</h3><p>Hazard diamonds, section headers, multi-page ingredient tables, and official lab seals &amp; signatures remain aligned across every page.</p></div><div class="bento-card"><div class="bento-kicker">Consistent Chemical Terminology</div><h3>Document-wide glossary across 20+ pages</h3><p>Substance names, PPE instructions, and disposal terms stay 100% consistent from Section 1 through Section 16.</p></div><div class="bento-card wide"><div class="bento-kicker">Fast Multi-Market Export Editions</div><h3>Generate DE, ES, ZH, RU &amp; JA from one master SDS</h3><p>Parse your master English SDS once and quickly generate localized reference editions or bilingual review drafts for EHS specialists.</p></div></div>
+  </div></section>
+  <section id="scenarios"><div class="wrap">
+    <div class="sec-head"><h2>Built for Chemical Exporters, EHS &amp; Regulatory Teams.</h2><p>Prepare audit-clean target-language SDS drafts and chemical inspection reports across global shipping destinations.</p></div>
+    <div class="use-grid"><div class="use-card"><h3>Chemical &amp; Material Exporters</h3><p>Prepare localized German, Spanish, Chinese, and Russian SDS drafts from your master file in minutes.</p></div><div class="use-card"><h3>EHS &amp; Warehouse Safety Teams</h3><p>Provide clear local-language hazard and first-aid sheets for international plant staff.</p></div><div class="use-card"><h3>Customs &amp; Logistics Clearance</h3><p>Translate multi-page chemical inspection reports and COA tables without breaking test limits.</p></div><div class="use-card"><h3>Regulatory Review Workflows</h3><p>Give compliance specialists 1:1 formatted target drafts ready for final REACH/GB review.</p></div></div>
+  </div></section>
+  <section id="faq" class="alt"><div class="wrap">
+    <div class="sec-head"><h2>Frequently Asked Questions</h2></div>
+    <div class="faq-list"><details class="faq" open><summary>Will CAS numbers, UN numbers, and exposure limits ever be modified?</summary><p>No. FidelPDF locks numeric values, chemical registry numbers (CAS/EC/UN), concentrations, and SI units before translation so critical safety figures are never altered.</p></details><details class="faq"><summary>Do GHS hazard pictograms and multi-page Section 1–16 tables stay intact?</summary><p>Yes. All vector pictograms, table borders, and 16-section headers stay at their exact original coordinates without text spilling across cells.</p></details><details class="faq"><summary>Can compliance reviewers edit specific H/P phrases before final export?</summary><p>Yes. Every translated block can be clicked and edited directly in the live browser canvas, or controlled upfront with your company&#x27;s approved GHS glossary CSV.</p></details></div>
+  </div></section>
+  <section style="text-align:center;"><div class="wrap">
+    <div class="sec-head" style="margin-bottom:28px;"><h2>Translate your 16-section SDS cleanly across export languages.</h2><p>Upload an SDS, MSDS, or chemical test report PDF and preview the 1:1 translated pages side by side.</p></div>
+    <a class="btn btn-primary" href="http://127.0.0.1:8000/?utm_source=seo&utm_campaign=translate-sds&utm_content=footer">Upload SDS / MSDS Free</a>
+  </div></section>
+</main>
+<footer><div class="wrap">
+  <div style="margin-bottom:10px;">More Document Translators: <a href="../translate-technical-manual/index.html">Technical Manual</a> · <a href="../translate-brochure/index.html">Product Brochure</a> · <a href="../translate-research-paper/index.html">Research Paper</a> · <a href="../translate-legal-document/index.html">Legal &amp; Contract</a> · <a href="../translate-diploma/index.html">Diploma &amp; Transcript</a> · <a href="../translate-medical-record/index.html">Medical Record</a> · <a href="../translate-bank-statement-pdf/index.html">Bank Statement</a></div>
+  <div>© 2026 FidelPDF · High-Fidelity Layout-Preserving PDF Translation Engine · All showcase examples use publicly available or redacted documents.</div>
+</div></footer>
+<div class="modal-backdrop" id="cmpModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div class="modal-title-wrap"><span class="lang-badge" id="modalLang"></span><h3 class="modal-title" id="modalTitle"></h3></div>
+      <div class="modal-controls">
+        <div class="seg" id="modalPages" style="display:none"></div>
+        <div class="seg mobile-tabs" id="mobTabs"><button type="button" class="active" data-mob="src">Original</button><button type="button" data-mob="dst">Translated</button></div>
+        <div class="seg" id="modeSeg"><button type="button" class="active" data-mode="split">Side-by-Side</button><button type="button" data-mode="curtain">Curtain Slider</button></div>
+        <div class="seg" id="zoomSeg"><button type="button" class="active" data-zoom="100%">100%</button><button type="button" data-zoom="150%">150%</button><button type="button" data-zoom="200%">200%</button></div>
+        <button type="button" class="icon-btn" id="btnPrev" title="Previous">←</button>
+        <button type="button" class="icon-btn" id="btnNext" title="Next">→</button>
+        <button type="button" class="icon-btn" id="btnClose" title="Close">✕</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="split-view" id="splitView">
+        <div class="split-pane" id="paneSrc"><div class="pane-label"><span>Original</span><span id="lblSrcLang"></span></div><div class="pane-scroll" id="scrollSrc"></div></div>
+        <div class="split-pane" id="paneDst"><div class="pane-label"><span>FidelPDF Translation</span><span id="lblDstLang"></span></div><div class="pane-scroll" id="scrollDst"></div></div>
+      </div>
+      <div class="curtain-view" id="curtainView"><div class="curtain-wrap"><img class="base" id="curtainDst" alt="Translated"><div class="curtain-overlay" id="curtainOverlay"><img id="curtainSrc" alt="Original"></div><div class="curtain-line" id="curtainLine"></div><div class="curtain-knob" id="curtainKnob">↔</div><input class="curtain-range" id="curtainRange" type="range" min="0" max="100" value="50" aria-label="Drag to compare"></div></div>
+    </div>
+    <div class="modal-foot"><span id="modalDesc"></span><span id="modalCounter"></span></div>
+  </div>
+</div>
+<script>
+const CASES = [
+  {
+    "id": "sds_de",
+    "pages": 4,
+    "title": "SGS Chromium Target Safety Data Sheet (4 Pages)",
+    "lang": "English → German",
+    "srcLang": "English",
+    "dstLang": "German",
+    "kind": "GHS SDS · 4 Full Pages",
+    "tags": [
+      "to_eu"
+    ],
+    "desc": "4 full pages of an EU-style GHS Safety Data Sheet in German: preserves Section headers, CAS 7440-47-3, hazard tables, and exact layout."
+  },
+  {
+    "id": "sds_zh",
+    "pages": 2,
+    "title": "SGS Chromium Target Safety Data Sheet (GB Style)",
+    "lang": "English → Chinese",
+    "srcLang": "English",
+    "dstLang": "Simplified Chinese",
+    "kind": "GHS SDS · 2 Pages",
+    "tags": [
+      "to_zh"
+    ],
+    "desc": "Clean Chinese technical translation with intact hazard tables, revision headers, and locked CAS/EC chemical codes."
+  },
+  {
+    "id": "sds_es",
+    "pages": 2,
+    "title": "SGS Chromium Target Safety Data Sheet (Spanish)",
+    "lang": "English → Spanish",
+    "srcLang": "English",
+    "dstLang": "Spanish",
+    "kind": "GHS SDS · 2 Pages",
+    "tags": [
+      "to_eu"
+    ],
+    "desc": "Preserves dense regulatory tables and safety phrasing cleanly in Spanish without overflowing narrow columns."
+  },
+  {
+    "id": "sds_ru",
+    "pages": 1,
+    "title": "SGS Safety Data Sheet (Russian + Footer OCR)",
+    "lang": "English → Russian",
+    "srcLang": "English",
+    "dstLang": "Russian",
+    "kind": "GHS SDS + Embedded OCR",
+    "tags": [
+      "to_eu"
+    ],
+    "desc": "Handles Cyrillic text expansion cleanly inside narrow safety tables while translating embedded raster footer notices."
+  },
+  {
+    "id": "jike_en",
+    "pages": 2,
+    "title": "Accredited Chemical Inspection & Lab Report",
+    "lang": "Chinese → English",
+    "srcLang": "Chinese",
+    "dstLang": "English",
+    "kind": "Lab COA · 2 Pages",
+    "tags": [
+      "to_en"
+    ],
+    "desc": "Preserves dense inspection parameter tables, mg/kg limits, pass/fail verdicts, and official lab stamps."
+  }
+];
+const grid = document.getElementById("galleryGrid"), modal = document.getElementById("cmpModal");
+const scrollSrc = document.getElementById("scrollSrc"), scrollDst = document.getElementById("scrollDst"), modalPagesEl = document.getElementById("modalPages");
+let activeFilter = "all", currentIdx = 0, viewMode = "split", syncing = false;
+function pageImg(c, p, side) { return (c.pages || 1) > 1 ? `./assets/${c.id}_p${p}_${side}.webp` : `./assets/${c.id}_${side}.webp`; }
+function renderGallery() {
+  const list = activeFilter === "all" ? CASES : CASES.filter(c => c.tags.includes(activeFilter));
+  grid.innerHTML = list.map(c => {
+    const idx = CASES.indexOf(c);
+    return `<article class="ex-card" data-idx="${idx}" tabindex="0" role="button"><div class="ex-thumb"><div class="split-l"><img src="./assets/${c.id}_src.webp" alt="${c.title} original" loading="lazy"></div><div class="split-r"><img src="./assets/${c.id}_dst.webp" alt="${c.title} translated" loading="lazy"></div><span class="ex-tag-mini l">Original</span><span class="ex-tag-mini r">Translated</span></div><div class="ex-body"><div class="ex-top"><span class="lang-badge">${c.lang}</span><span class="type-badge">${c.kind}</span></div><h3 class="ex-title">${c.title}</h3><p class="ex-desc">${c.desc}</p></div></article>`;
+  }).join("");
+}
+document.getElementById("filterBar").addEventListener("click", e => {
+  const btn = e.target.closest(".filter-pill"); if (!btn) return;
+  document.querySelectorAll(".filter-pill").forEach(b => b.classList.toggle("active", b === btn));
+  activeFilter = btn.dataset.filter; renderGallery();
+});
+function setCurtainPage(c, p) {
+  document.getElementById("curtainSrc").src = pageImg(c, p, "src");
+  document.getElementById("curtainDst").src = pageImg(c, p, "dst");
+  modalPagesEl.querySelectorAll("button").forEach(b => b.classList.toggle("active", Number(b.dataset.page) === p));
+}
+function openModal(idx) {
+  currentIdx = (idx + CASES.length) % CASES.length;
+  const c = CASES[currentIdx], n = c.pages || 1;
+  document.getElementById("modalLang").textContent = c.lang;
+  document.getElementById("modalTitle").textContent = c.title;
+  document.getElementById("lblSrcLang").textContent = n > 1 ? `${c.srcLang} · ${n} pages` : c.srcLang;
+  document.getElementById("lblDstLang").textContent = n > 1 ? `${c.dstLang} · ${n} pages` : c.dstLang;
+  document.getElementById("modalDesc").textContent = c.desc;
+  document.getElementById("modalCounter").textContent = `${currentIdx + 1} / ${CASES.length}`;
+  if (n > 1) {
+    modalPagesEl.style.display = "inline-flex";
+    modalPagesEl.innerHTML = Array.from({ length: n }, (_, i) => `<button type="button" class="${i===0?"active":""}" data-page="${i+1}">P${i+1}</button>`).join("");
+    scrollSrc.innerHTML = Array.from({ length: n }, (_, i) => `<div class="page-stack-item" data-page="${i+1}"><div class="page-stack-tag">Original · Page ${i+1} / ${n}</div><div><img src="${pageImg(c,i+1,"src")}"></div></div>`).join("");
+    scrollDst.innerHTML = Array.from({ length: n }, (_, i) => `<div class="page-stack-item" data-page="${i+1}"><div class="page-stack-tag">Translated · Page ${i+1} / ${n}</div><div><img src="${pageImg(c,i+1,"dst")}"></div></div>`).join("");
+  } else {
+    modalPagesEl.style.display = "none"; modalPagesEl.innerHTML = "";
+    scrollSrc.innerHTML = `<img src="${pageImg(c,1,"src")}">`;
+    scrollDst.innerHTML = `<img src="${pageImg(c,1,"dst")}">`;
+  }
+  setCurtainPage(c, 1); scrollSrc.scrollTop = 0; scrollDst.scrollTop = 0;
+  modal.classList.add("open"); document.body.style.overflow = "hidden";
+}
+function closeModal() { modal.classList.remove("open"); document.body.style.overflow = ""; }
+modalPagesEl.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const p = Number(b.dataset.page), c = CASES[currentIdx];
+  setCurtainPage(c, p);
+  if (viewMode === "split") {
+    const s = scrollSrc.querySelector(`.page-stack-item[data-page="${p}"]`), d = scrollDst.querySelector(`.page-stack-item[data-page="${p}"]`);
+    if (s) s.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (d) d.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+});
+grid.addEventListener("click", e => { const c = e.target.closest(".ex-card"); if (c) openModal(Number(c.dataset.idx)); });
+document.getElementById("heroStage").addEventListener("click", () => openModal(0));
+document.getElementById("btnClose").addEventListener("click", closeModal);
+document.getElementById("btnPrev").addEventListener("click", () => openModal(currentIdx - 1));
+document.getElementById("btnNext").addEventListener("click", () => openModal(currentIdx + 1));
+modal.addEventListener("click", e => { if (e.target === modal) closeModal(); });
+document.addEventListener("keydown", e => {
+  if (!modal.classList.contains("open")) return;
+  if (e.key === "Escape") closeModal();
+  if (e.key === "ArrowLeft") openModal(currentIdx - 1);
+  if (e.key === "ArrowRight") openModal(currentIdx + 1);
+});
+function syncScroll(a, b) {
+  if (syncing) return; syncing = true;
+  const rx = a.scrollWidth > a.clientWidth ? a.scrollLeft / (a.scrollWidth - a.clientWidth) : 0;
+  const ry = a.scrollHeight > a.clientHeight ? a.scrollTop / (a.scrollHeight - a.clientHeight) : 0;
+  b.scrollLeft = rx * Math.max(0, b.scrollWidth - b.clientWidth);
+  b.scrollTop = ry * Math.max(0, b.scrollHeight - b.clientHeight);
+  requestAnimationFrame(() => { syncing = false; });
+}
+scrollSrc.addEventListener("scroll", () => syncScroll(scrollSrc, scrollDst));
+scrollDst.addEventListener("scroll", () => syncScroll(scrollDst, scrollSrc));
+document.getElementById("modeSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return; viewMode = b.dataset.mode;
+  document.querySelectorAll("#modeSeg button").forEach(x => x.classList.toggle("active", x === b));
+  document.getElementById("splitView").style.display = viewMode === "split" ? "grid" : "none";
+  document.getElementById("curtainView").style.display = viewMode === "curtain" ? "block" : "none";
+});
+document.getElementById("zoomSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  document.querySelectorAll("#zoomSeg button").forEach(x => x.classList.toggle("active", x === b));
+  document.documentElement.style.setProperty("--zoom", b.dataset.zoom);
+});
+document.getElementById("mobTabs").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  document.querySelectorAll("#mobTabs button").forEach(x => x.classList.toggle("active", x === b));
+  document.getElementById("paneSrc").classList.toggle("mob-hide", b.dataset.mob !== "src");
+  document.getElementById("paneDst").classList.toggle("mob-hide", b.dataset.mob !== "dst");
+});
+const cRange = document.getElementById("curtainRange");
+cRange.addEventListener("input", () => {
+  const v = Number(cRange.value);
+  document.getElementById("curtainOverlay").style.clipPath = `inset(0 ${100 - v}% 0 0)`;
+  document.getElementById("curtainLine").style.left = `${v}%`;
+  document.getElementById("curtainKnob").style.left = `${v}%`;
+});
+renderGallery();
+</script></body></html>

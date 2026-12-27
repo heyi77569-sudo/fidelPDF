@@ -267,3 +267,50 @@
 9. **A/B 基准输出文件名冲突（工具链）**
    - **问题**：`_safe_stem` 把中文文件名清成目录名，`01_tables_reports/成绩证明.pdf` 与 `01_tables_reports/绿茶.pdf` 输出同名，后跑的 PDF 覆盖前者，报告里只剩 5 页的绿茶。
    - **修复**：stem 追加 8 位路径哈希，两份 PDF 产出独立 `*__armA/B.pdf` 与图片；新增 `test_ab_benchmark_stem_is_collision_free`。
+
+---
+
+## 十七、Wave 11：美术品化正文（矢量轮廓文字）的擦除与像素验收
+
+根因分析与逐条证据见 [GHOST_ROOT_CAUSE_OUTLINED_TEXT.md](./GHOST_ROOT_CAUSE_OUTLINED_TEXT.md)。
+
+> 第二轮（外部评审后）更正：第一轮称「命中 8/66 页」是**漏检**，真实为 64/66 页（55 页轮廓藏在 Form XObject）。
+> 第二轮补齐 Form 递归检测+空心 Type3/Tr3 信号、重写路径状态机（`n`、`W/W*`、新 `m/re`、只 void 几何、过滤 Image、延后 COW）、
+> 字形尺寸门（保住整页色板）、逐块像素门禁 + `gate=fail` 自动回退光栅、`rebuild_single_page_base`/`qa_gate`/`corpus_gate` 接入、
+> 前端徽标复位。实测 64 个 native 页 `gate=ok`、`stalled=0`、共擦 116,736/140,157 子路径；测试 231 passed。详见 GHOST_ROOT_CAUSE_OUTLINED_TEXT.md §9。
+
+1. **汉字整段叠在英文上（`outlined_ink.py` 新模块）**
+   - **问题**：Figma/Canva/Illustrator 导出件把正文画成**矢量轮廓**（Impact Report 第 3 页 6093 条子路径、仅 8 次填充），
+     另配一套**不绘制任何像素**的空心 Type3 文本层（182 个 CharProc 全是 `d1`）。Pass 5 的逐字形 `TJ` 手术
+     删掉的正是那层隐形文字，画面英文纹丝不动，Pass 9 把中文压在同一位置。
+   - **判定依据**：删光文本算子后渲染 PNG **逐字节不变**；把 8 个 `f` 改成 `n` 后正文全消失。
+   - **修复**：新增 `is_outlined_ink_page`（子路径数 ≥120 且 ≥0.8×正文字符）与 `erase_page_ink`：
+     按未锁定块 `src_bbox` 挖除轮廓子路径，**在 paint 算子处挖洞而非改序**，保留空路径上的原 paint 算子
+     （空路径不绘制，图形状态机不破）；`re` 矩形、裁剪路径、块外图形、锁定块一律保留；
+     同一 Form 多处调用时要求每次落点都在块内才擦。
+2. **非路径算子不得终结开放路径（漏擦回归）**
+   - **问题**：首版把 `rg/scn/gs/BT` 当路径终结符，导出件常在一条复合路径中间换色，导致
+     Impact Report 第 15/51 页只擦到 161/1203 与 390/1007 子路径。
+   - **修复**：这些算子只透传、不 `close_sub`；仅 `q/Q/cm`（坐标系变化）与 paint 算子切分。
+     守住用例 `test_non_path_operator_does_not_end_the_open_path`。
+3. **行向量 CTM 复合顺序（嵌套 Form 判定）**
+   - **问题**：`ctm.matmul(local)` 与 `outer.matmul(ctm)` 的写法把 Form 内容判到了错误空间，
+     嵌套 Form 的轮廓一个都擦不掉（纯平移场景恰好掩盖，故真实页 3 曾看似正常）。
+   - **修复**：统一为「先局部后既有 CTM」——`cm` 用 `Matrix(cm).matmul(ctm)`，
+     `Do` 记录 `ctm_at_Do.matmul(outer)`，子流再复合 `/Matrix`；
+     守住用例 `test_ink_inside_nested_form_is_erased_through_composed_ctm`。
+4. **像素级重影验收（`ink_erase_effect`）取代纯文本层口径**
+   - **问题**：`qa_gate._count_ghost_chars` 与 `corpus/known_issues.json` 的 `ghost: 4` 只看文本层，
+     对本类文档是假绿灯（文本层删干净、画面满页英文）。
+   - **修复**：Pass 5 存盘后对每个候选页比较 source/clean_base 的块内栅格，产出
+     `changed_ratio`（改动像素占比）与 `residual_ratio`（暗色墨占比）；
+     判据取 `changed_ratio < 1%` 记 `gate=fail` + `WARN_OUTLINED_INK_RESIDUAL`——
+     因为白字压照片的页面删字后反而**更暗**，暗色墨口径会误判（`residual_ratio=1.14`）。
+   - **遥测**：`PageIR.outlined_ink`（`OutlinedInkReport`）随 IR 进 API；右栏页徽标新增绿色 `ink-ok`
+     与红色 `P{n} 重影残留`。开关：`FIDELPDF_OUTLINED_ERASE=0` / `FIDELPDF_OUTLINED_GATE=0`。
+5. **语料与回归**
+   - **实测**：Impact Report 命中 8 页（3、5、6、7、15、27、39、51）全部 `gate=ok`；第 3 页 clean base
+     与理想原型逐字节一致（`fe2722dcbb64550c`）；端到端成品第 3 页 ascii 字母 36（专名）、CJK 771、无叠字。
+   - **零影响对照**：`alkaline_effluent_graphite_recovery_fenton_en`、`jike_inspection_report_green_tea_*`
+     在开关两侧逐页像素相同（未被判定为轮廓页即不进擦除分支）。
+   - **回归**：新增 `tests/test_outlined_ink.py` 5 例；全量 **220 例通过**。
