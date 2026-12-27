@@ -133,3 +133,65 @@ def test_fix072_wispy_tall_cursive_signature_locked_but_bold_title_unlocked() ->
     assert _is_handwritten_signature_line(
         "WASHINGTON", 1.00, 77.0, 0.98, 39.0, False, fg_rgb=(33, 76, 42), dens=0.52, page_med_dens=0.44
     ) is False
+
+
+def test_fix073_solid_banner_no_vertical_split_and_card_column_not_centered() -> None:
+    import numpy as np
+    from types import SimpleNamespace
+    from fidelpdf.ir.schema import BlockIR, BlockStyle
+    from fidelpdf.passes.pass3_layout import _detect_centered_titles
+    from fidelpdf.vision.ocr_inpaint import (
+        _harmonize_ocr_font_sizes,
+        _is_giant_decorative_emblem,
+        _is_red_seal_box,
+        _split_ocr_cands_by_vertical_rules,
+    )
+
+    # 1. Solid blue footer banner must NOT be sliced by _split_ocr_cands_by_vertical_rules
+    rgb = np.full((300, 400, 3), 255, dtype=np.uint8)
+    rgb[220:300, :] = (13, 144, 203)  # solid blue footer
+    cands = [
+        {
+            "clean": "SEGURIDAD",
+            "sc": 1.0,
+            "px": (30, 240, 150, 265),
+            "bbox": (30.0, 240.0, 150.0, 265.0),
+            "h_true": 25.0,
+            "fs": 12.8,
+            "fg": (250, 250, 250),
+            "bg": (13, 144, 203),
+            "dens": 0.42,
+            "rot": 0.0,
+        }
+    ]
+    out = _split_ocr_cands_by_vertical_rules(cands, rgb, None, 1.0, 1.0, 400.0, 300.0, 72.0)
+    assert [c["clean"] for c in out] == ["SEGURIDAD"]
+
+    # 2. Left-aligned card column crossing page_w/2 must NOT be centered by _detect_centered_titles
+    blks = [
+        BlockIR(id="p0_b1", src_bbox=[158.0, 60.0, 280.0, 72.0], layout_bbox=[158.0, 60.0, 280.0, 72.0], raw_src_text="5. License No.", style=BlockStyle(font_size=9.5)),
+        BlockIR(id="p0_b2", src_bbox=[158.0, 97.0, 246.0, 114.0], layout_bbox=[158.0, 97.0, 246.0, 114.0], raw_src_text="GUEVARA", style=BlockStyle(font_size=12.8)),
+        BlockIR(id="p0_b3", src_bbox=[158.0, 153.0, 433.0, 170.0], layout_bbox=[158.0, 153.0, 433.0, 170.0], raw_src_text="MITRE 62-6A-LA ESMERALDA", style=BlockStyle(font_size=12.8)),
+        BlockIR(id="p0_b4", src_bbox=[159.5, 186.0, 304.5, 198.0], layout_bbox=[159.5, 186.0, 304.5, 198.0], raw_src_text="3. Date of birth", style=BlockStyle(font_size=9.5)),
+    ]
+    _detect_centered_titles(blks, page_w=468.0)
+    assert blks[3].style.align == "left"
+
+    # 3. Distinct-color display title must NOT be crushed down to dark body font_size
+    lines = [
+        SimpleNamespace(text="Licencia Nacional de Conducir", font_size=18.4, fill_rgb=(5, 101, 174), bbox=[60.0, 10.0, 410.0, 33.0]),
+        SimpleNamespace(text="GUEVARA", font_size=12.8, fill_rgb=(25, 20, 20), bbox=[158.0, 97.0, 246.0, 114.0]),
+        SimpleNamespace(text="ANAVICTORIA", font_size=12.8, fill_rgb=(25, 20, 20), bbox=[158.0, 126.0, 279.0, 142.0]),
+        SimpleNamespace(text="14 AGO 2016", font_size=12.8, fill_rgb=(25, 20, 20), bbox=[158.0, 226.0, 268.0, 242.0]),
+        SimpleNamespace(text="99999999", font_size=12.8, fill_rgb=(25, 20, 20), bbox=[158.0, 69.0, 255.0, 85.0]),
+    ]
+    _harmonize_ocr_font_sizes(lines)
+    assert lines[0].font_size == 18.4
+
+    # 4. Giant decorative emblem ('囍') and circular red seal ('婚姻证件管理专用章') auto-lock
+    assert _is_giant_decorative_emblem("囍", (500.0, 230.0, 720.0, 460.0)) is True
+    assert _is_giant_decorative_emblem("A", (10.0, 10.0, 24.0, 26.0)) is False
+    seal_img = np.full((260, 260, 3), 245, dtype=np.uint8)
+    seal_img[60:72, 80:180] = (220, 50, 55)   # top red arc
+    seal_img[190:202, 80:180] = (220, 50, 55)  # bottom red arc
+    assert _is_red_seal_box(seal_img, 70, 120, 190, 150, (220, 60, 65), "婚姻证件管理专用章") is True

@@ -1912,6 +1912,17 @@ def _detect_centered_titles(blocks: list[BlockIR], page_w: float) -> None:
             continue
         if abs((bx0 + bx1) * 0.5 - pcx) > page_w * 0.05:
             continue
+        # Never center a left-aligned form/card column field whose center happens to cross page_w/2
+        # (e.g. ID-card fields to the right of a portrait photo sharing the same left margin x0).
+        same_left_non_centered = sum(
+            1
+            for o in blocks
+            if o is not b
+            and abs(o.src_bbox[0] - bx0) <= 5.0
+            and abs((o.src_bbox[0] + o.src_bbox[2]) * 0.5 - pcx) > page_w * 0.06
+        )
+        if same_left_non_centered >= 2:
+            continue
         has_y_sibling = any(
             o is not b
             and (min(by1, o.src_bbox[3]) - max(by0, o.src_bbox[1])) > min(bh, max(o.src_bbox[3] - o.src_bbox[1], 1.0)) * 0.35

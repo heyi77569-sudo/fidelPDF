@@ -839,6 +839,9 @@ def _estimate_ink_height_pt(
     return max(fallback_h * min_ratio, min(fallback_h, ink_pt * 1.15))
 
 
+_RED_SEAL_KW_RE = re.compile(r"(?:专用章|公章|印章|管理章|财务章|合同章|发票章|检验章|合格章|SEAL|STAMP)$", re.I)
+
+
 def _is_red_seal_box(
     rgb_arr: np.ndarray,
     px0: int,
@@ -848,26 +851,39 @@ def _is_red_seal_box(
     fg_rgb: tuple[int, int, int],
     clean: str,
 ) -> bool:
-    """Detect short red text enclosed inside a red square/round company stamp missed by layout detection."""
+    """Detect red text enclosed inside a red square/round official stamp missed by layout detection."""
     s = (clean or "").strip()
-    if not s or len(s) > 8:
+    if not s or len(s) > 14:
         return False
     r, g, b = fg_rgb
-    if r < 145 or (r - max(g, b)) < 45:
+    if r < 140 or (r - max(g, b)) < 40:
         return False
     img_h, img_w = rgb_arr.shape[:2]
+
+    def _has_red(arr: np.ndarray, min_px: int = 6) -> bool:
+        if arr.size == 0:
+            return False
+        af = arr.astype(np.float32)
+        rm = (af[:, :, 0] >= 140.0) & ((af[:, :, 0] - np.maximum(af[:, :, 1], af[:, :, 2])) >= 35.0)
+        return int(np.sum(rm)) >= min_px
+
+    # 1. Official circular/oval red seal text ending with seal keywords (e.g. '婚姻证件管理专用章')
+    # surrounded by red ring/arc pixels above and below.
+    if _RED_SEAL_KW_RE.search(s):
+        vpad = max(24, min(140, int((py1 - py0) * 1.8)))
+        hpad = max(12, min(80, int((px1 - px0) * 0.35)))
+        rx0, rx1 = max(0, px0 - hpad), min(img_w, px1 + hpad)
+        ry0, ry1 = max(0, py0 - vpad), min(img_h, py1 + vpad)
+        if py0 > ry0 and ry1 > py1 and _has_red(rgb_arr[ry0:py0, rx0:rx1], 20) and _has_red(rgb_arr[py1:ry1, rx0:rx1], 20):
+            return True
+
+    if len(s) > 8:
+        return False
     pad = max(10, min(28, int(max(py1 - py0, px1 - px0) * 0.55)))
     ox0, oy0 = max(0, px0 - pad), max(0, py0 - pad)
     ox1, oy1 = min(img_w, px1 + pad), min(img_h, py1 + pad)
     if ox1 <= ox0 or oy1 <= oy0:
         return False
-
-    def _has_red(arr: np.ndarray) -> bool:
-        if arr.size == 0:
-            return False
-        af = arr.astype(np.float32)
-        rm = (af[:, :, 0] >= 140.0) & ((af[:, :, 0] - np.maximum(af[:, :, 1], af[:, :, 2])) >= 35.0)
-        return int(np.sum(rm)) >= 6
 
     sides = 0
     if py0 > oy0 and _has_red(rgb_arr[oy0:py0, ox0:ox1]):
@@ -879,6 +895,16 @@ def _is_red_seal_box(
     if ox1 > px1 and _has_red(rgb_arr[oy0:oy1, px1:ox1]):
         sides += 1
     return sides == 4
+
+
+def _is_giant_decorative_emblem(clean: str, bbox: tuple[float, float, float, float]) -> bool:
+    """Detect giant single/double-character ornamental emblems (e.g. decorative '囍' on marriage certs)."""
+    s = re.sub(r"\s+", "", clean or "")
+    if not s or len(s) > 2:
+        return False
+    bw = max(bbox[2] - bbox[0], 1.0)
+    bh = max(bbox[3] - bbox[1], 1.0)
+    return bh >= 90.0 and 0.50 <= (bw / bh) <= 1.85
 
 
 def _estimate_ink_density(
@@ -915,6 +941,12 @@ def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
         # Long prose lines (e.g. >=10 CJK/Kana/Hangul or >=18 chars) inflated by slight scan tilt or seal overlap
         # should also snap to body_med instead of triggering false title/center classification.
         body_boxes = [getattr(b, "bbox", None) for b in body if getattr(b, "bbox", None)]
+        body_rgbs = [getattr(b, "fill_rgb", None) for b in body if getattr(b, "fill_rgb", None)]
+        body_med_rgb = (
+            tuple(statistics.median(c[i] for c in body_rgbs) for i in range(3))
+            if body_rgbs
+            else None
+        )
         for ln in ocr_lines:
             txt = (getattr(ln, "text", "") or "").strip()
             cjk_n = sum(
@@ -923,6 +955,17 @@ def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
             )
             is_prose_len = cjk_n >= 10 or len(txt) >= 18
             if not is_prose_len:
+                continue
+            # Never crush a distinct-color display title (e.g. bold blue card header 'Licencia Nacional de Conducir')
+            # down to dark body text size.
+            ln_rgb = getattr(ln, "fill_rgb", None)
+            if (
+                ln.font_size >= body_med * 1.15
+                and ln_rgb is not None
+                and body_med_rgb is not None
+                and math.sqrt(sum((float(ln_rgb[i]) - float(body_med_rgb[i])) ** 2 for i in range(3))) >= 55.0
+                and (max(ln_rgb) - min(ln_rgb)) >= 45
+            ):
                 continue
             max_ratio = 1.55
             lb = getattr(ln, "bbox", None)
@@ -1435,6 +1478,9 @@ def _split_ocr_cands_by_vertical_rules(
     )
     if not np.any(v_mask):
         return cands
+    # Compute horizontal blackhat to confirm each candidate vertical run is a thin dark divider
+    # flanked by lighter background (not a solid colored/dark banner such as an ID-card footer).
+    bh_v = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)))
     n_v, _, stats_v, _ = cv2.connectedComponentsWithStats(v_mask, connectivity=8)
     v_rules: list[tuple[int, int, int]] = []  # (x_center, y0, y1)
     for cid in range(1, n_v):
@@ -1443,7 +1489,8 @@ def _split_ocr_cands_by_vertical_rules(
         ry = int(stats_v[cid, cv2.CC_STAT_TOP])
         rh = int(stats_v[cid, cv2.CC_STAT_HEIGHT])
         if rh >= min_rule_h and rw <= max(8, int(img_w * 0.015)):
-            v_rules.append((rx + rw // 2, ry, ry + rh))
+            if float(np.mean(np.max(bh_v[ry : ry + rh, rx : rx + rw], axis=1) >= 24)) >= 0.45:
+                v_rules.append((rx + rw // 2, ry, ry + rh))
     if not v_rules:
         return cands
     v_rules.sort()
@@ -1508,6 +1555,66 @@ def _merge_fill_blank_ocr_lines(
     img_h, img_w = gray.shape[:2]
     items = [dict(c) for c in cands]
 
+    # Pass 0: Merge same-row wide-spaced single-CJK-char form label pairs (e.g. '国   籍' -> '国籍').
+    def _is_single_cjk(s: str) -> bool:
+        st = (s or "").strip()
+        return len(st) == 1 and ("\u4e00" <= st <= "\u9fff")
+
+    changed_lbl = True
+    while changed_lbl:
+        changed_lbl = False
+        items.sort(key=lambda c: (round(c["bbox"][1], 1), c["bbox"][0]))
+        for i in range(len(items)):
+            a = items[i]
+            if not _is_single_cjk(a["clean"]):
+                continue
+            ax0, ay0, ax1, ay1 = a["bbox"]
+            ah = max(ay1 - ay0, 4.0)
+            ayc = (ay0 + ay1) * 0.5
+            best_j: Optional[int] = None
+            best_gap = 1e9
+            for j in range(len(items)):
+                if j == i or not _is_single_cjk(items[j]["clean"]):
+                    continue
+                b = items[j]
+                bx0, by0, bx1, by1 = b["bbox"]
+                bh = max(by1 - by0, 4.0)
+                if abs(ayc - (by0 + by1) * 0.5) > min(ah, bh) * 0.35:
+                    continue
+                if max(ah, bh) / max(min(ah, bh), 1.0) > 1.45:
+                    continue
+                fg_dist = math.sqrt(sum((float(x) - float(y)) ** 2 for x, y in zip(a["fg"], b["fg"])))
+                if fg_dist > 60.0:
+                    continue
+                gap = bx0 - ax1
+                if not (0.3 * min(ah, bh) <= gap <= 3.5 * max(ah, bh)):
+                    continue
+                if gap < best_gap:
+                    best_gap = gap
+                    best_j = j
+            if best_j is None:
+                continue
+            b = items[best_j]
+            bx0, by0, bx1, by1 = b["bbox"]
+            has_mid = any(
+                k not in (i, best_j)
+                and min(ay1, items[k]["bbox"][3]) - max(ay0, items[k]["bbox"][1]) >= 0.35 * min(ah, items[k]["bbox"][3] - items[k]["bbox"][1])
+                and items[k]["bbox"][0] >= ax1 - 2.0
+                and items[k]["bbox"][2] <= bx0 + 2.0
+                for k in range(len(items))
+            )
+            if has_mid:
+                continue
+            apx, bpx = a["px"], b["px"]
+            a["clean"] = f"{a['clean'].strip()}{b['clean'].strip()}"
+            a["bbox"] = (min(ax0, bx0), min(ay0, by0), max(ax1, bx1), max(ay1, by1))
+            a["px"] = (min(apx[0], bpx[0]), min(apx[1], bpx[1]), max(apx[2], bpx[2]), max(apx[3], bpx[3]))
+            a["sc"] = min(a["sc"], b["sc"])
+            a["h_true"] = max(a["h_true"], b["h_true"])
+            items.pop(best_j)
+            changed_lbl = True
+            break
+
     # Pass 1: Bridge same-row fragments separated by a baseline underline rule
     changed = True
     while changed:
@@ -1528,7 +1635,12 @@ def _merge_fill_blank_ocr_lines(
                 y_ov = min(ay1, by1) - max(ay0, by0)
                 if y_ov < 0.55 * min(ah, bh):
                     continue
-                if abs(a["fs"] - b["fs"]) > max(2.5, 0.28 * max(a["fs"], b["fs"])):
+                if abs(a["fs"] - b["fs"]) > max(2.2, 0.24 * max(a["fs"], b["fs"])):
+                    continue
+                fg_dist = math.sqrt(sum((float(x) - float(y)) ** 2 for x, y in zip(a["fg"], b["fg"])))
+                if fg_dist > 75.0:
+                    continue
+                if re.match(r"^\d+[a-z]?\.\s", (b["clean"] or "").strip()):
                     continue
                 gap = bx0 - ax1
                 if not (-4.0 <= gap <= page_w * 0.35):
@@ -1705,7 +1817,10 @@ def extract_ocr_blocks_from_pil(
     locked_sigs: list[dict[str, Any]] = []
     non_sig_cands: list[dict[str, Any]] = []
     for c in cands:
-        if is_full_page and _is_red_seal_box(rgb_arr, *c["px"], c["fg"], c["clean"]):
+        if is_full_page and (
+            _is_red_seal_box(rgb_arr, *c["px"], c["fg"], c["clean"])
+            or _is_giant_decorative_emblem(c["clean"], c["bbox"])
+        ):
             locked_sigs.append(c)
             continue
         # Faint low-contrast decorative security microtext (e.g. EU driver's license 24-language
@@ -1744,10 +1859,12 @@ def extract_ocr_blocks_from_pil(
             bold_dens_thresh = min(0.40, max(0.22, statistics.median(dens_vals) * 1.26))
     for c in non_sig_cands:
         fg_luma = sum(c["fg"]) / 3.0
+        bg_luma = sum(c["bg"]) / 3.0
+        is_light_on_dark = fg_luma > 200.0 and bg_luma < 150.0
         is_bold_line = bool(
             is_full_page
             and float(c.get("dens", 0.0)) >= bold_dens_thresh
-            and fg_luma < 100.0
+            and (fg_luma < 100.0 or is_light_on_dark)
             and len(c["clean"]) >= 3
         )
         ln = _TextLine(
@@ -2000,8 +2117,12 @@ def inpaint_page_image(
             bg_med, bg_frac = _dominant_bg_color(sub.reshape(-1, 3))
         sub_d = np.sqrt(np.sum((sub - bg_med) ** 2, axis=2)) if sub.size > 0 else d[ty0:ty1, tx0:tx1]
         ry0, ry1, rx0, rx1 = y0 + ty0, y0 + ty1, x0 + tx0, x0 + tx1
-        if bg_frac >= 0.30 and sub.size > 0:
-            # Sample a 3px outer border ring around the box so local paper tone/grain matches seamlessly.
+        # Sample a 3px outer border ring around the box before branching so thick bold text on a
+        # solid colored banner (e.g. white 'SEGURIDAD' on blue with bg_frac<0.30, ring_frac≈1.0)
+        # still resolves the true solid banner background cleanly.
+        ring_med, ring_frac = bg_med, 0.0
+        ring_px: Optional[np.ndarray] = None
+        if sub.size > 0:
             oy0, oy1 = max(0, ry0 - 3), min(img_h, ry1 + 3)
             ox0, ox1 = max(0, rx0 - 3), min(img_w, rx1 + 3)
             ring_parts: list[np.ndarray] = []
@@ -2013,20 +2134,27 @@ def inpaint_page_image(
                 ring_parts.append(orig_bgr[ry0:ry1, ox0:rx0].reshape(-1, 3))
             if rx1 < ox1:
                 ring_parts.append(orig_bgr[ry0:ry1, rx1:ox1].reshape(-1, 3))
-            bg_ref = bg_med
-            bg_is_flat = False
-            ring_d90 = 0.0
             if ring_parts:
                 ring_px = np.concatenate(ring_parts, axis=0).astype(np.float32)
                 ring_med, ring_frac = _dominant_bg_color(ring_px)
+        if (bg_frac >= 0.30 or ring_frac >= 0.70) and sub.size > 0:
+            bg_ref = bg_med
+            bg_is_flat = False
+            ring_pat = 0.0
+            if ring_px is not None:
                 if (ring_frac >= 0.55 and float(np.linalg.norm(ring_med - bg_med)) <= 26.0) or ring_frac >= 0.70:
                     bg_ref = ring_med
-                ring_d90 = float(np.percentile(np.sqrt(np.sum((ring_px - bg_ref) ** 2, axis=1)), 90))
+                ring_d = np.sqrt(np.sum((ring_px - bg_ref) ** 2, axis=1))
+                # Measure background security-pattern variance excluding neighboring dark text ink (>110)
+                # so tightly stacked fields on guilloché cards still detect the cyan/pink pattern.
+                non_ink_ring = ring_d[ring_d <= 110.0]
+                if non_ink_ring.size >= 16:
+                    ring_pat = float(np.percentile(non_ink_ring, 85))
             sub_d = np.sqrt(np.sum((sub - bg_ref) ** 2, axis=2))
             sub_rule = rule_preserve[ry0:ry1, rx0:rx1] > 0
             bg_sel = (sub_d <= 16.0) & (~sub_rule)
             bg_px = sub[bg_sel]
-            has_guilloche = 14.0 < ring_d90 <= 110.0
+            has_guilloche = 14.0 < ring_pat <= 100.0
             if not has_guilloche and bg_px.size >= 12:
                 bg_std = float(np.mean(np.std(bg_px, axis=0)))
                 if bg_std <= 1.5:
@@ -2036,11 +2164,15 @@ def inpaint_page_image(
                     bg_p90_p10 = float(np.mean(np.percentile(bg_px, 90, axis=0) - np.percentile(bg_px, 10, axis=0)))
                     if bg_mad <= 2.0 and bg_p90_p10 <= 6.0:
                         bg_is_flat = True
+                elif ring_frac >= 0.90 and ring_pat <= 12.0 and (float(np.max(bg_ref)) - float(np.min(bg_ref))) >= 40.0:
+                    # Saturated solid-color banner (e.g. blue ID-card footer) with JPEG compression noise:
+                    # flat-fill with the verified outer ring color so thick bold white text leaves zero ghosting.
+                    bg_is_flat = True
             sub_h, sub_w = sub.shape[:2]
             p95_d = float(np.percentile(sub_d, 95)) if sub_d.size else 0.0
             stroke_thresh = (
-                max(16.0, min(ring_d90 + 14.0, p95_d * 0.45))
-                if (has_guilloche and p95_d > ring_d90 + 25.0)
+                max(16.0, min(ring_pat + 16.0, p95_d * 0.45))
+                if (has_guilloche and p95_d > ring_pat + 25.0)
                 else 16.0
             )
             stroke = ((sub_d > stroke_thresh) & (~sub_rule)).astype(np.uint8) * 255
