@@ -1254,6 +1254,146 @@ def _build_external_rule_preserve_mask(
     return preserve
 
 
+def _visual_char_weight(ch: str) -> float:
+    if ch.isspace():
+        return 0.55
+    if ord(ch) > 0x2E7F:
+        return 2.0
+    return 1.0
+
+
+def _split_text_at_ratios(text: str, ratios: list[float]) -> Optional[list[str]]:
+    """Split an OCR line at horizontal visual-width ratios, snapping to natural word/date/script boundaries."""
+    s = (text or "").strip()
+    if not s or not ratios:
+        return None
+    weights = [_visual_char_weight(ch) for ch in s]
+    total_w = sum(weights)
+    if total_w <= 0:
+        return None
+    cum: list[float] = [0.0]
+    for w in weights:
+        cum.append(cum[-1] + w)
+
+    cut_indices: list[int] = [0]
+    prev_idx = 0
+    for r in ratios:
+        target_w = total_w * r
+        best_i = min(range(prev_idx + 1, len(s)), key=lambda i: abs(cum[i] - target_w), default=-1)
+        if best_i <= prev_idx or best_i >= len(s):
+            return None
+        # Snap within ±2 chars to a natural boundary: whitespace, date suffix ('日'), or script transition.
+        lo = max(prev_idx + 1, best_i - 2)
+        hi = min(len(s) - 1, best_i + 2)
+        snapped = best_i
+        best_score = -1.0
+        for cand_i in range(lo, hi + 1):
+            left_ch, right_ch = s[cand_i - 1], s[cand_i]
+            bonus = 0.0
+            if left_ch.isspace() or right_ch.isspace():
+                bonus = 3.0
+            elif left_ch == "日" and cand_i >= 6 and s[cand_i - 2].isdigit():
+                bonus = 2.8
+            elif (left_ch.isascii() != right_ch.isascii()) and not (left_ch.isdigit() and right_ch in "年月日"):
+                bonus = 2.2
+            elif left_ch in ".,:;)]】）" and not right_ch.isdigit():
+                bonus = 1.6
+            score = bonus - abs(cand_i - best_i) * 0.45
+            if bonus > 0 and score > best_score:
+                best_score = score
+                snapped = cand_i
+        cut_indices.append(snapped)
+        prev_idx = snapped
+    cut_indices.append(len(s))
+    parts = [s[cut_indices[i] : cut_indices[i + 1]].strip() for i in range(len(cut_indices) - 1)]
+    if any(not p for p in parts):
+        return None
+    return parts
+
+
+def _split_ocr_cands_by_vertical_rules(
+    cands: list[dict[str, Any]],
+    rgb_arr: np.ndarray,
+    eng: Any,
+    sx: float,
+    sy: float,
+    page_w: float,
+    page_h: float,
+    max_fs: float,
+) -> list[dict[str, Any]]:
+    """Split OCR boxes that span across a long vertical table divider line (e.g. Date | Description)."""
+    if not cands:
+        return cands
+    img_h, img_w = rgb_arr.shape[:2]
+    min_rule_h = max(60, int(img_h * 0.12))
+    gray = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2GRAY)
+    rule_dark_thresh = min(150, int(float(np.percentile(gray, 80)) - 35.0))
+    v_mask = cv2.morphologyEx(
+        (gray < rule_dark_thresh).astype(np.uint8) * 255,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, min_rule_h)),
+    )
+    if not np.any(v_mask):
+        return cands
+    n_v, _, stats_v, _ = cv2.connectedComponentsWithStats(v_mask, connectivity=8)
+    v_rules: list[tuple[int, int, int]] = []  # (x_center, y0, y1)
+    for cid in range(1, n_v):
+        rx = int(stats_v[cid, cv2.CC_STAT_LEFT])
+        rw = int(stats_v[cid, cv2.CC_STAT_WIDTH])
+        ry = int(stats_v[cid, cv2.CC_STAT_TOP])
+        rh = int(stats_v[cid, cv2.CC_STAT_HEIGHT])
+        if rh >= min_rule_h and rw <= max(8, int(img_w * 0.015)):
+            v_rules.append((rx + rw // 2, ry, ry + rh))
+    if not v_rules:
+        return cands
+    v_rules.sort()
+
+    out: list[dict[str, Any]] = []
+    for c in cands:
+        px0, py0, px1, py1 = c["px"]
+        cuts = [
+            vx
+            for vx, ry0, ry1 in v_rules
+            if (px0 + 18) < vx < (px1 - 18) and ry0 <= py0 - 6 and ry1 >= py1 + 6
+        ]
+        if not cuts:
+            out.append(c)
+            continue
+        uniq_cuts: list[int] = []
+        for vx in cuts:
+            if not uniq_cuts or vx - uniq_cuts[-1] >= 8:
+                uniq_cuts.append(vx)
+        span_px = max(float(px1 - px0), 1.0)
+        ratios = [(vx - px0) / span_px for vx in uniq_cuts]
+        parts = _split_text_at_ratios(c["clean"], ratios)
+        if not parts or len(parts) != len(uniq_cuts) + 1:
+            out.append(c)
+            continue
+        edges = [px0] + uniq_cuts + [px1]
+        for seg_i, seg_txt in enumerate(parts):
+            sx0 = edges[seg_i] + (2 if seg_i > 0 else 0)
+            sx1 = edges[seg_i + 1] - (2 if seg_i + 1 < len(edges) - 1 else 0)
+            if sx1 <= sx0 + 4:
+                continue
+            vx0, vy0, vx1, vy1 = sx0 * sx, py0 * sy, sx1 * sx, py1 * sy
+            fg_rgb, bg_rgb = _estimate_fg_bg_rgb(rgb_arr, sx0, py0, sx1, py1)
+            out.append(
+                {
+                    "clean": seg_txt,
+                    "sc": c["sc"],
+                    "px": (sx0, py0, sx1, py1),
+                    "bbox": (vx0, vy0, vx1, vy1),
+                    "h_true": c["h_true"],
+                    "fs": c["fs"],
+                    "fg": fg_rgb,
+                    "bg": bg_rgb,
+                    "dens": c.get("dens", 0.0),
+                    "rot": 0.0,
+                }
+            )
+    return out
+
+
 def _merge_fill_blank_ocr_lines(
     cands: list[dict[str, Any]],
     rgb_arr: np.ndarray,
@@ -1449,6 +1589,9 @@ def extract_ocr_blocks_from_pil(
 
     if not cands:
         return []
+
+    if is_full_page:
+        cands = _split_ocr_cands_by_vertical_rules(cands, rgb_arr, eng, sx, sy, page_w, page_h, max_fs)
 
     page_med_sc = statistics.median(c["sc"] for c in cands)
     page_med_h = statistics.median(c["h_true"] for c in cands)
@@ -1649,6 +1792,7 @@ def inpaint_page_image(
     sy = float(img_h) / max(page_h, 1.0)
 
     boxes_px: list[tuple[int, int, int, int, bool]] = []
+    non_red_boxes_px: list[tuple[int, int, int, int]] = []
     locked_boxes_px: list[tuple[int, int, int, int]] = []
     for blk in blocks:
         is_locked = blk.base_locked if use_base_locked else blk.locked
@@ -1662,6 +1806,8 @@ def inpaint_page_image(
                     locked_boxes_px.append((lx0, ly0, lx1, ly1))
             continue
         is_tbl = blk.block_type == "table_cell"
+        rgb_b = blk.style.color_rgb or [0, 0, 0]
+        is_red_blk = len(rgb_b) >= 3 and rgb_b[0] >= 145 and (rgb_b[0] - max(rgb_b[1], rgb_b[2])) >= 45
         for lb in blk.ocr_line_bboxes or [blk.src_bbox]:
             x0 = max(0, int(lb[0] * sx))
             y0 = max(0, int(lb[1] * sy))
@@ -1669,6 +1815,8 @@ def inpaint_page_image(
             y1 = min(img_h, int(round(lb[3] * sy)))
             if x1 > x0 and y1 > y0:
                 boxes_px.append((x0, y0, x1, y1, is_tbl))
+                if not is_red_blk:
+                    non_red_boxes_px.append((x0, y0, x1, y1))
 
     if not boxes_px:
         return rgb_img
@@ -1754,8 +1902,15 @@ def inpaint_page_image(
             sub_rule = rule_preserve[ry0:ry1, rx0:rx1] > 0
             bg_sel = (sub_d <= 16.0) & (~sub_rule)
             bg_px = sub[bg_sel]
-            if bg_px.size >= 12 and float(np.mean(np.std(bg_px, axis=0))) <= 1.5:
-                bg_is_flat = True
+            if bg_px.size >= 12:
+                bg_std = float(np.mean(np.std(bg_px, axis=0)))
+                if bg_std <= 1.5:
+                    bg_is_flat = True
+                elif is_tbl and float(np.mean(bg_ref)) >= 235.0:
+                    bg_mad = float(np.mean(np.median(np.abs(bg_px - np.median(bg_px, axis=0)), axis=0)))
+                    bg_p90_p10 = float(np.mean(np.percentile(bg_px, 90, axis=0) - np.percentile(bg_px, 10, axis=0)))
+                    if bg_mad <= 2.0 and bg_p90_p10 <= 6.0:
+                        bg_is_flat = True
             sub_h, sub_w = sub.shape[:2]
             stroke = ((sub_d > 16.0) & (~sub_rule)).astype(np.uint8) * 255
             k = max(3, min(7, (int(round(min(sub_h, sub_w) * 0.06)) | 1)))
@@ -1804,6 +1959,18 @@ def inpaint_page_image(
 
     if np.any(rule_preserve):
         bgr[rule_preserve > 0] = orig_bgr[rule_preserve > 0]
+
+    # Protect saturated red stamp/seal strokes overlapping non-red text blocks from being erased.
+    for rx0, ry0, rx1, ry1 in non_red_boxes_px:
+        op = orig_bgr[ry0:ry1, rx0:rx1].astype(np.float32)
+        if op.size == 0:
+            continue
+        # BGR channel order: index 2 is R, 1 is G, 0 is B
+        r_c, g_c, b_c = op[:, :, 2], op[:, :, 1], op[:, :, 0]
+        red_m = (r_c >= 135.0) & ((r_c - np.maximum(g_c, b_c)) >= 35.0)
+        if int(np.sum(red_m)) >= 6:
+            rm_dil = cv2.dilate(red_m.astype(np.uint8) * 255, np.ones((3, 3), np.uint8), iterations=1) > 0
+            bgr[ry0:ry1, rx0:rx1][rm_dil] = orig_bgr[ry0:ry1, rx0:rx1][rm_dil]
 
     # Protect locked (preserved-original) text strokes from overlapping unlocked erase boxes.
     for lx0, ly0, lx1, ly1 in locked_boxes_px:

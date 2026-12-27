@@ -312,3 +312,34 @@ def test_inpaint_table_rule_does_not_bleed_gray_shadow_into_cell() -> None:
     assert float(np.mean(out[36:40, 35:115])) > 220.0
     # The horizontal rule itself at y=42..44 must remain sharp and dark (<60)
     assert float(np.mean(out[42:44, 35:115])) < 60.0
+
+
+def test_split_text_at_ratios_and_red_seal_preserved_under_black_text() -> None:
+    from PIL import Image
+    from fidelpdf.vision.ocr_inpaint import _split_text_at_ratios, inpaint_page_image
+
+    parts = _split_text_at_ratios("2026年08月03日SBIハイブリッド預金", [0.43])
+    assert parts == ["2026年08月03日", "SBIハイブリッド預金"]
+
+    # Non-red text block overlapping a red stamp border must not erase the red stamp pixels.
+    arr = np.full((60, 160, 3), 255, dtype=np.uint8)
+    for x in range(20, 100, 8):
+        arr[20:36, x : x + 2] = 20        # black text strokes
+    arr[16:44, 120:124] = (210, 30, 30)   # red stamp vertical edge inside the text box
+    blk = BlockIR(
+        id="p0_b1",
+        source_layer="ocr_image",
+        src_bbox=[15.0, 14.0, 130.0, 46.0],
+        layout_bbox=[15.0, 14.0, 130.0, 46.0],
+        ocr_line_bboxes=[[15.0, 14.0, 130.0, 46.0]],
+        src_text="3-2-1 Roppongi",
+        style={"color_rgb": [20, 20, 20]},
+        base_locked=False,
+        locked=False,
+    )
+    out = np.asarray(inpaint_page_image(Image.fromarray(arr), 160.0, 60.0, [blk]))
+    # Red stamp edge at x=120..124 must stay vivid red
+    assert float(np.mean(out[20:40, 120:124, 0])) > 180.0
+    assert float(np.mean(out[20:40, 120:124, 1])) < 70.0
+    # Black text strokes at x=20..90 must be cleanly erased
+    assert float(np.mean(out[22:34, 20:90])) > 235.0

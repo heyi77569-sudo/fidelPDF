@@ -1499,6 +1499,39 @@ def _fit_single_block(
                     return
                 blk.layout_bbox[0] = orig_x0
 
+    # Stage 1c: Centered single-line standalone title borrows symmetric open space on both sides
+    if (
+        blk.style.align == "center"
+        and blk.table_cell_ref is None
+        and not blk.user_edited
+        and abs(blk.rotation) <= 1e-3
+        and blk.writing_mode == "horizontal"
+        and box_h_raw < orig_fs * 1.9
+    ):
+        bx0_c, by0_c, bx1_c, by1_c = blk.layout_bbox
+        cx_c = (bx0_c + bx1_c) * 0.5
+        l_bound = page.width * 0.06
+        r_bound = page.width * 0.94
+        for other in page.blocks:
+            if other is blk:
+                continue
+            ox0, oy0, ox1, oy1 = other.src_bbox
+            if min(by1_c, oy1) - max(by0_c, oy0) > -2.0:
+                if ox1 <= bx0_c + 2.0:
+                    l_bound = max(l_bound, ox1 + 10.0)
+                elif ox0 >= bx1_c - 2.0:
+                    r_bound = min(r_bound, ox0 - 10.0)
+        sym_half = min(cx_c - l_bound, r_bound - cx_c, page.width * 0.42)
+        sym_w = max(box_w, sym_half * 2.0)
+        if sym_w > box_w + 4.0:
+            lines, tok_lines, max_lw = _wrap_and_measure(blk, spec, text, orig_fs, 0.0, sym_w, allow_word_break=False)
+            if len(lines) == 1 and max_lw <= sym_w * 1.02:
+                new_w = min(sym_w, max(box_w, max_lw + 4.0))
+                blk.layout_bbox[0] = round(cx_c - new_w * 0.5, 2)
+                blk.layout_bbox[2] = round(cx_c + new_w * 0.5, 2)
+                _commit_typeset(blk, orig_fs, orig_lh, 0.0, lines, tok_lines, max_lw, new_w, new_w, box_h_raw)
+                return
+
     if is_inline_row_label:
         if _try_nudge_right_row_sibling(page, blk, spec, text, orig_fs, orig_lh, box_w, box_h_raw):
             return
