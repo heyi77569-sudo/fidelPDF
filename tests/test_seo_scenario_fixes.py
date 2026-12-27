@@ -106,3 +106,30 @@ def test_handwritten_signature_locks_blue_ink_marginal_initial_and_rule_sig() ->
     assert _is_handwritten_signature_line("II", 0.96, 36.0, 0.98, 13.0, False, fg_rgb=(20, 20, 20)) is False
     # Witness signature above a horizontal rule with moderate drop in OCR confidence must lock
     assert _is_handwritten_signature_line("J. Smith", 0.87, 24.0, 0.97, 14.0, True, fg_rgb=(40, 40, 60)) is True
+
+
+def test_fix072_uniform_colored_outer_ring_fixes_inverted_white_on_blue() -> None:
+    import numpy as np
+    from fidelpdf.vision.ocr_inpaint import _estimate_fg_bg_rgb
+
+    # Solid blue banner (13, 144, 203) with tight bold white letters (248, 250, 251) filling >55% of box
+    img = np.full((60, 120, 3), (13, 144, 203), dtype=np.uint8)
+    img[15:45, 20:100] = (248, 250, 251)
+    # Leave small blue gaps inside box
+    img[22:38, 30:36] = (13, 144, 203)
+    img[22:38, 60:66] = (13, 144, 203)
+    fg, bg = _estimate_fg_bg_rgb(img, 18, 13, 102, 47)
+    # Outer ring is solid blue -> bg must be blue, fg must be white (not inverted!)
+    assert bg[2] > 180 and bg[0] < 40
+    assert fg[0] > 220 and fg[1] > 220 and fg[2] > 220
+
+
+def test_fix072_wispy_tall_cursive_signature_locked_but_bold_title_unlocked() -> None:
+    # Tall wispy cursive signature ("JameASomple" h=80, dens=0.29 vs med h=39, med dens=0.44) -> locked
+    assert _is_handwritten_signature_line(
+        "JameASomple", 0.96, 80.0, 0.98, 39.0, False, fg_rgb=(102, 115, 120), dens=0.29, page_med_dens=0.44
+    ) is True
+    # All-caps bold printed title ("WASHINGTON" h=77, dens=0.52) -> NOT locked
+    assert _is_handwritten_signature_line(
+        "WASHINGTON", 1.00, 77.0, 0.98, 39.0, False, fg_rgb=(33, 76, 42), dens=0.52, page_med_dens=0.44
+    ) is False

@@ -733,6 +733,25 @@ def _estimate_fg_bg_rgb(
         return (0, 0, 0), (255, 255, 255)
 
     bg_med, _ = _dominant_bg_color(core)
+    # When tight bold white/light text sits on a solid colored bar (e.g. white "SEGURIDAD" on
+    # a blue banner), interior text pixels can outnumber background pixels and invert fg/bg.
+    # If the 3px outer ring is strongly uniform, trust the outer ring as the true background.
+    oy0, oy1 = max(0, iy0 - 3), min(h, iy1 + 3)
+    ox0, ox1 = max(0, ix0 - 3), min(w, ix1 + 3)
+    ring_parts: list[np.ndarray] = []
+    if oy0 < iy0:
+        ring_parts.append(rgb_arr[oy0:iy0, ox0:ox1].reshape(-1, 3))
+    if iy1 < oy1:
+        ring_parts.append(rgb_arr[iy1:oy1, ox0:ox1].reshape(-1, 3))
+    if ox0 < ix0:
+        ring_parts.append(rgb_arr[iy0:iy1, ox0:ix0].reshape(-1, 3))
+    if ix1 < ox1:
+        ring_parts.append(rgb_arr[iy0:iy1, ix1:ox1].reshape(-1, 3))
+    if ring_parts:
+        ring_px = np.concatenate(ring_parts, axis=0).astype(np.float32)
+        ring_med, ring_frac = _dominant_bg_color(ring_px)
+        if ring_frac >= 0.70 and float(np.linalg.norm(ring_med - bg_med)) > 35.0:
+            bg_med = ring_med
     bg_rgb = (int(round(bg_med[0])), int(round(bg_med[1])), int(round(bg_med[2])))
 
     dist2 = np.sum((core - bg_med) ** 2, axis=1)
@@ -974,8 +993,10 @@ def _is_handwritten_signature_line(
     page_med_h: float,
     has_rule_below: bool,
     fg_rgb: tuple[int, int, int] = (0, 0, 0),
+    dens: float = 0.0,
+    page_med_dens: float = 0.0,
 ) -> bool:
-    """Identify low-confidence cursive signatures or blue-ink marginal initials on printed docs."""
+    """Identify low-confidence cursive signatures, wispy tall signatures, or blue-ink marginal initials."""
     s = text.strip()
     if not s or len(s) > 32 or len(s.split()) > 5:
         return False
@@ -983,6 +1004,21 @@ def _is_handwritten_signature_line(
     r, g, b = fg_rgb
     is_blue_ink = (b - r >= 25) and (b >= 110) and (b - g >= 10)
     if is_blue_ink and len(s) <= 3 and s.isascii() and s.isalpha() and h_true >= page_med_h * 2.5:
+        return True
+    # Tall, wispy non-all-caps cursive signature (e.g. "Nordmann" / "Jane A Sample" on ID cards):
+    # printed headings of similar height have dense thick strokes (dens >= 0.45), whereas
+    # handwritten pen strokes are noticeably sparser than the page's printed text median.
+    if (
+        page_med_h > 0.0
+        and page_med_dens > 0.0
+        and s.isascii()
+        and any(ch.islower() for ch in s)
+        and len(s) <= 20
+        and len(s.split()) <= 3
+        and h_true >= page_med_h * 1.85
+        and 0.0 < dens <= 0.30
+        and dens <= page_med_dens * 0.75
+    ):
         return True
     if page_med_sc < 0.85:
         return False
@@ -1659,6 +1695,11 @@ def extract_ocr_blocks_from_pil(
 
     page_med_sc = statistics.median(c["sc"] for c in cands)
     page_med_h = statistics.median(c["h_true"] for c in cands)
+    page_med_dens = statistics.median(float(c.get("dens", 0.0)) for c in cands)
+    page_med_contr = statistics.median(
+        float(math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(c["fg"], c["bg"]))))
+        for c in cands
+    )
     ocr_lines: list[_TextLine] = []
     bg_map: dict[int, tuple[int, int, int]] = {}
     locked_sigs: list[dict[str, Any]] = []
@@ -1667,10 +1708,25 @@ def extract_ocr_blocks_from_pil(
         if is_full_page and _is_red_seal_box(rgb_arr, *c["px"], c["fg"], c["clean"]):
             locked_sigs.append(c)
             continue
+        # Faint low-contrast decorative security microtext (e.g. EU driver's license 24-language
+        # pink background strip "DRIVING LICENCE · PERMIS DE CONDUIRE · FÜHRERSCHEIN...") on a
+        # page with crisp high-contrast main text must stay locked untouched.
+        c_contr = float(math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(c["fg"], c["bg"]))))
+        if is_full_page and len(cands) >= 6 and page_med_contr >= 120.0 and c_contr < 55.0 and float(c.get("dens", 0.0)) <= 0.12:
+            locked_sigs.append(c)
+            continue
         if is_full_page and len(cands) >= 6:
             has_rule = _has_signature_rule_below(rgb_arr, *c["px"])
             if _is_handwritten_signature_line(
-                c["clean"], c["sc"], c["h_true"], page_med_sc, page_med_h, has_rule, fg_rgb=c["fg"]
+                c["clean"],
+                c["sc"],
+                c["h_true"],
+                page_med_sc,
+                page_med_h,
+                has_rule,
+                fg_rgb=c["fg"],
+                dens=float(c.get("dens", 0.0)),
+                page_med_dens=page_med_dens,
             ):
                 locked_sigs.append(c)
                 continue
@@ -1685,7 +1741,7 @@ def extract_ocr_blocks_from_pil(
             if float(c.get("dens", 0.0)) > 0.05 and sum(c["fg"]) / 3.0 < 120.0
         ]
         if len(dens_vals) >= 6:
-            bold_dens_thresh = max(0.22, statistics.median(dens_vals) * 1.26)
+            bold_dens_thresh = min(0.40, max(0.22, statistics.median(dens_vals) * 1.26))
     for c in non_sig_cands:
         fg_luma = sum(c["fg"]) / 3.0
         is_bold_line = bool(
@@ -1959,16 +2015,19 @@ def inpaint_page_image(
                 ring_parts.append(orig_bgr[ry0:ry1, rx1:ox1].reshape(-1, 3))
             bg_ref = bg_med
             bg_is_flat = False
+            ring_d90 = 0.0
             if ring_parts:
                 ring_px = np.concatenate(ring_parts, axis=0).astype(np.float32)
                 ring_med, ring_frac = _dominant_bg_color(ring_px)
-                if ring_frac >= 0.55 and float(np.linalg.norm(ring_med - bg_med)) <= 26.0:
+                if (ring_frac >= 0.55 and float(np.linalg.norm(ring_med - bg_med)) <= 26.0) or ring_frac >= 0.70:
                     bg_ref = ring_med
+                ring_d90 = float(np.percentile(np.sqrt(np.sum((ring_px - bg_ref) ** 2, axis=1)), 90))
             sub_d = np.sqrt(np.sum((sub - bg_ref) ** 2, axis=2))
             sub_rule = rule_preserve[ry0:ry1, rx0:rx1] > 0
             bg_sel = (sub_d <= 16.0) & (~sub_rule)
             bg_px = sub[bg_sel]
-            if bg_px.size >= 12:
+            has_guilloche = 14.0 < ring_d90 <= 110.0
+            if not has_guilloche and bg_px.size >= 12:
                 bg_std = float(np.mean(np.std(bg_px, axis=0)))
                 if bg_std <= 1.5:
                     bg_is_flat = True
@@ -1978,11 +2037,22 @@ def inpaint_page_image(
                     if bg_mad <= 2.0 and bg_p90_p10 <= 6.0:
                         bg_is_flat = True
             sub_h, sub_w = sub.shape[:2]
-            stroke = ((sub_d > 16.0) & (~sub_rule)).astype(np.uint8) * 255
-            k = max(3, min(7, (int(round(min(sub_h, sub_w) * 0.06)) | 1)))
+            p95_d = float(np.percentile(sub_d, 95)) if sub_d.size else 0.0
+            stroke_thresh = (
+                max(16.0, min(ring_d90 + 14.0, p95_d * 0.45))
+                if (has_guilloche and p95_d > ring_d90 + 25.0)
+                else 16.0
+            )
+            stroke = ((sub_d > stroke_thresh) & (~sub_rule)).astype(np.uint8) * 255
+            k = 3 if has_guilloche else max(3, min(7, (int(round(min(sub_h, sub_w) * 0.06)) | 1)))
             stroke = cv2.dilate(stroke, np.ones((k, k), np.uint8), iterations=1)
             stroke_cov = float(np.mean(stroke > 0))
-            if not bg_is_flat and stroke_cov < 0.78:
+            if has_guilloche and stroke_cov >= 0.78:
+                hi_thresh = max(stroke_thresh, float(np.percentile(sub_d, 72)))
+                stroke = ((sub_d > hi_thresh) & (~sub_rule)).astype(np.uint8) * 255
+                stroke = cv2.dilate(stroke, np.ones((3, 3), np.uint8), iterations=1)
+                stroke_cov = float(np.mean(stroke > 0))
+            if not bg_is_flat and (stroke_cov < 0.78 or has_guilloche):
                 if np.any(stroke):
                     pad = 6
                     cy0, cy1 = max(0, ry0 - pad), min(img_h, ry1 + pad)
