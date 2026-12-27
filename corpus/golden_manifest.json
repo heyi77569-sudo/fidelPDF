@@ -148,6 +148,30 @@
       "pages": "1",
       "lang": "en",
       "tags": ["scanned_bank_statement", "cjk_date_row_split", "ja2en"]
+    },
+    {
+      "path": "corpus/06_seo_scenarios/diploma_transcript/真实_英语_雪城大学官方成绩单_2018.pdf",
+      "pages": "2",
+      "lang": "zh",
+      "tags": ["transcript", "low_alpha_watermark", "en2zh"]
+    },
+    {
+      "path": "corpus/06_seo_scenarios/medical_record/真实_德语_奥地利卫生部常规化验单_示例.pdf",
+      "pages": "1",
+      "lang": "en",
+      "tags": ["medical_record", "tw_word_space_compensation", "si_units", "de2en"]
+    },
+    {
+      "path": "corpus/06_seo_scenarios/legal_contract/真实_西语_墨西哥最高法院工程合同_2017.pdf",
+      "pages": "1",
+      "lang": "en",
+      "tags": ["legal_contract", "blue_ink_marginal_initial", "es2en"]
+    },
+    {
+      "path": "corpus/06_seo_scenarios/apostille/真实_英语_荷兰海牙附加证明书_2024.pdf",
+      "pages": "1",
+      "lang": "zh",
+      "tags": ["apostille", "red_wax_seal", "blue_ink_sig", "en2zh"]
     }
   ]
 }

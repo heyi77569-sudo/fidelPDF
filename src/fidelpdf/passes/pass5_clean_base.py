@@ -53,8 +53,18 @@ def _outlined_ink_gate_enabled() -> bool:
 def _split_string_element(
     raw_bytes: bytes,
     deleted_items: list[TJSliceItem],
+    *,
+    font_size: float = 0.0,
+    char_space: float = 0.0,
+    word_space: float = 0.0,
 ) -> list[Any]:
-    """Split a pikepdf.String into kept byte chunks and -Width Decimal offsets."""
+    """Split a pikepdf.String into kept byte chunks and -Width Decimal offsets.
+
+    Per PDF 1.7 §9.4.4, each deleted character also contributed ``Tc`` (and ``Tw`` for
+    single-byte space 0x20) to horizontal advance; when ``abs(font_size) > 1e-6`` we
+    fold ``(Tc + Tw) / Tfs * 1000`` into the TJ displacement so subsequent locked tokens
+    in the same TJ array (e.g. tabular numbers under large ``Tw``) stay anchored.
+    """
     if not deleted_items:
         return [pikepdf.String(raw_bytes)]
     bpc = 2 if any(it.bytes_per_char == 2 for it in deleted_items) and len(raw_bytes) % 2 == 0 else 1
@@ -62,10 +72,19 @@ def _split_string_element(
     if total_codes == 0:
         return [pikepdf.String(raw_bytes)]
 
+    tc_comp = (char_space / font_size) * 1000.0 if abs(font_size) > 1e-6 and abs(char_space) > 1e-9 else 0.0
+    tw_comp = (word_space / font_size) * 1000.0 if abs(font_size) > 1e-6 and abs(word_space) > 1e-9 else 0.0
+
+    def _item_comp(it: TJSliceItem) -> float:
+        comp = it.width_raw * 1000.0 / max(it.em_scale, 1e-6) + tc_comp
+        if bpc == 1 and it.code == 32:
+            comp += tw_comp
+        return comp
+
     del_by_idx = {it.code_index: it for it in deleted_items}
     # If all codes deleted, emit empty string + single negative width compensation
     if len(del_by_idx) >= total_codes:
-        total_comp = sum((it.width_raw * 1000.0 / max(it.em_scale, 1e-6)) for it in del_by_idx.values())
+        total_comp = sum(_item_comp(it) for it in del_by_idx.values())
         return [pikepdf.String(b""), decimal.Decimal(str(round(-total_comp, 3)))]
 
     out: list[Any] = []
@@ -87,8 +106,7 @@ def _split_string_element(
         chunk = raw_bytes[c_idx * bpc : (c_idx + 1) * bpc]
         if c_idx in del_by_idx:
             flush_kept()
-            it = del_by_idx[c_idx]
-            del_comp += it.width_raw * 1000.0 / max(it.em_scale, 1e-6)
+            del_comp += _item_comp(del_by_idx[c_idx])
         else:
             flush_del()
             kept_buf.extend(chunk)
@@ -112,10 +130,29 @@ def _apply_deletions_to_stream(
     modified = False
     neutralize = neutralize_paint_ops or set()
     drop = drop_ops or set()
+    cur_fs = 0.0
+    cur_tc = 0.0
+    cur_tw = 0.0
+    ts_stack: list[tuple[float, float, float]] = []
 
     for op_idx, inst in enumerate(ops):
         op_name = str(inst.operator)
         args = list(inst.operands)
+        if op_name == "q":
+            ts_stack.append((cur_fs, cur_tc, cur_tw))
+        elif op_name == "Q":
+            if ts_stack:
+                cur_fs, cur_tc, cur_tw = ts_stack.pop()
+        elif op_name == "Tf" and len(args) >= 2 and is_pdf_number(args[1]):
+            cur_fs = float(args[1])
+        elif op_name == "Tc" and len(args) >= 1 and is_pdf_number(args[0]):
+            cur_tc = float(args[0])
+        elif op_name == "Tw" and len(args) >= 1 and is_pdf_number(args[0]):
+            cur_tw = float(args[0])
+        elif op_name == '"' and len(args) >= 2 and is_pdf_number(args[0]) and is_pdf_number(args[1]):
+            cur_tw = float(args[0])
+            cur_tc = float(args[1])
+
         if op_idx in drop:
             modified = True
             continue
@@ -136,7 +173,13 @@ def _apply_deletions_to_stream(
                     by_elem.setdefault(it.elem_index, []).append(it)
             for elem_idx in sorted(by_elem.keys(), reverse=True):
                 if 0 <= elem_idx < len(arr) and isinstance(arr[elem_idx], pikepdf.String):
-                    replacement = _split_string_element(bytes(arr[elem_idx]), by_elem[elem_idx])
+                    replacement = _split_string_element(
+                        bytes(arr[elem_idx]),
+                        by_elem[elem_idx],
+                        font_size=cur_fs,
+                        char_space=cur_tc,
+                        word_space=cur_tw,
+                    )
                     arr[elem_idx : elem_idx + 1] = replacement
                     modified = True
             # Merge consecutive numbers in TJ array for cleaner stream
@@ -156,7 +199,13 @@ def _apply_deletions_to_stream(
                     new_ops.append(([args[0]], pikepdf.Operator("Tw")))
                     new_ops.append(([args[1]], pikepdf.Operator("Tc")))
                     new_ops.append(([], pikepdf.Operator("T*")))
-                tj_parts = _split_string_element(bytes(args[str_idx]), items)
+                tj_parts = _split_string_element(
+                    bytes(args[str_idx]),
+                    items,
+                    font_size=cur_fs,
+                    char_space=cur_tc,
+                    word_space=cur_tw,
+                )
                 new_ops.append(([pikepdf.Array(tj_parts)], pikepdf.Operator("TJ")))
                 modified = True
             else:

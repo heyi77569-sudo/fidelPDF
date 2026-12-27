@@ -61,6 +61,7 @@ class StreamGlyph:
     fill_rgb: tuple[int, int, int]
     fill_cmyk: Optional[tuple[float, float, float, float]]
     is_vertical: bool = False
+    fill_alpha: float = 1.0
 
 
 @dataclass
@@ -364,6 +365,7 @@ def _interpret_stream(
                     fill_rgb=gs.fill_rgb,
                     fill_cmyk=gs.fill_cmyk,
                     is_vertical=is_vert,
+                    fill_alpha=gs.fill_alpha,
                 )
             )
             tm = Matrix.translate(tx, 0.0).matmul(tm)
@@ -688,6 +690,39 @@ def _align_chars(
     pchars: list[_PdfiumChar],
     sglyphs: list[StreamGlyph],
 ) -> list[CharMap]:
+    # Detect tiled white security-paper background Form XObjects (e.g. Parchment university
+    # transcripts tiling white "OREGON STATE UNIVERSITY •" across the full page behind dark
+    # foreground text). Skipping them preserves the security paper intact in clean_base.pdf
+    # and prevents background letters from interleaving with foreground course rows.
+    wallpaper_streams: set[str] = set()
+    by_stream_white: dict[str, list[StreamGlyph]] = {}
+    dark_ys: list[float] = []
+    for sg in sglyphs:
+        if sg.tr == 3:
+            continue
+        if sg.stream_id != "main" and min(sg.fill_rgb) >= 242:
+            by_stream_white.setdefault(sg.stream_id, []).append(sg)
+        elif max(sg.fill_rgb) <= 180 and sg.fill_alpha > 0.25:
+            dark_ys.append(sg.vy)
+    if dark_ys and by_stream_white:
+        dark_y0, dark_y1 = min(dark_ys), max(dark_ys)
+        all_xs = [sg.vx for sg in sglyphs if sg.tr != 3]
+        all_ys = [sg.vy for sg in sglyphs if sg.tr != 3]
+        page_span_x = max(all_xs) - min(all_xs) if all_xs else 0.0
+        page_span_y = max(all_ys) - min(all_ys) if all_ys else 0.0
+        for sid, wsgs in by_stream_white.items():
+            if len(wsgs) < 300 or page_span_x < 100.0 or page_span_y < 100.0:
+                continue
+            wxs = [g.vx for g in wsgs]
+            wys = [g.vy for g in wsgs]
+            if (
+                (max(wxs) - min(wxs)) >= page_span_x * 0.72
+                and (max(wys) - min(wys)) >= page_span_y * 0.55
+                and min(wys) <= dark_y1
+                and max(wys) >= dark_y0
+            ):
+                wallpaper_streams.add(sid)
+
     buckets: dict[int, list[int]] = {}
     for idx, sg in enumerate(sglyphs):
         buckets.setdefault(int(sg.vy // 6.0), []).append(idx)
@@ -737,6 +772,14 @@ def _align_chars(
                 best_idx = cands[0][1]
                 sg = sglyphs[best_idx]
                 used[best_idx] = True
+                # Skip faint semi-transparent watermarks (0.01 < ca <= 0.25, e.g. /ca 0.1
+                # Parchment diagonal "Copy of Official Transcript") and tiled white
+                # security-paper Form XObjects so they remain untouched in clean_base.pdf.
+                # Keep ca == 0.0 untouched: some PDFs use /ca 0 as an invisible text layer
+                # over outlined faux-bold glyph paths.
+                if (0.01 < sg.fill_alpha <= 0.25) or sg.stream_id in wallpaper_streams:
+                    b_idx += 1
+                    continue
                 ug = _LIGATURE_MAP.get(sg.unicode_guess, sg.unicode_guess)
                 eff_fs = round(sg.font_size if sg.font_size > 1.5 else pc.font_size, 2)
                 aligned.append(

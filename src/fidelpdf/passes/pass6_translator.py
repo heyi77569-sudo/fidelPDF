@@ -182,27 +182,38 @@ _NON_TRANSLATABLE_URL_RE = re.compile(
 _NON_TRANSLATABLE_FINANCE_CODES = frozenset(
     {"IBAN", "BIC", "SWIFT", "SEPA", "EUR", "USD", "GBP", "CHF", "JPY", "CNY", "RMB", "AUD", "CAD", "HKD", "SGD"}
 )
+_NON_TRANSLATABLE_UNIT_RE = re.compile(
+    r"^(?:"
+    r"(?:x?10[E\^]?\d+|[munpµkM]?(?:mol|eq|osm|g|l|L|U|IU|kat|m|s|Pa|Hz|V|A|W|J|Gy|Sv|Bq))"
+    r"(?:/(?:[munpµkMd]?(?:l|L|g|kg|m2|m\^?2|min|h|hr|s|d|24h|uL|µL|mL|dL)))?"
+    r"|mmHg|cmH2O|bpm|fL|pg|sec\.?"
+    r")$",
+    re.IGNORECASE,
+)
 
 
 def _looks_translatable(src_text: str) -> bool:
     """False for cells whose content is a code, number, unit or single symbol.
 
-    Table cells like `-`, `1`, `mg/kg`, `SN 0523-1996`, `{{KEEP_0}}0.05` legitimately come
-    back unchanged; treating them as "untranslated" would burn two retries each and then
-    raise a fallback warning that blocks the QA gate.
+    Table cells like `-`, `1`, `mg/kg`, `mmol/l`, `SN 0523-1996`, `{{KEEP_0}}0.05`
+    legitimately come back unchanged; treating them as "untranslated" would burn two
+    retries each and then raise a fallback warning that blocks the QA gate.
+    Single-character non-Latin ideographs (e.g. `男`, `女`, `是`, `否`) ARE translatable.
     """
     text = _KEEP_ANY_RE.sub(" ", src_text or "").strip()
     if not text:
         return False
-    # Symbols/digits only: nothing to translate.
+    if _NON_LATIN_SCRIPT_RE.search(text):
+        return True
+    # Symbols/digits/single ASCII letters only: nothing to translate.
     if len(text.replace(" ", "")) <= 1:
         return False
     if _NON_TRANSLATABLE_URL_RE.fullmatch(text):
         return False
     if text in _NON_TRANSLATABLE_FINANCE_CODES:
         return False
-    if _NON_LATIN_SCRIPT_RE.search(text):
-        return True
+    if _NON_TRANSLATABLE_UNIT_RE.fullmatch(text):
+        return False
     if is_typeface_specimen(text):
         return False
     # Latin script with no CJK: keep only prose. Unit strings and codes are made of very

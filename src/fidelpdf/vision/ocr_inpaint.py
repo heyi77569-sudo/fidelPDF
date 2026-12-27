@@ -923,6 +923,8 @@ def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
 
     # Harmonize same-row multi-column OCR lines (e.g. table header rows like Date / Details / Amount / Balance)
     # when 3+ horizontally separated cells share a baseline band and differ only by OCR box jitter (<=1.35x).
+    if not all(hasattr(l, "bbox") for l in ocr_lines):
+        return
     rows: list[list[Any]] = []
     for ln in sorted(ocr_lines, key=lambda l: (l.bbox[1] + l.bbox[3]) * 0.5):
         yc = (ln.bbox[1] + ln.bbox[3]) * 0.5
@@ -971,12 +973,22 @@ def _is_handwritten_signature_line(
     page_med_sc: float,
     page_med_h: float,
     has_rule_below: bool,
+    fg_rgb: tuple[int, int, int] = (0, 0, 0),
 ) -> bool:
-    """Identify low-confidence cursive signatures on otherwise crisp printed documents."""
+    """Identify low-confidence cursive signatures or blue-ink marginal initials on printed docs."""
     s = text.strip()
-    if page_med_sc < 0.85 or score >= 0.86 or (page_med_sc - score) < 0.14:
-        return False
     if not s or len(s) > 32 or len(s.split()) > 5:
+        return False
+    # Blue-ink marginal handwritten initial/squiggle (e.g. "my" at 4-5x body height on a legal contract).
+    r, g, b = fg_rgb
+    is_blue_ink = (b - r >= 25) and (b >= 110) and (b - g >= 10)
+    if is_blue_ink and len(s) <= 3 and s.isascii() and s.isalpha() and h_true >= page_med_h * 2.5:
+        return True
+    if page_med_sc < 0.85:
+        return False
+    if has_rule_below and score < 0.90 and (page_med_sc - score) >= 0.08 and h_true >= page_med_h * 1.35:
+        return True
+    if score >= 0.86 or (page_med_sc - score) < 0.14:
         return False
     return bool(h_true >= page_med_h * 1.30 or has_rule_below or (score < 0.76 and (page_med_sc - score) >= 0.18))
 
@@ -1657,7 +1669,9 @@ def extract_ocr_blocks_from_pil(
             continue
         if is_full_page and len(cands) >= 6:
             has_rule = _has_signature_rule_below(rgb_arr, *c["px"])
-            if _is_handwritten_signature_line(c["clean"], c["sc"], c["h_true"], page_med_sc, page_med_h, has_rule):
+            if _is_handwritten_signature_line(
+                c["clean"], c["sc"], c["h_true"], page_med_sc, page_med_h, has_rule, fg_rgb=c["fg"]
+            ):
                 locked_sigs.append(c)
                 continue
         non_sig_cands.append(c)
