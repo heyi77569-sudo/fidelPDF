@@ -142,7 +142,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .dst-box{position:absolute;border:1px solid transparent;border-radius:3px;pointer-events:auto;cursor:move;transition:border-color .12s,box-shadow .12s}
 .show-boxes .dst-box{border-color:rgba(0,113,227,.38)}
 .dst-box:hover{border-color:rgba(0,113,227,.75);box-shadow:0 0 0 1px rgba(0,113,227,.18)}
-.dst-box.selected{border-color:var(--brand);box-shadow:0 0 0 2px rgba(0,113,227,.24)}
+.dst-box.selected{border-color:var(--brand);box-shadow:0 0 0 2px rgba(0,113,227,.24);z-index:200!important}
 .dst-box.warn::after{content:"";position:absolute;right:1px;top:1px;width:5px;height:5px;border-radius:50%;background:#f59e0b;pointer-events:none}
 .dst-box.compressed:not(.warn)::after{content:"";position:absolute;right:1px;top:1px;width:5px;height:5px;border-radius:50%;background:var(--brand);pointer-events:none}
 #insOriginRow{margin-top:4px;padding:8px 10px;border:1px solid rgba(0,113,227,.18);border-radius:10px;background:rgba(0,113,227,.05);font-size:11px;color:var(--ink)}
@@ -189,6 +189,10 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 #insSrc{max-height:48px;overflow:auto;padding:6px 10px;border:1px solid var(--line);border-radius:10px;background:#f5f5f7;font-size:11.5px;line-height:1.45;color:#3a3a3c}
 #insText{min-height:62px;max-height:104px;resize:vertical;padding:7px 10px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--ink);font-size:12px;line-height:1.5;outline:none;transition:.15s ease}
 #insText:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(0,113,227,.16)}
+#insText.dirty{border-color:rgba(0,113,227,.62);background:#fafdff}
+#inspector.is-locked .ins-edit-only{opacity:.42;pointer-events:none}
+#insLockedBanner{display:none;padding:5px 10px;border-radius:8px;background:rgba(0,113,227,.08);border:1px solid rgba(0,113,227,.20);color:var(--accent);font-size:11px;font-weight:500}
+#inspector.is-locked #insLockedBanner{display:block}
 .ins-tools{display:flex;flex-direction:column;gap:8px;min-width:0}
 .ins-tools .tgroup{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .ins-tools .tgroup .tl{font-size:10.5px;font-weight:600;color:#86868b;margin-right:2px;white-space:nowrap}
@@ -361,15 +365,16 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 <section id="inspector">
   <div class="ins-col">
     <div class="ins-label"><span id="insId" style="color:var(--brand);font-weight:600">未选中</span><span id="insMeta"></span></div>
+    <div id="insLockedBanner">🔒 已保留原图（只读）· 点击右侧「解锁编辑」即可修改译文或重译</div>
     <div id="insSrc"></div>
-    <div class="ins-label"><span>译文（回车换行 · 框选可局部样式 · Cmd/Ctrl+Enter 应用）</span><span style="display:inline-flex;align-items:center;gap:6px"><span id="insSelBadge" style="font-size:10.5px;padding:1px 7px;border-radius:980px;background:var(--elevated);color:var(--muted)">整块</span><button id="btnClearSpans" class="secondary" style="display:none;height:22px;padding:0 8px;font-size:10.5px" onmousedown="event.preventDefault()" onclick="clearLocalSpans()">清局部</button><button class="secondary" style="height:24px;padding:0 10px;font-size:11px" onclick="applyInspectorText()">应用文本</button></span></div>
-    <textarea id="insText"></textarea>
-    <div id="insOriginRow" style="display:none">
+    <div class="ins-label ins-edit-only"><span>译文（回车换行 · 框选可局部样式 · Cmd/Ctrl+Enter 应用）</span><span style="display:inline-flex;align-items:center;gap:6px"><span id="insSelBadge" style="font-size:10.5px;padding:1px 7px;border-radius:980px;background:var(--elevated);color:var(--muted)">整块</span><button id="btnClearSpans" class="secondary" style="display:none;height:22px;padding:0 8px;font-size:10.5px" onmousedown="event.preventDefault()" onclick="clearLocalSpans()">清局部</button><button class="secondary" style="height:24px;padding:0 10px;font-size:11px" onclick="applyInspectorText()">应用文本</button></span></div>
+    <textarea id="insText" class="ins-edit-only"></textarea>
+    <div id="insOriginRow" class="ins-edit-only" style="display:none">
       <div class="ins-label"><span>压缩前原译文</span><button class="secondary" style="height:22px;padding:0 8px;font-size:11px" onclick="restoreOriginTranslation()">还原原译</button></div>
       <div id="insOriginText"></div>
     </div>
   </div>
-  <div class="ins-tools">
+  <div class="ins-tools ins-edit-only">
     <div class="tgroup">
       <span class="tl">字体</span>
       <select id="insFontFamily" onchange="setFontFamily(this.value)">
@@ -409,7 +414,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
     </div>
   </div>
   <div class="ins-tools">
-    <div class="tgroup">
+    <div class="tgroup ins-edit-only">
       <span class="tl">微调</span>
       <button class="secondary" onclick="nudgeBlock(-4,0,0,0)">←</button>
       <button class="secondary" onclick="nudgeBlock(0,-4,0,0)">↑</button>
@@ -420,14 +425,14 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <button class="secondary" onclick="nudgeBlock(0,0,0,-4)">H−</button>
       <button class="secondary" onclick="nudgeBlock(0,0,0,4)">H+</button>
     </div>
-    <div class="tgroup">
+    <div class="tgroup ins-edit-only">
       <input type="text" id="insRetranslateNote" placeholder="重译指令（可选，如：更简洁）" />
-      <button class="primary" onclick="retranslateSelected()">AI 重译</button>
+      <button class="primary" id="btnRetranslate" onclick="retranslateSelected()">AI 重译</button>
     </div>
     <div class="tgroup">
       <span class="tl">操作</span>
       <button class="secondary" id="btnLock" onclick="toggleLock()">锁定原文</button>
-      <button class="secondary" onclick="resetAutoFit()">自动排版</button>
+      <button class="secondary ins-edit-only" onclick="resetAutoFit()">自动排版</button>
       <button class="secondary" id="btnRestoreInitial" onclick="restoreInitialBlock()" title="一键还原文本、样式、位置到最初翻译版本">还原最初</button>
       <button class="secondary" onclick="closeInspector()">关闭</button>
     </div>
@@ -539,7 +544,11 @@ async function previewLocalPdf(file) {
   clearLocalPreview();
   const token = ++localPreviewToken;
   if (activeES) { activeES.close(); activeES = null; }
-  closeInspector();
+  cancelCoalescedPatch();
+  selectedBlock = null;
+  syncInspector(null);
+  document.getElementById("warnPanel").classList.remove("open");
+  document.getElementById("glossaryDrawer").classList.remove("open");
   resetSourceDoc();
   jobId = null;
   irDoc = null;
@@ -1160,12 +1169,55 @@ function annotateInk(p) {
   }
 }
 
+function findPageForBlock(blockId) {
+  if (!irDoc || !Array.isArray(irDoc.pages)) return null;
+  for (const p of irDoc.pages) {
+    if (Array.isArray(p.blocks) && p.blocks.some(x => x.id === blockId)) return p;
+  }
+  return null;
+}
+
+function clampBboxToPage(nb, page, preserveSize) {
+  const pw = (page && page.width > 0) ? page.width : 10000;
+  const ph = (page && page.height > 0) ? page.height : 10000;
+  let [x0, y0, x1, y1] = nb;
+  if (preserveSize) {
+    const w = Math.max(12, Math.min(pw, x1 - x0));
+    const h = Math.max(8, Math.min(ph, y1 - y0));
+    x0 = Math.max(0, Math.min(pw - w, x0));
+    y0 = Math.max(0, Math.min(ph - h, y0));
+    return [x0, y0, x0 + w, y0 + h];
+  }
+  x0 = Math.max(0, Math.min(pw - 12, x0));
+  y0 = Math.max(0, Math.min(ph - 8, y0));
+  x1 = Math.max(x0 + 12, Math.min(pw, x1));
+  y1 = Math.max(y0 + 8, Math.min(ph, y1));
+  return [x0, y0, x1, y1];
+}
+
+function mountHandles(db, b) {
+  db.querySelectorAll(":scope > .handle").forEach(h => h.remove());
+  if (!b || b.locked) return;
+  for (const hc of ["h-nw", "h-ne", "h-sw", "h-se", "h-n", "h-s", "h-w", "h-e"]) {
+    const h = document.createElement("div"); h.className = "handle " + hc;
+    h.onmousedown = (ev) => startDragOrResize(ev, b, db, hc);
+    db.appendChild(h);
+  }
+}
+
 function drawPageOverlay(p) {
   const lov = document.getElementById(`left-ov-${p.page_index}`);
   const rov = document.getElementById(`right-ov-${p.page_index}`);
   if (!lov || !rov) return;
   annotateInk(p);
   lov.innerHTML = ""; rov.innerHTML = "";
+  const sortedByArea = [...p.blocks].sort((a, c) => {
+    const aa = Math.max(1, (a.layout_bbox[2] - a.layout_bbox[0]) * (a.layout_bbox[3] - a.layout_bbox[1]));
+    const ca = Math.max(1, (c.layout_bbox[2] - c.layout_bbox[0]) * (c.layout_bbox[3] - c.layout_bbox[1]));
+    return ca - aa;
+  });
+  const zById = new Map();
+  sortedByArea.forEach((blk, idx) => zById.set(blk.id, 1 + Math.min(180, idx)));
   for (const b of p.blocks) {
     const sb = document.createElement("div");
     sb.className = "src-box" + (selectedBlock && selectedBlock.id === b.id ? " active" : "");
@@ -1173,6 +1225,7 @@ function drawPageOverlay(p) {
     sb.style.left = (b.src_bbox[0] * viewScale) + "px"; sb.style.top = (b.src_bbox[1] * viewScale) + "px";
     sb.style.width = ((b.src_bbox[2] - b.src_bbox[0]) * viewScale) + "px";
     sb.style.height = ((b.src_bbox[3] - b.src_bbox[1]) * viewScale) + "px";
+    sb.style.zIndex = String(zById.get(b.id) || 1);
     sb.onclick = () => selectBlock(b);
     lov.appendChild(sb);
 
@@ -1185,6 +1238,7 @@ function drawPageOverlay(p) {
     const hPx = (b.layout_bbox[3] - b.layout_bbox[1]) * viewScale;
     db.style.width = wPx + "px";
     db.style.height = hPx + "px";
+    db.style.zIndex = String(zById.get(b.id) || 1);
     const rotDeg = Number(b.rotation || 0);
     const isRot90 = Math.abs(Math.abs(rotDeg) - 90) <= 1;
 
@@ -1239,17 +1293,15 @@ function drawPageOverlay(p) {
     db.classList.toggle("compact-h", hPx < 18);
     db.classList.toggle("compact-w", wPx < 36);
     if (selectedBlock && selectedBlock.id === b.id && !b.locked) {
-      for (const hc of ["h-nw", "h-ne", "h-sw", "h-se", "h-n", "h-s", "h-w", "h-e"]) {
-        const h = document.createElement("div"); h.className = "handle " + hc;
-        h.onmousedown = (ev) => startDragOrResize(ev, b, db, hc);
-        db.appendChild(h);
-      }
+      mountHandles(db, b);
     }
     db.onmouseenter = () => sb.classList.add("active");
     db.onmouseleave = () => { if (!selectedBlock || selectedBlock.id !== b.id) sb.classList.remove("active"); };
     db.onmousedown = (ev) => {
+      if (ev.button !== 0) return;
       if (ev.target.classList.contains("handle")) return;
       selectBlock(b);
+      if (b.locked) return;
       startDragOrResize(ev, b, db, "move");
     };
     rov.appendChild(db);
@@ -1299,8 +1351,9 @@ function drawAllOverlays() {
 
 function syncInspector(b) {
   const ins = document.getElementById("inspector");
-  if (!b) { ins.classList.remove("open"); return; }
+  if (!b) { ins.classList.remove("open", "is-locked"); return; }
   ins.classList.add("open");
+  ins.classList.toggle("is-locked", !!b.locked);
   const fitted = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
   document.getElementById("insId").textContent = b.id + (b.locked ? " [已锁定]" : "");
   const bWarns = b.warnings || [];
@@ -1312,10 +1365,12 @@ function syncInspector(b) {
   document.getElementById("insMeta").textContent = meta;
   document.getElementById("insSrc").textContent = expandTokenText(b, b.src_text || "");
   const insTextEl = document.getElementById("insText");
+  insTextEl.readOnly = !!b.locked;
   const prevFocus = document.activeElement === insTextEl;
   const prevS = insTextEl.selectionStart, prevE = insTextEl.selectionEnd;
   const nextVal = b.dst_text ?? b.src_text ?? "";
   if (insTextEl.value !== nextVal) insTextEl.value = nextVal;
+  insTextEl.classList.remove("dirty");
   if (prevFocus && prevS != null && prevE != null) {
     insTextEl.setSelectionRange(Math.min(prevS, nextVal.length), Math.min(prevE, nextVal.length));
   }
@@ -1341,7 +1396,9 @@ function syncInspector(b) {
   document.getElementById("btnBgNone").classList.toggle("active", !hasBg);
   document.getElementById("btnBgWhite").classList.toggle("active", hasBg && b.style.bg_color_rgb.every(v => v >= 250));
   if (hasBg) document.getElementById("insBgColor").value = rgbToHex(b.style.bg_color_rgb);
-  document.getElementById("btnLock").textContent = b.locked ? "解锁编辑" : "锁定原文";
+  const lockBtn = document.getElementById("btnLock");
+  lockBtn.textContent = b.locked ? "解锁编辑" : "还原原图";
+  lockBtn.className = b.locked ? "primary" : "secondary";
 }
 
 function rgbToHex(rgb) {
@@ -1354,14 +1411,87 @@ function hexToRgb(hex) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+let suppressNextPaneClick = false;
+
+function getUnsavedTextPatch(b) {
+  if (!b || b.locked || !selectedBlock || selectedBlock.id !== b.id) return null;
+  const el = document.getElementById("insText");
+  if (!el) return null;
+  const baseVal = b.dst_text ?? b.src_text ?? "";
+  return el.value !== baseVal ? el.value : null;
+}
+
+function updateSelectionUI(prevId, nextBlock) {
+  if (prevId && (!nextBlock || nextBlock.id !== prevId)) {
+    const oldDst = document.querySelector(`.dst-box[data-block-id="${CSS.escape(prevId)}"]`);
+    if (oldDst) {
+      oldDst.classList.remove("selected");
+      oldDst.querySelectorAll(":scope > .handle").forEach(h => h.remove());
+    }
+    const oldSrc = document.getElementById(`src-${prevId}`);
+    if (oldSrc) oldSrc.classList.remove("active");
+  }
+  if (nextBlock) {
+    const newDst = document.querySelector(`.dst-box[data-block-id="${CSS.escape(nextBlock.id)}"]`);
+    if (newDst) {
+      newDst.classList.add("selected");
+      if (!nextBlock.locked) mountHandles(newDst, nextBlock);
+    }
+    const newSrc = document.getElementById(`src-${nextBlock.id}`);
+    if (newSrc) newSrc.classList.add("active");
+  }
+}
+
+function rebindSelectedBlock() {
+  if (!selectedBlock || !irDoc || !Array.isArray(irDoc.pages)) return;
+  for (const p of irDoc.pages) {
+    const fresh = (p.blocks || []).find(x => x.id === selectedBlock.id);
+    if (fresh) { selectedBlock = fresh; syncInspector(fresh); return; }
+  }
+  selectedBlock = null;
+  syncInspector(null);
+}
+
 function selectBlock(b) {
+  const prev = selectedBlock;
+  const wasClosed = !document.getElementById("inspector").classList.contains("open");
+  if (prev && (!b || prev.id !== b.id)) {
+    const dirtyTxt = getUnsavedTextPatch(prev);
+    if (dirtyTxt !== null) {
+      prev.dst_text = dirtyTxt;
+      scheduleCoalescedPatch(prev.id, { dst_text: dirtyTxt });
+    }
+    flushCoalescedPatch();
+  }
+  const prevId = prev ? prev.id : null;
   selectedBlock = b;
   syncInspector(b);
-  drawAllOverlays();
+  updateSelectionUI(prevId, b);
+  if (wasClosed && b) {
+    requestAnimationFrame(() => {
+      const boxEl = document.querySelector(`.dst-box[data-block-id="${CSS.escape(b.id)}"]`);
+      if (boxEl) boxEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
 }
-function closeInspector() { selectedBlock = null; syncInspector(null); drawAllOverlays(); }
+function closeInspector() {
+  const prev = selectedBlock;
+  if (prev) {
+    const dirtyTxt = getUnsavedTextPatch(prev);
+    if (dirtyTxt !== null) {
+      prev.dst_text = dirtyTxt;
+      scheduleCoalescedPatch(prev.id, { dst_text: dirtyTxt });
+    }
+    flushCoalescedPatch();
+  }
+  const prevId = prev ? prev.id : null;
+  selectedBlock = null;
+  syncInspector(null);
+  updateSelectionUI(prevId, null);
+}
 [leftBody, rightBody].forEach((paneEl) => {
   paneEl.addEventListener("click", (ev) => {
+    if (suppressNextPaneClick) { suppressNextPaneClick = false; return; }
     if (!selectedBlock) return;
     if (ev.target.closest(".src-box, .dst-box, #inspector")) return;
     closeInspector();
@@ -1379,19 +1509,26 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowDown") { e.preventDefault(); nudgeBlock(0, step, 0, 0); }
 });
 function startDragOrResize(ev, b, el, mode) {
+  if (ev.button !== 0 || !b || b.locked) return;
   ev.stopPropagation();
   ev.preventDefault();
   const sx = ev.clientX, sy = ev.clientY, orig = [...b.layout_bbox];
+  const page = findPageForBlock(b.id);
+  const thresholdPx = mode === "move" ? 3 : 1;
   let moved = false;
   const onMove = (me) => {
+    const distPx = Math.hypot(me.clientX - sx, me.clientY - sy);
+    if (!moved && distPx < thresholdPx) return;
+    moved = true;
+    el.classList.add("dragging");
     const dx = (me.clientX - sx) / viewScale, dy = (me.clientY - sy) / viewScale;
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) { moved = true; el.classList.add("dragging"); }
-    const nb = [...orig];
+    let nb = [...orig];
     if (mode === "move") { nb[0] += dx; nb[2] += dx; nb[1] += dy; nb[3] += dy; }
     if (mode.includes("e")) nb[2] = Math.max(nb[0] + 12, orig[2] + dx);
     if (mode.includes("s")) nb[3] = Math.max(nb[1] + 8, orig[3] + dy);
     if (mode.includes("w")) nb[0] = Math.min(nb[2] - 12, orig[0] + dx);
     if (mode.includes("n")) nb[1] = Math.min(nb[3] - 8, orig[1] + dy);
+    nb = clampBboxToPage(nb, page, mode === "move");
     b.layout_bbox = nb;
     el.style.left = (nb[0] * viewScale) + "px"; el.style.top = (nb[1] * viewScale) + "px";
     el.style.width = ((nb[2] - nb[0]) * viewScale) + "px"; el.style.height = ((nb[3] - nb[1]) * viewScale) + "px";
@@ -1400,35 +1537,96 @@ function startDragOrResize(ev, b, el, mode) {
     window.removeEventListener("mousemove", onMove);
     window.removeEventListener("mouseup", onUp);
     el.classList.remove("dragging");
-    if (moved) await sendPatch([{ id: b.id, layout_bbox: b.layout_bbox }]);
+    if (moved) {
+      suppressNextPaneClick = true;
+      setTimeout(() => { suppressNextPaneClick = false; }, 0);
+      await sendPatch([{ id: b.id, layout_bbox: b.layout_bbox }]);
+    }
   };
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
 }
 
 let patchQueue = Promise.resolve();
+let coalescedTimer = null, coalescedPending = null;
 
-function sendPatch(blocks) {
-  const run = () => _execPatch(blocks, true);
+function _enqueuePatch(blocks) {
+  const reqJobId = jobId, reqLang = dstLang;
+  const run = () => _execPatch(blocks, true, reqJobId, reqLang);
   patchQueue = patchQueue.then(run, run);
   return patchQueue;
 }
 
-async function _execPatch(blocks, allowRetry) {
-  if (!jobId || !irDoc) return;
+function flushCoalescedPatch() {
+  if (coalescedTimer) { clearTimeout(coalescedTimer); coalescedTimer = null; }
+  if (!coalescedPending) return null;
+  const payload = coalescedPending;
+  coalescedPending = null;
+  return _enqueuePatch([payload]);
+}
+
+function cancelCoalescedPatch() {
+  if (coalescedTimer) { clearTimeout(coalescedTimer); coalescedTimer = null; }
+  coalescedPending = null;
+}
+
+function sendPatch(blocks) {
+  const list = Array.isArray(blocks) ? blocks.map(x => ({ ...x })) : [];
+  if (
+    list.length === 1 &&
+    selectedBlock &&
+    list[0].id === selectedBlock.id &&
+    !list[0].restore_initial &&
+    list[0].locked === undefined &&
+    list[0].dst_text === undefined
+  ) {
+    const dirtyTxt = getUnsavedTextPatch(selectedBlock);
+    if (dirtyTxt !== null) {
+      selectedBlock.dst_text = dirtyTxt;
+      list[0].dst_text = dirtyTxt;
+    }
+  }
+  if (coalescedPending) {
+    if (list.length === 1 && list[0].id === coalescedPending.id && !list[0].restore_initial) {
+      const merged = { ...coalescedPending, ...list[0] };
+      cancelCoalescedPatch();
+      list[0] = merged;
+    } else {
+      flushCoalescedPatch();
+    }
+  }
+  return _enqueuePatch(list);
+}
+
+async function flushAllPendingEdits() {
+  if (selectedBlock) {
+    const dirtyTxt = getUnsavedTextPatch(selectedBlock);
+    if (dirtyTxt !== null) {
+      selectedBlock.dst_text = dirtyTxt;
+      scheduleCoalescedPatch(selectedBlock.id, { dst_text: dirtyTxt });
+    }
+  }
+  flushCoalescedPatch();
+  await patchQueue;
+}
+
+async function _execPatch(blocks, allowRetry, reqJobId, reqLang) {
+  const useJob = reqJobId || jobId, useLang = reqLang || dstLang;
+  if (!useJob || !irDoc || useJob !== jobId || useLang !== dstLang) return;
   try {
-    const res = await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`, {
+    const res = await fetch(`/api/v1/jobs/${useJob}/ir?lang=${encodeURIComponent(useLang)}`, {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ir_revision: irDoc.ir_revision, blocks }),
     });
     const data = await res.json();
+    if (useJob !== jobId || useLang !== dstLang) return;
     if (res.status === 409 && allowRetry) {
-      const latestRes = await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`);
-      if (latestRes.ok) {
+      const latestRes = await fetch(`/api/v1/jobs/${useJob}/ir?lang=${encodeURIComponent(useLang)}`);
+      if (latestRes.ok && useJob === jobId && useLang === dstLang) {
         const latestIr = await latestRes.json();
         if (latestIr && typeof latestIr.ir_revision === "number") {
           irDoc.ir_revision = latestIr.ir_revision;
-          return await _execPatch(blocks, false);
+          return await _execPatch(blocks, false, useJob, useLang);
         }
       }
     }
@@ -1450,19 +1648,17 @@ async function _execPatch(blocks, allowRetry) {
   } catch (err) { setStatus("微调请求异常: " + err.message, "err"); }
 }
 
-let coalescedTimer = null, coalescedPending = null;
 function scheduleCoalescedPatch(id, patchFields) {
-  if (!coalescedPending || coalescedPending.id !== id) {
+  if (coalescedPending && coalescedPending.id !== id) {
+    flushCoalescedPatch();
+  }
+  if (!coalescedPending) {
     coalescedPending = { id, ...patchFields };
   } else {
     Object.assign(coalescedPending, patchFields);
   }
   if (coalescedTimer) clearTimeout(coalescedTimer);
-  coalescedTimer = setTimeout(() => {
-    const payload = coalescedPending;
-    coalescedPending = null; coalescedTimer = null;
-    if (payload) sendPatch([payload]);
-  }, 150);
+  coalescedTimer = setTimeout(() => { flushCoalescedPatch(); }, 150);
 }
 
 function getInspectorSelection() {
@@ -1488,6 +1684,11 @@ function updateSelectionBadge() {
   }
 }
 const _insTextEl = document.getElementById("insText");
+_insTextEl.addEventListener("input", () => {
+  if (!selectedBlock) return;
+  const baseVal = selectedBlock.dst_text ?? selectedBlock.src_text ?? "";
+  _insTextEl.classList.toggle("dirty", _insTextEl.value !== baseVal);
+});
 _insTextEl.addEventListener("select", updateSelectionBadge);
 _insTextEl.addEventListener("keyup", updateSelectionBadge);
 _insTextEl.addEventListener("mouseup", updateSelectionBadge);
@@ -1534,19 +1735,27 @@ function applySelectionSpanPatch(mutator) {
   sendPatch([{ id: b.id, dst_text: txt, spans }]);
   return true;
 }
+function requireEditableSelection() {
+  if (!selectedBlock) return false;
+  if (selectedBlock.locked) {
+    setStatus("当前块已保留原图，请先点击「解锁编辑」", "idle");
+    return false;
+  }
+  return true;
+}
 async function clearLocalSpans() {
-  if (!selectedBlock) return;
+  if (!requireEditableSelection()) return;
   selectedBlock.spans = [];
   await sendPatch([{ id: selectedBlock.id, spans: [] }]);
 }
-async function applyInspectorText() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, dst_text: document.getElementById("insText").value }]); }
+async function applyInspectorText() { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, dst_text: document.getElementById("insText").value }]); }
 async function restoreOriginTranslation() {
-  if (!selectedBlock || !selectedBlock.dst_text_origin) return;
+  if (!requireEditableSelection() || !selectedBlock.dst_text_origin) return;
   document.getElementById("insText").value = selectedBlock.dst_text_origin;
   await applyInspectorText();
 }
 async function adjustFont(delta) {
-  if (!selectedBlock) return;
+  if (!requireEditableSelection()) return;
   if (applySelectionSpanPatch((slice, defFs) => {
     for (const c of slice) c.font_size = Math.max(4.0, Math.min(120.0, Math.round(((c.font_size ?? defFs) + delta) * 10) / 10));
   })) return;
@@ -1555,10 +1764,13 @@ async function adjustFont(delta) {
   selectedBlock.style.font_size = nextFs;
   if (selectedBlock.typeset_result) selectedBlock.typeset_result.fitted_font_size = nextFs;
   document.getElementById("insFontSize").value = nextFs.toFixed(1);
-  scheduleCoalescedPatch(selectedBlock.id, { font_size: nextFs });
+  const dirtyTxt = getUnsavedTextPatch(selectedBlock);
+  const pf = dirtyTxt !== null ? { font_size: nextFs, dst_text: dirtyTxt } : { font_size: nextFs };
+  if (dirtyTxt !== null) selectedBlock.dst_text = dirtyTxt;
+  scheduleCoalescedPatch(selectedBlock.id, pf);
 }
 async function setFontSizeInput(val) {
-  if (!selectedBlock) return;
+  if (!requireEditableSelection()) return;
   const n = parseFloat(val);
   if (!Number.isFinite(n)) return;
   const clamped = Math.max(4.0, Math.min(120.0, Math.round(n * 10) / 10));
@@ -1566,9 +1778,9 @@ async function setFontSizeInput(val) {
   selectedBlock.style.font_size = clamped;
   await sendPatch([{ id: selectedBlock.id, font_size: clamped }]);
 }
-async function setFontFamily(font_family) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, font_family }]); }
+async function setFontFamily(font_family) { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, font_family }]); }
 async function toggleStyleFlag(flag) {
-  if (!selectedBlock) return;
+  if (!requireEditableSelection()) return;
   if ((flag === "is_bold" || flag === "is_italic") && applySelectionSpanPatch((slice) => {
     const nextVal = !slice.every(c => c[flag]);
     for (const c of slice) c[flag] = nextVal;
@@ -1576,55 +1788,81 @@ async function toggleStyleFlag(flag) {
   await sendPatch([{ id: selectedBlock.id, [flag]: !selectedBlock.style[flag] }]);
 }
 async function setTextColorRgb(color_rgb) {
-  if (!selectedBlock) return;
+  if (!requireEditableSelection()) return;
   if (applySelectionSpanPatch((slice) => { for (const c of slice) c.color_rgb = [...color_rgb]; })) return;
   await sendPatch([{ id: selectedBlock.id, color_rgb }]);
 }
 async function setTextColorHex(hex) { await setTextColorRgb(hexToRgb(hex)); }
-async function setBgColorRgb(bg_color_rgb) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, bg_color_rgb }]); }
+async function setBgColorRgb(bg_color_rgb) { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, bg_color_rgb }]); }
 async function setBgColorHex(hex) { await setBgColorRgb(hexToRgb(hex)); }
 async function adjustLH(delta) {
-  if (!selectedBlock) return;
+  if (!requireEditableSelection()) return;
   const nextLh = Math.max(1.0, Math.round((selectedBlock.style.line_height + delta) * 100) / 100);
   selectedBlock.style.line_height = nextLh;
-  scheduleCoalescedPatch(selectedBlock.id, { line_height: nextLh });
+  const dirtyTxt = getUnsavedTextPatch(selectedBlock);
+  const pf = dirtyTxt !== null ? { line_height: nextLh, dst_text: dirtyTxt } : { line_height: nextLh };
+  if (dirtyTxt !== null) selectedBlock.dst_text = dirtyTxt;
+  scheduleCoalescedPatch(selectedBlock.id, pf);
 }
-async function setAlign(align) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, align }]); }
+async function setAlign(align) { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, align }]); }
 async function toggleLock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, locked: !selectedBlock.locked }]); }
-async function resetAutoFit() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, reset_auto_fit: true }]); }
+async function resetAutoFit() { if (requireEditableSelection()) await sendPatch([{ id: selectedBlock.id, reset_auto_fit: true }]); }
 async function restoreInitialBlock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, restore_initial: true }]); }
 async function nudgeBlock(dx, dy, dw, dh) {
   if (!selectedBlock || selectedBlock.locked) return;
-  const b = [...selectedBlock.layout_bbox];
+  const page = findPageForBlock(selectedBlock.id);
+  let b = [...selectedBlock.layout_bbox];
   b[0] += dx; b[1] += dy; b[2] = Math.max(b[0] + 12, b[2] + dx + dw); b[3] = Math.max(b[1] + 8, b[3] + dy + dh);
+  b = clampBboxToPage(b, page, dw === 0 && dh === 0);
   selectedBlock.layout_bbox = b;
   const boxEl = document.querySelector(`.dst-box[data-block-id="${CSS.escape(selectedBlock.id)}"]`);
   if (boxEl) {
     boxEl.style.left = (b[0] * viewScale) + "px"; boxEl.style.top = (b[1] * viewScale) + "px";
     boxEl.style.width = ((b[2] - b[0]) * viewScale) + "px"; boxEl.style.height = ((b[3] - b[1]) * viewScale) + "px";
   }
-  scheduleCoalescedPatch(selectedBlock.id, { layout_bbox: b });
+  const dirtyTxt = getUnsavedTextPatch(selectedBlock);
+  const pf = dirtyTxt !== null ? { layout_bbox: b, dst_text: dirtyTxt } : { layout_bbox: b };
+  if (dirtyTxt !== null) selectedBlock.dst_text = dirtyTxt;
+  scheduleCoalescedPatch(selectedBlock.id, pf);
 }
 async function retranslateSelected() {
-  if (!selectedBlock) return;
+  if (!requireEditableSelection()) return;
+  const btn = document.getElementById("btnRetranslate");
+  if (btn && btn.disabled) return;
+  const reqJobId = jobId, reqLang = dstLang, reqBlockId = selectedBlock.id;
+  if (btn) btn.disabled = true;
   try {
-    setStatus(`AI 重译 ${selectedBlock.id}...`, "live");
+    await flushAllPendingEdits();
+    if (jobId !== reqJobId || dstLang !== reqLang) return;
+    setStatus(`AI 重译 ${reqBlockId}...`, "live");
     const noteEl = document.getElementById("insRetranslateNote");
     const customNote = noteEl ? noteEl.value.trim() : "";
     const instruction = customNote || "concise to fit original box cleanly";
-    const res = await fetch(`/api/v1/jobs/${jobId}/blocks/${selectedBlock.id}/retranslate`, {
+    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(reqJobId)}/blocks/${encodeURIComponent(reqBlockId)}/retranslate`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lang: dstLang, instruction }),
+      body: JSON.stringify({ lang: reqLang, instruction }),
     });
     const data = await res.json();
+    if (jobId !== reqJobId || dstLang !== reqLang) return;
     if (!res.ok) return setStatus("重译失败: " + (data.message || res.status), "err");
     irDoc.ir_revision = data.ir_revision;
     for (const p of irDoc.pages) {
       const i = p.blocks.findIndex(x => x.id === data.block.id);
-      if (i >= 0) { p.blocks[i] = data.block; selectBlock(data.block); refreshRightPageImage(p.page_index); break; }
+      if (i >= 0) {
+        p.blocks[i] = data.block;
+        drawPageOverlay(p);
+        refreshRightPageImage(p.page_index);
+        if (selectedBlock && selectedBlock.id === data.block.id) {
+          selectedBlock = data.block;
+          syncInspector(data.block);
+        }
+        break;
+      }
     }
+    updateWarnBadge();
     setStatus("重译完成", "done");
   } catch (err) { setStatus("重译异常: " + err.message, "err"); }
+  finally { if (btn) btn.disabled = false; }
 }
 
 function collectWarns() {
@@ -1677,7 +1915,7 @@ function renderWarnList() {
       row.appendChild(idEl); row.appendChild(tagEl);
       row.onclick = () => {
         selectBlock(it.block);
-        const el = document.querySelector(`.dst-box[data-block-id="${it.block.id}"]`);
+        const el = document.querySelector(`.dst-box[data-block-id="${CSS.escape(it.block.id)}"]`);
         if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
       };
       box.appendChild(row);
@@ -1687,26 +1925,34 @@ function renderWarnList() {
 
 async function retranslatePage(pageIndex) {
   if (!jobId) return;
+  const reqJobId = jobId, reqLang = dstLang;
+  await flushAllPendingEdits();
+  if (jobId !== reqJobId || dstLang !== reqLang) return;
   setRightStageBar(`正在重译第 ${pageIndex + 1} 页...`, `P${pageIndex + 1}`);
   markRightPageTranslating(pageIndex, "正在重译此页...");
   setStatus(`正在重译第 ${pageIndex + 1} 页...`, "live");
   try {
-    const res = await fetch(`/api/v1/jobs/${jobId}/pages/${pageIndex}/retranslate`, {
+    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(reqJobId)}/pages/${pageIndex}/retranslate`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lang: dstLang, instruction: "", provider: "openai" }),
+      body: JSON.stringify({ lang: reqLang, instruction: "", provider: "openai" }),
     });
     const data = await res.json();
+    if (jobId !== reqJobId || dstLang !== reqLang) return;
     if (!res.ok) { clearRightLoading(); return setStatus("单页重译失败: " + (data.message || res.status), "err"); }
     irDoc.ir_revision = data.ir_revision;
     const idx = irDoc.pages.findIndex(p => p.page_index === data.page.page_index);
     if (idx >= 0) irDoc.pages[idx] = data.page;
+    rebindSelectedBlock();
     drawPageOverlay(data.page);
     refreshRightPageImage(data.page.page_index);
     clearRightLoading();
     updateWarnBadge();
     renderWarnList();
     setStatus(`第 ${pageIndex + 1} 页重译完成`, "done");
-  } catch (err) { setStatus("单页重译异常: " + err.message, "err"); }
+  } catch (err) {
+    clearRightLoading();
+    setStatus("单页重译异常: " + err.message, "err");
+  }
 }
 
 let glossaryCache = {};
@@ -1939,7 +2185,10 @@ document.getElementById("btnStart").onclick = async () => {
   const file = document.getElementById("pdfFile").files[0];
   if (!file) { setStatus("请先选择 PDF 文件", "err"); return; }
   if (activeES) { activeES.close(); activeES = null; }
+  cancelCoalescedPatch();
   closeInspector();
+  document.getElementById("warnPanel").classList.remove("open");
+  document.getElementById("glossaryDrawer").classList.remove("open");
   resetSourceDoc();
   dstLang = document.getElementById("dstLang").value;
   const fd = new FormData();
@@ -2014,6 +2263,7 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
     if (irDoc && irDoc.pages && d.page) {
       const idx = irDoc.pages.findIndex(p => p.page_index === d.page_index);
       if (idx >= 0) irDoc.pages[idx] = d.page;
+      rebindSelectedBlock();
       drawPageOverlay(d.page);
       if (truePdfRightEnabled()) refreshRightPageImage(d.page_index);
       updateWarnBadge();
@@ -2027,6 +2277,7 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
     es.close(); activeES = null;
     clearRightLoading();
     irDoc = await (await fetch(`/api/v1/jobs/${targetJobId}/ir?lang=${encodeURIComponent(targetLang)}`)).json();
+    rebindSelectedBlock();
     drawAllOverlays();
     if (truePdfRightEnabled()) refreshAllRightPageImages();
     setProgress(1, 1);
@@ -2058,7 +2309,10 @@ document.getElementById("btnSwitchLang").onclick = async () => {
   if (!jobId) return;
   const targetLang = document.getElementById("dstLang").value;
   if (activeES) { activeES.close(); activeES = null; }
+  await flushAllPendingEdits();
   closeInspector();
+  document.getElementById("warnPanel").classList.remove("open");
+  document.getElementById("glossaryDrawer").classList.remove("open");
   document.getElementById("btnStart").disabled = true;
   document.getElementById("btnSwitchLang").disabled = true;
   document.getElementById("btnExport").disabled = true;
@@ -2108,6 +2362,7 @@ document.getElementById("btnSwitchLang").onclick = async () => {
 document.getElementById("btnExport").onclick = async () => {
   if (!jobId) return;
   try {
+    await flushAllPendingEdits();
     setStatus("正在重压导出矢量 PDF...", "live");
     const res = await fetch(`/api/v1/jobs/${jobId}/export`, {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -2234,13 +2489,16 @@ async function deleteJob(targetId) {
 
 function resetToEmptyState() {
   if (activeES) { try { activeES.close(); } catch (err) { /* ignore */ } activeES = null; }
+  cancelCoalescedPatch();
   clearRightLoading();
   jobId = null; irDoc = null; selectedBlock = null; pagesMetaCache = [];
   clearLocalPreview();
   resetSourceDoc();
   leftBody.innerHTML = "";
   rightBody.innerHTML = "";
-  document.getElementById("inspector").classList.remove("open");
+  document.getElementById("inspector").classList.remove("open", "is-locked");
+  document.getElementById("warnPanel").classList.remove("open");
+  document.getElementById("glossaryDrawer").classList.remove("open");
   document.getElementById("btnExport").disabled = true;
   document.getElementById("btnSwitchLang").style.display = "none";
   document.getElementById("btnWarn").style.display = "none";
@@ -2253,6 +2511,11 @@ function resetToEmptyState() {
 async function openJob(targetId, lang) {
   const useLang = lang || "zh";
   closeHistory();
+  cancelCoalescedPatch();
+  selectedBlock = null;
+  syncInspector(null);
+  document.getElementById("warnPanel").classList.remove("open");
+  document.getElementById("glossaryDrawer").classList.remove("open");
   if (activeES) { try { activeES.close(); } catch (err) { /* ignore */ } activeES = null; }
   showRightOverlay("render", "正在恢复历史任务", `加载 ${targetId} 的版面与译文画布...`);
   setStatus(`正在恢复任务 ${targetId}...`, "live");

@@ -247,3 +247,79 @@ def test_fix066_logo_favicon_and_right_pane_loading_animation_contracts() -> Non
         ".page-wrap.page-translating .page-loader",
     ):
         assert token in html
+
+
+def test_fix074_patch_ir_409_does_not_mutate_base_and_retranslate_rejects_locked(
+    tmp_path: Path, make_sample_pdf, monkeypatch
+) -> None:
+    import asyncio
+    import pytest
+    from fidelpdf.errors import ERR_BLOCK_LOCKED, ERR_IR_CONFLICT, FidelPDFError
+
+    monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)
+    src = make_sample_pdf()
+    ws_dir = tmp_path / "ws_fix074"
+    out_pdf = tmp_path / "out.pdf"
+    eng = FidelPDFEngine()
+    eng.translate_pdf(src, out_pdf, ws_dir, dst_lang="zh", mode="mono", provider_name="mock")
+
+    ws = JobWorkspace(ws_dir)
+    ir = ws.load_lang_ir("zh")
+    bid = ir.pages[0].blocks[0].id
+    assert not ws.lang_clean_base_path("zh").exists()
+
+    # 1. Stale revision on a lock toggle must fail with 409 BEFORE creating/mutating clean_base_zh.pdf.
+    with pytest.raises(FidelPDFError) as exc_409:
+        eng.patch_ir(ws_dir, "zh", expected_revision=ir.ir_revision + 99, block_patches=[{"id": bid, "locked": True}])
+    assert exc_409.value.http_status == 409
+    assert exc_409.value.code == ERR_IR_CONFLICT
+    assert not ws.lang_clean_base_path("zh").exists()
+
+    # 2. Locking the block succeeds, and retranslating a locked block must raise 400 without calling LLM.
+    eng.patch_ir(ws_dir, "zh", expected_revision=ir.ir_revision, block_patches=[{"id": bid, "locked": True}])
+    assert ws.lang_clean_base_path("zh").exists()
+
+    calls = 0
+
+    class _BoomProvider:
+        async def translate_batch(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return {}
+
+    with pytest.raises(FidelPDFError) as exc_locked:
+        asyncio.run(eng.retranslate_block_async(ws_dir, "zh", bid, "shorter", _BoomProvider()))
+    assert exc_locked.value.http_status == 400
+    assert exc_locked.value.code == ERR_BLOCK_LOCKED
+    assert calls == 0
+
+
+def test_fix074_canvas_interaction_bugfix_contracts() -> None:
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    for token in (
+        "function updateSelectionUI(",
+        "function clampBboxToPage(",
+        "function mountHandles(",
+        "let suppressNextPaneClick = false;",
+        "if (suppressNextPaneClick) { suppressNextPaneClick = false; return; }",
+        "if (ev.button !== 0 || !b || b.locked) return;",
+        "function flushCoalescedPatch()",
+        "function cancelCoalescedPatch()",
+        "async function flushAllPendingEdits()",
+        "function getUnsavedTextPatch(",
+        "function requireEditableSelection()",
+        "function rebindSelectedBlock()",
+        'id="insLockedBanner"',
+        'id="btnRetranslate"',
+        "#inspector.is-locked .ins-edit-only",
+    ):
+        assert token in html
+    # selectBlock must not wipe all overlays via drawAllOverlays() (prevents detached drag node bug).
+    sel_start = html.index("function selectBlock(b)")
+    sel_end = html.index("function closeInspector()")
+    assert "drawAllOverlays()" not in html[sel_start:sel_end]
+    # retranslatePage catch block must clear loading overlay so network failures never freeze UI.
+    rp_start = html.index("async function retranslatePage(pageIndex)")
+    rp_end = html.index("let glossaryCache = {};")
+    rp_body = html[rp_start:rp_end]
+    assert "catch (err)" in rp_body and rp_body.count("clearRightLoading()") >= 3

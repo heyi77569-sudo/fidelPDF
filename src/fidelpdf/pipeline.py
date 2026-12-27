@@ -15,7 +15,9 @@ import pypdfium2 as pdfium
 
 from fidelpdf.config import LLMConfig, LayoutConfig, TranslationConfig
 from fidelpdf.errors import (
+    ERR_BLOCK_LOCKED,
     ERR_BLOCK_NOT_FOUND,
+    ERR_IR_CONFLICT,
     WARN_OVERFLOW,
     WARN_PAGE_TRANSLATE_FAILED,
     WARN_TRANSLATE_FALLBACK,
@@ -784,6 +786,12 @@ class FidelPDFEngine:
         """Apply incremental UI edits with optimistic locking & <30ms CoW single-page lock-restore."""
         ws = JobWorkspace(workspace_dir)
         ir = ws.load_lang_ir(target_lang)
+        if expected_revision is not None and ir.ir_revision != expected_revision:
+            raise FidelPDFError(
+                ERR_IR_CONFLICT,
+                f"IR revision conflict: expected {expected_revision}, got {ir.ir_revision}",
+                409,
+            )
         block_map = {blk.id: (page, blk) for page in ir.pages for blk in page.blocks}
         touched_pages: set[int] = set()
         lock_changed_pages: set[int] = set()
@@ -964,6 +972,12 @@ class FidelPDFEngine:
             for page in ir.pages:
                 for blk in page.blocks:
                     if blk.id == block_id:
+                        if blk.locked:
+                            raise FidelPDFError(
+                                ERR_BLOCK_LOCKED,
+                                f"Block {block_id} is locked; unlock before retranslating",
+                                400,
+                            )
                         if blk.initial_snapshot is None:
                             blk.initial_snapshot = {
                                 "dst_text": blk.dst_text,
