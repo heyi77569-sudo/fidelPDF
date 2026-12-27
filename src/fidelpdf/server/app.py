@@ -256,6 +256,7 @@ def _page_preview_signature(page_ir: PageIR, clean_base_path: Path) -> str:
                 b.style.align,
                 list(b.style.color_rgb),
                 list(b.style.bg_color_rgb) if b.style.bg_color_rgb else None,
+                b.spans or [],
                 bool(b.user_edited),
                 b.rotation,
                 b.typeset_result.fitted_font_size if b.typeset_result else None,

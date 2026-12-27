@@ -49,12 +49,18 @@ def _tokenize_for_wrap(segments: list[tuple[str, str]]) -> list[tuple[str, str]]
         n = len(val)
         while i < n:
             ch = val[i]
-            if "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af":
+            if ch in ("\n", "\r"):
+                if ch == "\r" and i + 1 < n and val[i + 1] == "\n":
+                    i += 2
+                else:
+                    i += 1
+                atoms.append(("newline", "\n"))
+            elif "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af":
                 atoms.append(("text", ch))
                 i += 1
             elif ch.isspace():
                 j = i
-                while j < n and val[j].isspace():
+                while j < n and val[j].isspace() and val[j] not in ("\n", "\r"):
                     j += 1
                 atoms.append(("text", " "))
                 i = j
@@ -323,6 +329,14 @@ def _wrap_and_measure(
     space_w = _measure_atom_width(spec, blk, "text", " ", font_size, letter_spacing_em)
 
     for kind, val in atoms:
+        if kind == "newline":
+            if lines_tokens[-1] and lines_tokens[-1][-1] == ("text", " "):
+                lines_tokens[-1].pop()
+                cur_w -= space_w
+            max_line_w = max(max_line_w, cur_w)
+            lines_tokens.append([])
+            cur_w = 0.0
+            continue
         if kind == "text" and val == " ":
             if lines_tokens[-1]:
                 lines_tokens[-1].append((kind, val))
@@ -548,6 +562,26 @@ def _style_at(
     return default
 
 
+def span_font_size_at(blk: BlockIR, pos: int, default_fs: float) -> float:
+    """Return per-span font_size override covering expanded/raw offset `pos`, else `default_fs`."""
+    spans = getattr(blk, "spans", None) or []
+    if not spans:
+        return default_fs
+    for sp in spans:
+        fs_ov = sp.get("font_size")
+        if fs_ov is None:
+            continue
+        s, e = sp.get("dst_start"), sp.get("dst_end")
+        if s is None or e is None:
+            continue
+        try:
+            if int(s) <= pos < int(e):
+                return max(4.0, float(fs_ov))
+        except (TypeError, ValueError):
+            continue
+    return default_fs
+
+
 def _measure_atom_styled(
     blk: BlockIR,
     runs: list[tuple[int, int, bool, bool, list[int]]],
@@ -562,7 +596,8 @@ def _measure_atom_styled(
     bold, italic = _style_at(runs, start, default=default_style)
     spec = _span_spec(blk, bold, italic, atom, block_script=block_script)
     run = shape_text(spec, atom, letter_spacing_em=letter_spacing_em)
-    return (run.total_advance_em / 1000.0) * font_size
+    eff_fs = span_font_size_at(blk, start, font_size)
+    return (run.total_advance_em / 1000.0) * eff_fs
 
 
 def _iter_atoms_with_offsets(text: str) -> list[tuple[str, int, int]]:
@@ -572,12 +607,16 @@ def _iter_atoms_with_offsets(text: str) -> list[tuple[str, int, int]]:
     n = len(text)
     while i < n:
         ch = text[i]
-        if "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af":
+        if ch in ("\n", "\r"):
+            j = i + 2 if (ch == "\r" and i + 1 < n and text[i + 1] == "\n") else i + 1
+            atoms.append(("\n", i, j))
+            i = j
+        elif "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff" or "\uac00" <= ch <= "\ud7af":
             atoms.append((ch, i, i + 1))
             i += 1
         elif ch.isspace():
             j = i
-            while j < n and text[j].isspace():
+            while j < n and text[j].isspace() and text[j] not in ("\n", "\r"):
                 j += 1
             atoms.append((" ", i, j))
             i = j
@@ -617,6 +656,14 @@ def _wrap_spans(
     cur_w = 0.0
     max_line_w = 0.0
     for atom, s, _e in atoms:
+        if atom == "\n":
+            if lines_tokens[-1] and lines_tokens[-1][-1][0] == " ":
+                lines_tokens[-1].pop()
+                cur_w -= space_w
+            max_line_w = max(max_line_w, cur_w)
+            lines_tokens.append([])
+            cur_w = 0.0
+            continue
         if atom == " ":
             if lines_tokens[-1]:
                 lines_tokens[-1].append((" ", s))

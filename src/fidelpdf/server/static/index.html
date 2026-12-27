@@ -110,6 +110,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 .dst-text-preview .sp-b{font-weight:700}
 .dst-text-preview .sp-i{font-style:italic}
 .handle{display:none;position:absolute;width:7px;height:7px;border:1.5px solid #fff;border-radius: 50%;background:var(--brand);box-shadow:0 1px 4px rgba(0,0,0,.28);z-index:3}
+.handle::after{content:"";position:absolute;inset:-5px}
 .dst-box.selected:not(.locked)>.handle{display:block}
 .dst-box.compact-h>.h-n,.dst-box.compact-h>.h-s{display:none!important}
 .dst-box.compact-w>.h-w,.dst-box.compact-w>.h-e{display:none!important}
@@ -285,7 +286,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
   <div class="ins-col">
     <div class="ins-label"><span id="insId" style="color:var(--brand);font-weight:600">未选中</span><span id="insMeta"></span></div>
     <div id="insSrc"></div>
-    <div class="ins-label"><span>译文内容（Cmd/Ctrl+Enter 应用）</span><button class="secondary" style="height:24px;padding:0 10px;font-size:11px" onclick="applyInspectorText()">应用文本</button></div>
+    <div class="ins-label"><span>译文（回车换行 · 框选可局部样式 · Cmd/Ctrl+Enter 应用）</span><span style="display:inline-flex;align-items:center;gap:6px"><span id="insSelBadge" style="font-size:10.5px;padding:1px 7px;border-radius:980px;background:var(--elevated);color:var(--muted)">整块</span><button id="btnClearSpans" class="secondary" style="display:none;height:22px;padding:0 8px;font-size:10.5px" onmousedown="event.preventDefault()" onclick="clearLocalSpans()">清局部</button><button class="secondary" style="height:24px;padding:0 10px;font-size:11px" onclick="applyInspectorText()">应用文本</button></span></div>
     <textarea id="insText"></textarea>
     <div id="insOriginRow" style="display:none">
       <div class="ins-label"><span>压缩前原译文</span><button class="secondary" style="height:22px;padding:0 8px;font-size:11px" onclick="restoreOriginTranslation()">还原原译</button></div>
@@ -300,17 +301,17 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
         <option value="serif">衬线（宋体）</option>
         <option value="mono">等宽字体</option>
       </select>
-      <button class="secondary" onclick="adjustFont(-0.5)">A−</button>
+      <button class="secondary" onmousedown="event.preventDefault()" onclick="adjustFont(-0.5)">A−</button>
       <input type="number" id="insFontSize" step="0.5" min="4" max="120" onchange="setFontSizeInput(this.value)" title="字号 (pt)" />
-      <button class="secondary" onclick="adjustFont(0.5)">A+</button>
+      <button class="secondary" onmousedown="event.preventDefault()" onclick="adjustFont(0.5)">A+</button>
       <button class="secondary" onclick="adjustLH(-0.08)">行−</button>
       <button class="secondary" onclick="adjustLH(0.08)">行+</button>
     </div>
     <div class="tgroup">
       <span class="tl">样式</span>
-      <button class="secondary" id="btnBold" onclick="toggleStyleFlag('is_bold')" title="加粗"><b>B</b></button>
-      <button class="secondary" id="btnItalic" onclick="toggleStyleFlag('is_italic')" title="斜体"><i>I</i></button>
-      <button class="secondary" id="btnUnderline" onclick="toggleStyleFlag('is_underline')" title="下划线"><u>U</u></button>
+      <button class="secondary" id="btnBold" onmousedown="event.preventDefault()" onclick="toggleStyleFlag('is_bold')" title="加粗（支持框选局部文字）"><b>B</b></button>
+      <button class="secondary" id="btnItalic" onmousedown="event.preventDefault()" onclick="toggleStyleFlag('is_italic')" title="斜体（支持框选局部文字）"><i>I</i></button>
+      <button class="secondary" id="btnUnderline" onmousedown="event.preventDefault()" onclick="toggleStyleFlag('is_underline')" title="下划线"><u>U</u></button>
       <span class="tl" style="margin-left:6px">对齐</span>
       <button class="secondary" id="btnAlignLeft" onclick="setAlign('left')">左</button>
       <button class="secondary" id="btnAlignCenter" onclick="setAlign('center')">中</button>
@@ -320,11 +321,11 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
     <div class="tgroup">
       <span class="tl">字色</span>
       <input type="color" id="insColor" onchange="setTextColorHex(this.value)" title="文字颜色" />
-      <button class="swatch" style="background:#1d1d1f" onclick="setTextColorRgb([29,29,31])" title="黑"></button>
-      <button class="swatch" style="background:#6e6e73" onclick="setTextColorRgb([110,110,115])" title="灰"></button>
-      <button class="swatch" style="background:#0071e3" onclick="setTextColorRgb([0,113,227])" title="蓝"></button>
-      <button class="swatch" style="background:#d70015" onclick="setTextColorRgb([215,0,21])" title="红"></button>
-      <button class="swatch" style="background:#ffffff" onclick="setTextColorRgb([255,255,255])" title="白"></button>
+      <button class="swatch" style="background:#1d1d1f" onmousedown="event.preventDefault()" onclick="setTextColorRgb([29,29,31])" title="黑"></button>
+      <button class="swatch" style="background:#6e6e73" onmousedown="event.preventDefault()" onclick="setTextColorRgb([110,110,115])" title="灰"></button>
+      <button class="swatch" style="background:#0071e3" onmousedown="event.preventDefault()" onclick="setTextColorRgb([0,113,227])" title="蓝"></button>
+      <button class="swatch" style="background:#d70015" onmousedown="event.preventDefault()" onclick="setTextColorRgb([215,0,21])" title="红"></button>
+      <button class="swatch" style="background:#ffffff" onmousedown="event.preventDefault()" onclick="setTextColorRgb([255,255,255])" title="白"></button>
       <span class="tl" style="margin-left:6px">底色</span>
       <button class="secondary" id="btnBgNone" onclick="setBgColorRgb(null)">透明</button>
       <button class="secondary" id="btnBgWhite" onclick="setBgColorRgb([255,255,255])">白底</button>
@@ -929,7 +930,8 @@ function spanRuns(b) {
     ei = Math.max(0, Math.min(ei, exp.length));
     if (!(ei > si)) continue;
     out.push({ s: si, e: ei, bold: !!sp.is_bold, italic: !!sp.is_italic,
-               color: Array.isArray(sp.color_rgb) ? sp.color_rgb : null });
+               color: Array.isArray(sp.color_rgb) ? sp.color_rgb : null,
+               font_size: typeof sp.font_size === "number" ? sp.font_size : null });
   }
   out.sort((a, b2) => a.s - b2.s);
   let prev = 0;
@@ -963,11 +965,12 @@ function buildStyledPreview(b) {
       }
       const seg = chunk.slice(i, j);
       let node = document.createTextNode(seg);
-      if (hit && (hit.bold || hit.italic || hit.color)) {
+      if (hit && (hit.bold || hit.italic || hit.color || hit.font_size)) {
         const sp = document.createElement("span");
         if (hit.bold) sp.className += " sp-b";
         if (hit.italic) sp.className += " sp-i";
         if (hit.color && hit.color.length >= 3) sp.style.color = `rgb(${hit.color[0]},${hit.color[1]},${hit.color[2]})`;
+        if (hit.font_size) sp.style.fontSize = (hit.font_size * viewScale) + "px";
         sp.appendChild(node);
         node = sp;
       }
@@ -1226,7 +1229,17 @@ function syncInspector(b) {
   if (bWarns.includes("WARN_TRANSLATE_FALLBACK")) meta += " · ⚠回退原文";
   document.getElementById("insMeta").textContent = meta;
   document.getElementById("insSrc").textContent = expandTokenText(b, b.src_text || "");
-  document.getElementById("insText").value = b.dst_text ?? b.src_text ?? "";
+  const insTextEl = document.getElementById("insText");
+  const prevFocus = document.activeElement === insTextEl;
+  const prevS = insTextEl.selectionStart, prevE = insTextEl.selectionEnd;
+  const nextVal = b.dst_text ?? b.src_text ?? "";
+  if (insTextEl.value !== nextVal) insTextEl.value = nextVal;
+  if (prevFocus && prevS != null && prevE != null) {
+    insTextEl.setSelectionRange(Math.min(prevS, nextVal.length), Math.min(prevE, nextVal.length));
+  }
+  const clearBtn = document.getElementById("btnClearSpans");
+  if (clearBtn) clearBtn.style.display = (Array.isArray(b.spans) && b.spans.length > 0) ? "inline-flex" : "none";
+  updateSelectionBadge();
   const originRow = document.getElementById("insOriginRow");
   const showOrigin = Boolean(b.llm_compressed && b.dst_text_origin && b.dst_text_origin !== b.dst_text);
   originRow.style.display = showOrigin ? "block" : "none";
@@ -1273,10 +1286,19 @@ function closeInspector() { selectedBlock = null; syncInspector(null); drawAllOv
   });
 });
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && selectedBlock) closeInspector();
+  if (e.key === "Escape" && selectedBlock) { closeInspector(); return; }
+  if (!selectedBlock || selectedBlock.locked) return;
+  const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+  const step = e.shiftKey ? 5 : 1;
+  if (e.key === "ArrowLeft") { e.preventDefault(); nudgeBlock(-step, 0, 0, 0); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); nudgeBlock(step, 0, 0, 0); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); nudgeBlock(0, -step, 0, 0); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); nudgeBlock(0, step, 0, 0); }
 });
 function startDragOrResize(ev, b, el, mode) {
   ev.stopPropagation();
+  ev.preventDefault();
   const sx = ev.clientX, sy = ev.clientY, orig = [...b.layout_bbox];
   let moved = false;
   const onMove = (me) => {
@@ -1346,9 +1368,95 @@ async function _execPatch(blocks, allowRetry) {
   } catch (err) { setStatus("微调请求异常: " + err.message, "err"); }
 }
 
-document.getElementById("insText").addEventListener("keydown", (e) => {
+let coalescedTimer = null, coalescedPending = null;
+function scheduleCoalescedPatch(id, patchFields) {
+  if (!coalescedPending || coalescedPending.id !== id) {
+    coalescedPending = { id, ...patchFields };
+  } else {
+    Object.assign(coalescedPending, patchFields);
+  }
+  if (coalescedTimer) clearTimeout(coalescedTimer);
+  coalescedTimer = setTimeout(() => {
+    const payload = coalescedPending;
+    coalescedPending = null; coalescedTimer = null;
+    if (payload) sendPatch([payload]);
+  }, 150);
+}
+
+function getInspectorSelection() {
+  const el = document.getElementById("insText");
+  if (!el || !selectedBlock) return null;
+  const txt = el.value || "";
+  const s = el.selectionStart ?? 0, e = el.selectionEnd ?? 0;
+  if (e > s && !(s === 0 && e === txt.length)) return { start: s, end: e, text: txt };
+  return null;
+}
+function updateSelectionBadge() {
+  const badge = document.getElementById("insSelBadge");
+  if (!badge) return;
+  const sel = getInspectorSelection();
+  if (sel) {
+    badge.textContent = `已选 ${sel.end - sel.start} 字 · 局部样式`;
+    badge.style.background = "rgba(0,113,227,.14)";
+    badge.style.color = "var(--brand)";
+  } else {
+    badge.textContent = "整块";
+    badge.style.background = "var(--elevated)";
+    badge.style.color = "var(--muted)";
+  }
+}
+const _insTextEl = document.getElementById("insText");
+_insTextEl.addEventListener("select", updateSelectionBadge);
+_insTextEl.addEventListener("keyup", updateSelectionBadge);
+_insTextEl.addEventListener("mouseup", updateSelectionBadge);
+_insTextEl.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); applyInspectorText(); }
 });
+
+function applySelectionSpanPatch(mutator) {
+  const sel = getInspectorSelection();
+  if (!sel || !selectedBlock) return false;
+  const b = selectedBlock, txt = sel.text, n = txt.length;
+  const defFs = b.typeset_result ? b.typeset_result.fitted_font_size : b.style.font_size;
+  const defRgb = (b.style.color_rgb || [29, 29, 31]).slice(0, 3);
+  const chars = Array.from({ length: n }, () => ({
+    is_bold: !!b.style.is_bold, is_italic: !!b.style.is_italic,
+    color_rgb: [...defRgb], font_size: null,
+  }));
+  for (const sp of (b.spans || [])) {
+    const s = Math.max(0, Math.min(n, Number(sp.dst_start ?? 0)));
+    const e = Math.max(0, Math.min(n, Number(sp.dst_end ?? 0)));
+    for (let i = s; i < e; i++) {
+      if (sp.is_bold !== undefined) chars[i].is_bold = !!sp.is_bold;
+      if (sp.is_italic !== undefined) chars[i].is_italic = !!sp.is_italic;
+      if (Array.isArray(sp.color_rgb) && sp.color_rgb.length >= 3) chars[i].color_rgb = sp.color_rgb.slice(0, 3);
+      if (sp.font_size != null) chars[i].font_size = Number(sp.font_size);
+    }
+  }
+  mutator(chars.slice(sel.start, sel.end), defFs);
+  const sameStyle = (a, c) => a.is_bold === c.is_bold && a.is_italic === c.is_italic && a.font_size === c.font_size && a.color_rgb[0] === c.color_rgb[0] && a.color_rgb[1] === c.color_rgb[1] && a.color_rgb[2] === c.color_rgb[2];
+  const isDefault = (c) => c.is_bold === !!b.style.is_bold && c.is_italic === !!b.style.is_italic && c.font_size === null && c.color_rgb[0] === defRgb[0] && c.color_rgb[1] === defRgb[1] && c.color_rgb[2] === defRgb[2];
+  const spans = [];
+  let i = 0;
+  while (i < n) {
+    let j = i + 1;
+    while (j < n && sameStyle(chars[i], chars[j])) j++;
+    if (!isDefault(chars[i])) {
+      const item = { dst_start: i, dst_end: j, is_bold: chars[i].is_bold, is_italic: chars[i].is_italic, color_rgb: chars[i].color_rgb };
+      if (chars[i].font_size != null) item.font_size = chars[i].font_size;
+      spans.push(item);
+    }
+    i = j;
+  }
+  b.dst_text = txt; b.spans = spans;
+  sendPatch([{ id: b.id, dst_text: txt, spans }]);
+  return true;
+}
+async function clearLocalSpans() {
+  if (!selectedBlock) return;
+  selectedBlock.spans = [];
+  await sendPatch([{ id: selectedBlock.id, spans: [] }]);
+}
 async function applyInspectorText() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, dst_text: document.getElementById("insText").value }]); }
 async function restoreOriginTranslation() {
   if (!selectedBlock || !selectedBlock.dst_text_origin) return;
@@ -1357,34 +1465,63 @@ async function restoreOriginTranslation() {
 }
 async function adjustFont(delta) {
   if (!selectedBlock) return;
+  if (applySelectionSpanPatch((slice, defFs) => {
+    for (const c of slice) c.font_size = Math.max(4.0, Math.min(120.0, Math.round(((c.font_size ?? defFs) + delta) * 10) / 10));
+  })) return;
   const cur = selectedBlock.typeset_result ? selectedBlock.typeset_result.fitted_font_size : selectedBlock.style.font_size;
-  await sendPatch([{ id: selectedBlock.id, font_size: Math.max(4.0, Math.round((cur + delta) * 10) / 10) }]);
+  const nextFs = Math.max(4.0, Math.min(120.0, Math.round((cur + delta) * 10) / 10));
+  selectedBlock.style.font_size = nextFs;
+  if (selectedBlock.typeset_result) selectedBlock.typeset_result.fitted_font_size = nextFs;
+  document.getElementById("insFontSize").value = nextFs.toFixed(1);
+  scheduleCoalescedPatch(selectedBlock.id, { font_size: nextFs });
 }
 async function setFontSizeInput(val) {
   if (!selectedBlock) return;
   const n = parseFloat(val);
   if (!Number.isFinite(n)) return;
-  await sendPatch([{ id: selectedBlock.id, font_size: Math.max(4.0, Math.min(120.0, Math.round(n * 10) / 10)) }]);
+  const clamped = Math.max(4.0, Math.min(120.0, Math.round(n * 10) / 10));
+  if (applySelectionSpanPatch((slice) => { for (const c of slice) c.font_size = clamped; })) return;
+  selectedBlock.style.font_size = clamped;
+  await sendPatch([{ id: selectedBlock.id, font_size: clamped }]);
 }
 async function setFontFamily(font_family) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, font_family }]); }
 async function toggleStyleFlag(flag) {
   if (!selectedBlock) return;
+  if ((flag === "is_bold" || flag === "is_italic") && applySelectionSpanPatch((slice) => {
+    const nextVal = !slice.every(c => c[flag]);
+    for (const c of slice) c[flag] = nextVal;
+  })) return;
   await sendPatch([{ id: selectedBlock.id, [flag]: !selectedBlock.style[flag] }]);
 }
-async function setTextColorRgb(color_rgb) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, color_rgb }]); }
+async function setTextColorRgb(color_rgb) {
+  if (!selectedBlock) return;
+  if (applySelectionSpanPatch((slice) => { for (const c of slice) c.color_rgb = [...color_rgb]; })) return;
+  await sendPatch([{ id: selectedBlock.id, color_rgb }]);
+}
 async function setTextColorHex(hex) { await setTextColorRgb(hexToRgb(hex)); }
 async function setBgColorRgb(bg_color_rgb) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, bg_color_rgb }]); }
 async function setBgColorHex(hex) { await setBgColorRgb(hexToRgb(hex)); }
-async function adjustLH(delta) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, line_height: Math.max(1.0, selectedBlock.style.line_height + delta) }]); }
+async function adjustLH(delta) {
+  if (!selectedBlock) return;
+  const nextLh = Math.max(1.0, Math.round((selectedBlock.style.line_height + delta) * 100) / 100);
+  selectedBlock.style.line_height = nextLh;
+  scheduleCoalescedPatch(selectedBlock.id, { line_height: nextLh });
+}
 async function setAlign(align) { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, align }]); }
 async function toggleLock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, locked: !selectedBlock.locked }]); }
 async function resetAutoFit() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, reset_auto_fit: true }]); }
 async function restoreInitialBlock() { if (selectedBlock) await sendPatch([{ id: selectedBlock.id, restore_initial: true }]); }
 async function nudgeBlock(dx, dy, dw, dh) {
-  if (!selectedBlock) return;
+  if (!selectedBlock || selectedBlock.locked) return;
   const b = [...selectedBlock.layout_bbox];
   b[0] += dx; b[1] += dy; b[2] = Math.max(b[0] + 12, b[2] + dx + dw); b[3] = Math.max(b[1] + 8, b[3] + dy + dh);
-  await sendPatch([{ id: selectedBlock.id, layout_bbox: b }]);
+  selectedBlock.layout_bbox = b;
+  const boxEl = document.querySelector(`.dst-box[data-block-id="${CSS.escape(selectedBlock.id)}"]`);
+  if (boxEl) {
+    boxEl.style.left = (b[0] * viewScale) + "px"; boxEl.style.top = (b[1] * viewScale) + "px";
+    boxEl.style.width = ((b[2] - b[0]) * viewScale) + "px"; boxEl.style.height = ((b[3] - b[1]) * viewScale) + "px";
+  }
+  scheduleCoalescedPatch(selectedBlock.id, { layout_bbox: b });
 }
 async function retranslateSelected() {
   if (!selectedBlock) return;

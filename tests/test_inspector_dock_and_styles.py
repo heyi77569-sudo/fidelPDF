@@ -145,3 +145,86 @@ def test_patch_ir_updates_block_styles_and_pass9_renders_underline_and_bg(tmp_pa
     assert restored.style.bg_color_rgb is None
     assert restored.user_edited is False
     assert restored.custom_font_size is False
+
+
+def test_fix065_explicit_newlines_and_per_span_font_size_and_frontend_contracts(tmp_path: Path) -> None:
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    for token in (
+        'id="insSelBadge"',
+        'id="btnClearSpans"',
+        "function applySelectionSpanPatch(",
+        "function scheduleCoalescedPatch(",
+        "function clearLocalSpans()",
+        '.handle::after{content:"";position:absolute;inset:-5px}',
+        'e.key === "ArrowLeft"',
+        '.dst-box[data-block-id="${CSS.escape(selectedBlock.id)}"]',
+    ):
+        assert token in html
+
+    ws = JobWorkspace(tmp_path)
+    blk = BlockIR(
+        id="p0_b1",
+        block_type="paragraph",
+        src_bbox=[40.0, 80.0, 320.0, 160.0],
+        layout_bbox=[40.0, 80.0, 320.0, 160.0],
+        raw_src_text="Line A\nLine B",
+        src_text="Line A\nLine B",
+        dst_text="First line\nSecond bold big line",
+        style=BlockStyle(font_size=10.0, color_rgb=[0, 0, 0]),
+    )
+    pg = PageIR(
+        page_index=0,
+        width=612.0,
+        height=792.0,
+        media_box=[0.0, 0.0, 612.0, 792.0],
+        crop_box=[0.0, 0.0, 612.0, 792.0],
+        preflight=PagePreflight(route_channel="native_vector"),
+        blocks=[blk],
+    )
+    typeset_page(pg)
+    assert pg.blocks[0].typeset_result is not None
+    assert pg.blocks[0].typeset_result.lines == ["First line", "Second bold big line"]
+
+    ir = IRDocument(job_id="fix065_test", doc_meta=DocMeta(source_lang="en", target_lang="en"), pages=[pg])
+    ws.save_lang_ir("en", ir)
+    sig_before = _page_preview_signature(pg, tmp_path / "missing.pdf")
+
+    eng = FidelPDFEngine()
+    res = eng.patch_ir(
+        tmp_path,
+        "en",
+        expected_revision=ir.ir_revision,
+        block_patches=[
+            {
+                "id": "p0_b1",
+                "spans": [
+                    {"dst_start": 0, "dst_end": 10, "is_bold": False, "is_italic": False, "color_rgb": [0, 0, 0]},
+                    {"dst_start": 11, "dst_end": 22, "is_bold": True, "is_italic": False, "color_rgb": [220, 38, 38], "font_size": 16.0},
+                    {"dst_start": 22, "dst_end": 31, "is_bold": False, "is_italic": False, "color_rgb": [0, 0, 0]},
+                ],
+            }
+        ],
+    )
+    assert res["ir_revision"] == ir.ir_revision + 1
+    reloaded = ws.load_lang_ir("en")
+    b = reloaded.pages[0].blocks[0]
+    assert b.typeset_result is not None
+    assert len(b.typeset_result.lines) >= 2
+    assert b.typeset_result.lines[0] == "First line"
+    assert _page_preview_signature(reloaded.pages[0], tmp_path / "missing.pdf") != sig_before
+
+    import pikepdf
+    from fidelpdf.fonts.resolver import resolve_font
+    from fidelpdf.fonts.embedder import subset_and_embed_font
+
+    pdf = pikepdf.Pdf.new()
+    spec_reg = resolve_font(b.style.font_family, False, False, b.dst_text or "")
+    spec_bold = resolve_font(b.style.font_family, True, False, b.dst_text or "")
+    h_reg = subset_and_embed_font(pdf, spec_reg, b.dst_text or "", "/F_REG")
+    h_bold = subset_and_embed_font(pdf, spec_bold, b.dst_text or "", "/F_BOLD")
+    overlay = _build_page_overlay_bytes(
+        reloaded.pages[0],
+        {(spec_reg.path, spec_reg.font_number): h_reg, (spec_bold.path, spec_bold.font_number): h_bold},
+    ).decode("ascii")
+    assert "/F_BOLD 1 Tf 16 0 0 16 " in overlay
+    assert "/F_REG 1 Tf 10 0 0 10 " in overlay

@@ -839,6 +839,39 @@ class FidelPDFEngine:
             if "dst_text" in patch and patch["dst_text"] is not None:
                 blk.dst_text = str(patch["dst_text"])
                 blk.user_edited = True
+            if "spans" in patch and isinstance(patch["spans"], list):
+                txt_len = len(blk.dst_text if blk.dst_text is not None else blk.src_text)
+                clean_spans: list[dict[str, Any]] = []
+                for sp in patch["spans"]:
+                    if not isinstance(sp, dict):
+                        continue
+                    try:
+                        ds = max(0, min(txt_len, int(sp.get("dst_start", 0))))
+                        de = max(0, min(txt_len, int(sp.get("dst_end", 0))))
+                    except (TypeError, ValueError):
+                        continue
+                    if de <= ds:
+                        continue
+                    item: dict[str, Any] = {
+                        "dst_start": ds,
+                        "dst_end": de,
+                        "is_bold": bool(sp.get("is_bold", blk.style.is_bold)),
+                        "is_italic": bool(sp.get("is_italic", blk.style.is_italic)),
+                    }
+                    rgb_sp = sp.get("color_rgb")
+                    if isinstance(rgb_sp, list) and len(rgb_sp) >= 3:
+                        item["color_rgb"] = [max(0, min(255, int(v))) for v in rgb_sp[:3]]
+                    else:
+                        item["color_rgb"] = list(blk.style.color_rgb[:3])
+                    if sp.get("font_size") is not None:
+                        try:
+                            item["font_size"] = max(4.0, min(120.0, round(float(sp["font_size"]), 2)))
+                        except (TypeError, ValueError):
+                            pass
+                    clean_spans.append(item)
+                clean_spans.sort(key=lambda s: s["dst_start"])
+                blk.spans = clean_spans
+                blk.user_edited = True
             if "font_size" in patch and patch["font_size"] is not None:
                 blk.style.font_size = max(4.0, float(patch["font_size"]))
                 blk.custom_font_size = True

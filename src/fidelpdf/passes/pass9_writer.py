@@ -17,7 +17,7 @@ from fidelpdf.fonts.resolver import FontSpec, resolve_font
 from fidelpdf.geometry import visual_dimensions, visual_to_pdf_point, visual_to_pdf_text_matrix
 from fidelpdf.ir.schema import BlockIR, IRDocument, OutlineNode, PageIR
 from fidelpdf.langs import has_ltr_strong, mirror_rtl_punctuation
-from fidelpdf.passes.pass7_typesetter import expand_display_tokens, project_spans_to_expanded
+from fidelpdf.passes.pass7_typesetter import expand_display_tokens, project_spans_to_expanded, span_font_size_at
 
 
 def _hex_gid_bytes(gids: list[int]) -> bytes:
@@ -527,20 +527,45 @@ def _build_page_overlay_bytes(
                     runs,
                     default=(bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3])),
                 ) if runs else [(tok, bool(blk.style.is_bold), bool(blk.style.is_italic), list(blk.style.color_rgb[:3]))]
+                seg_off = tok_off
+                has_span_fs = any(sp.get("font_size") is not None for sp in (blk.spans or []))
                 for seg_text, seg_bold, seg_italic, seg_rgb in segments:
                     use_handle = (span_handles.get((seg_bold, seg_italic)) or handle) if runs else handle
                     if seg_rgb is not None:
                         chunks.append(_color_cmd(seg_rgb))
-                    chunk, adv = _draw_tj(
-                        seg_text, use_handle, fs, ls, cur_vx, cur_vy, cbox_t, rot, blk.rotation, horiz_scale=line_hz
-                    )
-                    if chunk:
-                        chunks.append(chunk)
-                        if rotated:
-                            cur_vx += adv * cos_r
-                            cur_vy += adv * sin_r
-                        else:
-                            cur_vx += adv
+                    if has_span_fs and seg_text:
+                        sub_s = 0
+                        cur_sfs = span_font_size_at(blk, seg_off, fs)
+                        for ci in range(1, len(seg_text) + 1):
+                            nxt_sfs = span_font_size_at(blk, seg_off + ci, fs) if ci < len(seg_text) else None
+                            if nxt_sfs is None or abs(nxt_sfs - cur_sfs) > 1e-3:
+                                piece = seg_text[sub_s:ci]
+                                if piece:
+                                    chunk, adv = _draw_tj(
+                                        piece, use_handle, cur_sfs, ls, cur_vx, cur_vy, cbox_t, rot, blk.rotation, horiz_scale=line_hz
+                                    )
+                                    if chunk:
+                                        chunks.append(chunk)
+                                        if rotated:
+                                            cur_vx += adv * cos_r
+                                            cur_vy += adv * sin_r
+                                        else:
+                                            cur_vx += adv
+                                sub_s = ci
+                                if nxt_sfs is not None:
+                                    cur_sfs = nxt_sfs
+                    else:
+                        chunk, adv = _draw_tj(
+                            seg_text, use_handle, fs, ls, cur_vx, cur_vy, cbox_t, rot, blk.rotation, horiz_scale=line_hz
+                        )
+                        if chunk:
+                            chunks.append(chunk)
+                            if rotated:
+                                cur_vx += adv * cos_r
+                                cur_vy += adv * sin_r
+                            else:
+                                cur_vx += adv
+                    seg_off += len(seg_text)
                 if runs and any(rgb is not None for _t, _b, _i, rgb in segments):
                     chunks.append(default_color_cmd)
                 tok_off += len(tok)
