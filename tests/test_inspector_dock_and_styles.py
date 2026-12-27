@@ -228,3 +228,22 @@ def test_fix065_explicit_newlines_and_per_span_font_size_and_frontend_contracts(
     ).decode("ascii")
     assert "/F_BOLD 1 Tf 16 0 0 16 " in overlay
     assert "/F_REG 1 Tf 10 0 0 10 " in overlay
+
+
+def test_fix066_logo_favicon_and_right_pane_loading_animation_contracts() -> None:
+    html = Path("src/fidelpdf/server/static/index.html").read_text(encoding="utf-8")
+    for token in (
+        '<link rel="icon" type="image/svg+xml"',
+        'id="rightLoadingOverlay"',
+        'id="rightStageBar"',
+        'data-step="extract"',
+        'data-step="cleanbase"',
+        'data-step="translate"',
+        'data-step="render"',
+        "function startRightParseAnimation()",
+        "function markRightPagesTranslating(",
+        "function markRightPageDone(",
+        "function clearRightLoading()",
+        ".page-wrap.page-translating .page-loader",
+    ):
+        assert token in html
