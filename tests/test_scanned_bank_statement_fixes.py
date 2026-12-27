@@ -343,3 +343,42 @@ def test_split_text_at_ratios_and_red_seal_preserved_under_black_text() -> None:
     assert float(np.mean(out[20:40, 120:124, 1])) < 70.0
     # Black text strokes at x=20..90 must be cleanly erased
     assert float(np.mean(out[22:34, 20:90])) > 235.0
+
+
+def test_fix067_dnt_script_guard_table_junction_rule_and_ocr_font_harmonization() -> None:
+    from types import SimpleNamespace
+    from fidelpdf.passes.pass6_translator import _sanitize_do_not_translate
+    from fidelpdf.vision.ocr_inpaint import _build_external_rule_preserve_mask, _harmonize_ocr_font_sizes
+
+    # 1. DNT must drop foreign-script entries (e.g. Japanese product/currency terms) for non-CJK targets.
+    dnt_en = _sanitize_do_not_translate(
+        ["ドコモSMTBネッ下銀行", "SBIハイブリッド預金", "NZドル", "SMTB", "ATM"],
+        "ドコモSMTBネッ下銀行 SBIハイブリッド預金 NZドル SMTB ATM",
+        None,
+        target_lang="en",
+    )
+    assert dnt_en == ["SMTB", "ATM"]
+
+    # 2. Horizontal table rule crossing a vertical divider '+' junction must stay intact inside narrow cell.
+    bgr = np.full((80, 240, 3), 255, dtype=np.uint8)
+    bgr[50:52, 10:230] = 15  # continuous horizontal table rule
+    bgr[10:70, 90:92] = 15   # vertical divider creating '+' junction at x=90..91
+    rp = _build_external_rule_preserve_mask(bgr, [(10, 26, 91, 54, True)], sx=1.0, sy=1.0)
+    assert float(np.mean(rp[50:52, 15:85] > 0)) > 0.90
+
+    # 3. OCR font harmonization: Kana+Kanji prose line stacked on body line + same-row table headers.
+    lines = [
+        SimpleNamespace(text="2026年08月03日", font_size=7.9, bbox=[15.0, 205.0, 88.0, 217.0]),
+        SimpleNamespace(text="2026年08月03日", font_size=7.9, bbox=[15.0, 217.0, 88.0, 229.0]),
+        SimpleNamespace(text="2026年08月03日", font_size=7.9, bbox=[15.0, 229.0, 88.0, 241.0]),
+        SimpleNamespace(text="2026年08月03日", font_size=7.9, bbox=[15.0, 241.0, 88.0, 253.0]),
+        SimpleNamespace(text="2026年08月03日", font_size=7.9, bbox=[15.0, 253.0, 88.0, 265.0]),
+        SimpleNamespace(text="東京都港区六本木3丁目2番1号", font_size=7.9, bbox=[400.0, 77.5, 548.0, 95.5]),
+        SimpleNamespace(text="株式会社ドコモSMTBネッ下銀行", font_size=12.9, bbox=[400.0, 62.0, 558.0, 82.5]),
+        SimpleNamespace(text="日付", font_size=10.1, bbox=[15.0, 192.0, 80.0, 206.0]),
+        SimpleNamespace(text="内容", font_size=11.8, bbox=[90.0, 192.0, 200.0, 207.0]),
+        SimpleNamespace(text="残高", font_size=11.4, bbox=[500.0, 192.0, 550.0, 207.0]),
+    ]
+    _harmonize_ocr_font_sizes(lines)
+    assert lines[6].font_size == 7.9
+    assert lines[7].font_size == lines[8].font_size == lines[9].font_size == 11.4

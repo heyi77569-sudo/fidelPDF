@@ -1216,11 +1216,13 @@ def _sanitize_do_not_translate(
     raw_items: Any,
     doc_text: str,
     user_glossary: Optional[dict[str, str]],
+    target_lang: Optional[str] = None,
 ) -> list[str]:
     if not isinstance(raw_items, list):
         return []
     user_keys = {str(k).strip().casefold() for k in (user_glossary or {}) if k}
     doc_cf = (doc_text or "").casefold()
+    latin_tgt = bool(target_lang) and not is_cjk_target(target_lang) and not is_rtl_lang(target_lang) and (target_lang or "").split("-")[0].lower() not in ("ru", "th", "hi", "el", "uk", "bg")
     seen: set[str] = set()
     out: list[str] = []
     for item in raw_items:
@@ -1230,6 +1232,11 @@ def _sanitize_do_not_translate(
         if not (2 <= len(term) <= 32) or len(term.split()) > 4:
             continue
         if len(re.findall(r"[A-Za-z]", term)) < 2:
+            continue
+        # Never keep foreign-script phrases (e.g. 'SBIハイブリッド預金', 'NZドル') in DNT for non-CJK/Latin targets.
+        if target_lang and not is_cjk_target(target_lang) and re.search(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]", term):
+            continue
+        if latin_tgt and _NON_LATIN_SCRIPT_RE.search(term):
             continue
         low = term.casefold()
         if low in _DNT_STOP_WORDS or low in user_keys or low in seen:
@@ -1437,7 +1444,7 @@ async def _prescan_glossary(
                 ir.doc_meta.glossary = merged
             if isinstance(cached.get("do_not_translate"), list):
                 ir.doc_meta.do_not_translate = _sanitize_do_not_translate(
-                    cached["do_not_translate"], doc_text, user_glossary
+                    cached["do_not_translate"], doc_text, user_glossary, target_lang=dst_lang
                 )
         elif cache_mode != "replay":
             sys_p = (
@@ -1463,7 +1470,7 @@ async def _prescan_glossary(
                     merged.update(ir.doc_meta.glossary)
                     ir.doc_meta.glossary = merged
                 if isinstance(data.get("do_not_translate"), list):
-                    dnt = _sanitize_do_not_translate(data["do_not_translate"], doc_text, user_glossary)
+                    dnt = _sanitize_do_not_translate(data["do_not_translate"], doc_text, user_glossary, target_lang=dst_lang)
                     ir.doc_meta.do_not_translate = dnt
                     payload["do_not_translate"] = dnt
                 if tm_store is not None and payload:

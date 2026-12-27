@@ -893,14 +893,61 @@ def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
         body_med = round(statistics.median(ln.font_size for ln in body), 2)
         for ln in body:
             ln.font_size = body_med
-        # Long prose lines (e.g. >=10 CJK or >=18 chars) inflated by slight scan tilt or seal overlap
+        # Long prose lines (e.g. >=10 CJK/Kana/Hangul or >=18 chars) inflated by slight scan tilt or seal overlap
         # should also snap to body_med instead of triggering false title/center classification.
+        body_boxes = [getattr(b, "bbox", None) for b in body if getattr(b, "bbox", None)]
         for ln in ocr_lines:
             txt = (getattr(ln, "text", "") or "").strip()
-            cjk_n = sum(1 for ch in txt if "\u4e00" <= ch <= "\u9fff")
+            cjk_n = sum(
+                1 for ch in txt
+                if ("\u4e00" <= ch <= "\u9fff") or ("\u3040" <= ch <= "\u30ff") or ("\uac00" <= ch <= "\ud7af")
+            )
             is_prose_len = cjk_n >= 10 or len(txt) >= 18
-            if is_prose_len and body_med * 0.80 <= ln.font_size <= body_med * 1.55:
+            if not is_prose_len:
+                continue
+            max_ratio = 1.55
+            lb = getattr(ln, "bbox", None)
+            if lb is not None:
+                # Tightly stacked/overlapping neighbor of a body_med line (e.g. bank name above address touching a seal)
+                for bb in body_boxes:
+                    if bb is lb:
+                        continue
+                    ov_x = min(lb[2], bb[2]) - max(lb[0], bb[0])
+                    min_w = max(min(lb[2] - lb[0], bb[2] - bb[0]), 1.0)
+                    v_gap = max(bb[1] - lb[3], lb[1] - bb[3])
+                    if ov_x / min_w >= 0.45 and v_gap <= 4.0:
+                        max_ratio = 1.70
+                        break
+            if body_med * 0.80 <= ln.font_size <= body_med * max_ratio:
                 ln.font_size = body_med
+
+    # Harmonize same-row multi-column OCR lines (e.g. table header rows like Date / Details / Amount / Balance)
+    # when 3+ horizontally separated cells share a baseline band and differ only by OCR box jitter (<=1.35x).
+    rows: list[list[Any]] = []
+    for ln in sorted(ocr_lines, key=lambda l: (l.bbox[1] + l.bbox[3]) * 0.5):
+        yc = (ln.bbox[1] + ln.bbox[3]) * 0.5
+        lh_pt = max(ln.bbox[3] - ln.bbox[1], 4.0)
+        placed = False
+        for grp in rows:
+            gyc = sum((g.bbox[1] + g.bbox[3]) * 0.5 for g in grp) / len(grp)
+            gh = max(max(g.bbox[3] - g.bbox[1] for g in grp), lh_pt)
+            if abs(yc - gyc) <= gh * 0.45:
+                grp.append(ln)
+                placed = True
+                break
+        if not placed:
+            rows.append([ln])
+    for grp in rows:
+        if len(grp) < 3:
+            continue
+        grp_sorted = sorted(grp, key=lambda l: l.bbox[0])
+        if any(grp_sorted[i + 1].bbox[0] < grp_sorted[i].bbox[2] - 4.0 for i in range(len(grp_sorted) - 1)):
+            continue
+        fss = [l.font_size for l in grp_sorted]
+        if min(fss) > 0 and (max(fss) / min(fss)) <= 1.35:
+            row_med = round(statistics.median(fss), 2)
+            for l in grp_sorted:
+                l.font_size = row_med
 
 
 def _has_signature_rule_below(rgb_arr: np.ndarray, px0: int, py0: int, px1: int, py1: int) -> bool:
@@ -1213,6 +1260,9 @@ def _build_external_rule_preserve_mask(
         cv2.morphologyEx((bh_h >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (lh, 1))),
         cv2.morphologyEx((th_h >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (lh, 1))),
     )
+    # Bridge 1..7px blackhat dropouts at '+' / 'T' table-grid intersections so narrow columns keep their rules.
+    if np.any(h_mask):
+        h_mask = cv2.morphologyEx(h_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)))
 
     bh_v = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)))
     th_v = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)))
@@ -1220,6 +1270,8 @@ def _build_external_rule_preserve_mask(
         cv2.morphologyEx((bh_v >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, lv))),
         cv2.morphologyEx((th_v >= 14).astype(np.uint8) * 255, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, lv))),
     )
+    if np.any(v_mask):
+        v_mask = cv2.morphologyEx(v_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 9)))
 
     if np.any(h_mask):
         num_h, labels_h, stats_h, _ = cv2.connectedComponentsWithStats(h_mask, connectivity=8)
