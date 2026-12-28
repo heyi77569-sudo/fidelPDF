@@ -35,6 +35,17 @@ export const SCENARIOS: ScenarioSpec[] = [
     translateImagesDefault: false,
     samples: [
       {
+        id: "ccb",
+        srcImg: "/seo/translate-bank-statement-pdf/ccb_src.webp",
+        dstImg: "/seo/translate-bank-statement-pdf/ccb_dst.webp",
+        label: {
+          en: "China Construction Bank Statement · Red Stamp & 30-Row Table (ZH → EN)",
+          zh: "中国建设银行个人活期流水 · 红章与 30 行精密表（中 → 英）",
+          ja: "中国建設銀行 取引明細・朱肉公印保護（中 → 英）",
+          de: "China Construction Bank Kontoauszug · Stempel & Tabelle (ZH → EN)",
+        },
+      },
+      {
         id: "truist",
         srcImg: "/seo/translate-bank-statement-pdf/truist_src.webp",
         dstImg: "/seo/translate-bank-statement-pdf/truist_dst.webp",
@@ -135,14 +146,14 @@ export const SCENARIOS: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
-        id: "spirit",
-        srcImg: "/seo/translate-brochure/spirit_zh_src.webp",
-        dstImg: "/seo/translate-brochure/spirit_zh_dst.webp",
+        id: "powder_ko",
+        srcImg: "/seo/translate-brochure/powder_ko_src.webp",
+        dstImg: "/seo/translate-brochure/powder_ko_dst.webp",
         label: {
-          en: "4-Column Illustrated Manual & Color Brochure (EN → ZH)",
-          zh: "四栏全彩图文手册与海外宣传册（英 → 中）",
-          ja: "4段組みフルカラー図解冊子（英 → 中）",
-          de: "4-spaltige Farbbroschüre mit Icons (EN → ZH)",
+          en: "Precision Manufacturing Overseas Export Catalog (ZH → KO)",
+          zh: "中国精密制造出海企业画册 · 蓝底白字与目录（中 → 韩）",
+          ja: "精密製造 海外向け製品カタログ見開き（中 → 韓）",
+          de: "Industrie-Exportbroschüre · Doppelseite & Inhaltsverzeichnis (ZH → KO)",
         },
       },
       {

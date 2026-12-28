@@ -1092,7 +1092,11 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                   {running && firstPageReady && (
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] font-medium text-[#6e6e73]">
-                        {fastStart ? wb.stageFastReady : statusText} ({donePages.size}/{pagesMeta.length})
+                        {fastStart
+                          ? `${wb.stageFastReady} (${donePages.size}/${pagesMeta.length})`
+                          : statusText.includes("(")
+                            ? statusText
+                            : `${statusText} (${donePages.size}/${pagesMeta.length})`}
                       </span>
                       <button
                         type="button"

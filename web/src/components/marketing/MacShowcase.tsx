@@ -32,7 +32,13 @@ export function MacHeroStage({
   beforeLabel,
   afterLabel,
 }: MacHeroStageProps) {
+  const isLandscapeId = (id: string) =>
+    id === "translate-brochure" || id === "powder_ko" || id === "coral" || id === "apc" || id === "shandong";
+
   const [activeTabId, setActiveTabId] = useState(tabs?.[0]?.id || item.id);
+  const [viewMode, setViewMode] = useState<"split" | "curtain">(() =>
+    isLandscapeId(tabs?.[0]?.id || item.id) ? "curtain" : "split"
+  );
   const [splitPct, setSplitPct] = useState(50);
   const [modalIdx, setModalIdx] = useState<number | null>(null);
   const c = getConsoleCopy(locale);
@@ -58,6 +64,7 @@ export function MacHeroStage({
                 aria-selected={active}
                 onClick={() => {
                   setActiveTabId(tab.id);
+                  setViewMode(isLandscapeId(tab.id) ? "curtain" : "split");
                   setSplitPct(50);
                 }}
                 className={`cursor-pointer rounded-full px-4 py-1.5 text-[13.5px] font-semibold transition ${
@@ -73,25 +80,33 @@ export function MacHeroStage({
         </div>
       )}
 
-      <div className="relative mx-auto max-w-[1060px] overflow-hidden rounded-[24px] border border-black/[0.08] bg-white text-left shadow-[0_24px_64px_rgba(0,0,0,0.08)]">
+      <div className="relative mx-auto max-w-[1080px] overflow-hidden rounded-[24px] border border-black/[0.08] bg-white text-left shadow-[0_24px_64px_rgba(0,0,0,0.08)]">
         {/* Top Stage Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#fafafa] px-4 py-2.5 text-[12.5px]">
           <div className="flex min-w-0 items-center gap-2 text-[#6e6e73]">
-            <i className="h-[7px] w-[7px] shrink-0 rounded-full bg-[#86868b]" />
-            <span className="truncate font-medium">
-              {beforeLabel} · {activeItem.title}
-            </span>
+            <i className="h-[7px] w-[7px] shrink-0 rounded-full bg-[#0071e3]" />
+            <span className="truncate font-semibold text-[#1d1d1f]">{activeItem.title}</span>
             {activeItem.langPair && (
-              <span className="hidden rounded-full bg-[#e8e8ed] px-2 py-0.5 text-[11px] font-semibold text-[#1d1d1f] sm:inline">
+              <span className="rounded-full bg-[#e8e8ed] px-2 py-0.5 text-[11px] font-semibold text-[#1d1d1f]">
                 {activeItem.langPair}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-3">
-            <span className="hidden items-center gap-1.5 font-medium text-[#0071e3] md:inline-flex">
-              <i className="h-[7px] w-[7px] rounded-full bg-[#0071e3]" />
-              {afterLabel}
-            </span>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-full bg-[#e8e8ed] p-0.5 text-[11.5px]">
+              {(["split", "curtain"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setViewMode(m)}
+                  className={`cursor-pointer rounded-full px-2.5 py-0.5 font-semibold transition ${
+                    viewMode === m ? "bg-white text-[#1d1d1f] shadow-xs" : "text-[#6e6e73]"
+                  }`}
+                >
+                  {m === "split" ? c.splitView : c.sliderView}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={openModalForActive}
@@ -103,58 +118,89 @@ export function MacHeroStage({
           </div>
         </div>
 
-        {/* Interactive Inline Curtain Slider */}
-        <div className="relative max-h-[560px] overflow-hidden bg-white select-none">
-          <img
-            src={activeItem.dstImg}
-            alt={`${activeItem.title} ${afterLabel}`}
-            draggable={false}
-            className="block h-auto w-full"
-          />
+        {/* Full-Page Zero-Crop Viewer */}
+        {viewMode === "split" ? (
           <div
-            className="pointer-events-none absolute inset-0 overflow-hidden"
-            style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+            onClick={openModalForActive}
+            className="grid cursor-pointer grid-cols-1 gap-4 bg-[#f5f5f7] p-4 sm:p-5 md:grid-cols-2"
           >
-            <img
-              src={activeItem.srcImg}
-              alt={`${activeItem.title} ${beforeLabel}`}
-              draggable={false}
-              className="block h-auto w-full"
-            />
-          </div>
-
-          <span className="pointer-events-none absolute left-3 top-3 rounded-full border border-black/10 bg-white/90 px-3 py-1 text-[11.5px] font-semibold text-[#1d1d1f] shadow-xs backdrop-blur-md">
-            {beforeLabel}
-          </span>
-          <span className="pointer-events-none absolute right-3 top-3 rounded-full border border-[#0071e3]/20 bg-white/90 px-3 py-1 text-[11.5px] font-semibold text-[#0071e3] shadow-xs backdrop-blur-md">
-            {afterLabel}
-          </span>
-
-          <div
-            className="pointer-events-none absolute inset-y-0 w-0.5 bg-[#0071e3] shadow-[0_0_12px_rgba(0,113,227,0.45)]"
-            style={{ left: `${splitPct}%` }}
-          >
-            <div className="absolute left-1/2 top-1/2 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#0071e3] text-white shadow-lg">
-              <MoveHorizontal className="h-4 w-4" />
+            <div className="flex flex-col items-center">
+              <div className="mb-2 flex w-full items-center justify-between px-1 text-[11.5px] font-semibold text-[#6e6e73]">
+                <span className="inline-flex items-center gap-1.5">
+                  <i className="h-2 w-2 rounded-full bg-[#86868b]" /> {beforeLabel}
+                </span>
+              </div>
+              <img
+                src={activeItem.srcImg}
+                alt={`${activeItem.title} ${beforeLabel}`}
+                draggable={false}
+                className="max-h-[600px] w-auto max-w-full rounded-xl border border-black/[0.07] bg-white object-contain shadow-[0_8px_28px_rgba(0,0,0,0.08)]"
+              />
+            </div>
+            <div className="flex flex-col items-center">
+              <div className="mb-2 flex w-full items-center justify-between px-1 text-[11.5px] font-semibold text-[#0071e3]">
+                <span className="inline-flex items-center gap-1.5">
+                  <i className="h-2 w-2 rounded-full bg-[#0071e3]" /> {afterLabel}
+                </span>
+              </div>
+              <img
+                src={activeItem.dstImg}
+                alt={`${activeItem.title} ${afterLabel}`}
+                draggable={false}
+                className="max-h-[600px] w-auto max-w-full rounded-xl border border-[#0071e3]/20 bg-white object-contain shadow-[0_8px_28px_rgba(0,113,227,0.10)]"
+              />
             </div>
           </div>
+        ) : (
+          <div className="flex flex-col items-center bg-[#f5f5f7] p-4 sm:p-5">
+            <div className="relative inline-block overflow-hidden rounded-xl border border-black/[0.08] bg-white shadow-[0_12px_36px_rgba(0,0,0,0.10)] select-none">
+              <img
+                src={activeItem.dstImg}
+                alt={`${activeItem.title} ${afterLabel}`}
+                draggable={false}
+                className="block max-h-[600px] w-auto max-w-full"
+              />
+              <div
+                className="pointer-events-none absolute inset-0 overflow-hidden"
+                style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+              >
+                <img
+                  src={activeItem.srcImg}
+                  alt={`${activeItem.title} ${beforeLabel}`}
+                  draggable={false}
+                  className="block h-full w-full"
+                />
+              </div>
 
-          <input
-            type="range"
-            min={5}
-            max={95}
-            value={splitPct}
-            aria-label={cro.inlineHint}
-            onChange={(e) => setSplitPct(Number(e.target.value))}
-            className="absolute inset-0 z-10 h-full w-full cursor-ew-resize opacity-0"
-          />
+              <span className="pointer-events-none absolute left-3 top-3 rounded-full border border-black/10 bg-white/92 px-3 py-1 text-[11.5px] font-semibold text-[#1d1d1f] shadow-xs backdrop-blur-md">
+                {beforeLabel}
+              </span>
+              <span className="pointer-events-none absolute right-3 top-3 rounded-full border border-[#0071e3]/20 bg-white/92 px-3 py-1 text-[11.5px] font-semibold text-[#0071e3] shadow-xs backdrop-blur-md">
+                {afterLabel}
+              </span>
 
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-24 items-end justify-center bg-gradient-to-b from-white/0 via-white/80 to-white pb-4">
-            <span className="rounded-full bg-[#1d1d1f]/85 px-4 py-1.5 text-[12px] font-medium text-white shadow-md backdrop-blur-md">
-              {cro.inlineHint}
-            </span>
+              <div
+                className="pointer-events-none absolute inset-y-0 w-0.5 bg-[#0071e3] shadow-[0_0_12px_rgba(0,113,227,0.45)]"
+                style={{ left: `${splitPct}%` }}
+              >
+                <div className="absolute left-1/2 top-1/2 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#0071e3] text-white shadow-lg">
+                  <MoveHorizontal className="h-4 w-4" />
+                </div>
+              </div>
+
+              <input
+                type="range"
+                min={5}
+                max={95}
+                value={splitPct}
+                aria-label={cro.inlineHint}
+                onChange={(e) => setSplitPct(Number(e.target.value))}
+                className="absolute inset-0 z-10 h-full w-full cursor-ew-resize opacity-0"
+              />
+            </div>
+            <span className="mt-3 text-[12px] font-medium text-[#6e6e73]">{cro.inlineHint}</span>
           </div>
-        </div>
+        )}
       </div>
 
       <ComparisonModal

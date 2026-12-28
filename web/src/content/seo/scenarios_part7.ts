@@ -8,6 +8,17 @@ export const SCENARIOS_PART7: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
+        id: "sds_tech",
+        srcImg: "/seo/translate-sds/sds_zh_src.webp",
+        dstImg: "/seo/translate-sds/sds_zh_dst.webp",
+        label: {
+          en: "SGS Industrial Compliance & Technical Manual · Red Seal & QR (EN → ZH)",
+          zh: "SGS 工业安全技术说明书 · 红章与二维码无损（英 → 中）",
+          ja: "SGS 工業技術・安全データシート・印影＆QR保護（英 → 中）",
+          de: "SGS Technisches Sicherheitsdatenblatt · Siegel & QR (EN → ZH)",
+        },
+      },
+      {
         id: "apc",
         srcImg: "/seo/translate-technical-manual/apc_zh_src.webp",
         dstImg: "/seo/translate-technical-manual/apc_zh_dst.webp",
