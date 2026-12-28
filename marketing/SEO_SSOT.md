@@ -1,100 +1,94 @@
-# FidelPDF SEO 唯一事实标准（Single Source of Truth · V5.0 严格溯源版）
+# FidelPDF SEO 唯一事实标准（Single Source of Truth · V5.1 实测锁盘版）
 
-> **生效日期**：2026-12-28 ｜ **数据纪律**：**零拍脑袋、零混用竞品通用页总流量、每一行数据必须可溯源到 `marketing/data/` 原始导出文件或实测截图。**
-> **权威声明**：本文为全仓库唯一有效的 SEO 规划、词库与建页标准。历史草稿（旧 100 页 / 旧 60 页）已归档至 [marketing/archive/](file:///d:/personal-project/fidelPDF/marketing/archive/)。
-
----
-
-## 一、数据可信度铁律（为什么推出 V5.0）
-
-复核原始 CSV 后，我们发现旧版 V3/V4 文档存在 **2 处严重数据污染**，V5.0 起永久禁止：
-1. **严禁把 Ahrefs「竞品通用大页整页 Traffic」当成单个长尾词流量**：如 `iLovePDF` 通用页的 `34K` / `3,400` 是其靠几百个大词汇总出来的总流量，不能归因给 `traducir pdf sin perder formato`（原始 GKP 仅 `500` 且 **YoY `-90%`**）或 `große pdf übersetzen`（原始 GKP 仅 `50`）。
-2. **强制区分三类独立指标**（严禁混写进同一列）：
-   - **GKP 月搜档 & YoY & CPC**：100% 来自 `marketing/data/Keyword Stats*.csv`（注意：GKP 免费档为 10 倍区间，`50`=10–100，`500`=100–1K，`5,000`=1K–10K；汇率统一按 `1 USD = 32 TWD` 换算）。
-   - **Ahrefs 词级 KD & SERP 对手形态**：必须记录前 5 名是 **「专页」** 还是 **「大厂通用 `/translate-pdf` 页」**、最低 `DR / Domains`。
-   - **专页可参考月流**：**仅当**前排存在垂直专页（非通用大页）时才记录其 `Traffic`，否则标为 `通用页不可折算`；尚未留存原始截图/导出的 Ahrefs 项一律标 `⏳ 待复核`。
+> **生效日期**：2026-12-28 ｜ **数据底座**：100% 实测溯源——[marketing/data/Keyword Stats*.csv](file:///d:/personal-project/fidelPDF/marketing/data/)（130 个非零 GKP 词）+ [marketing/data/ahrefs_verified.csv](file:///d:/personal-project/fidelPDF/marketing/data/ahrefs_verified.csv)（**13 个决胜词完整 SERP URL 级验真**）。
+> **权威声明**：本文为全仓库唯一有效的 SEO 规划、词库、页数口径与施工顺序。历史旧稿（100 页 / 60 页）已归档至 [marketing/archive/](file:///d:/personal-project/fidelPDF/marketing/archive/)。
 
 ---
 
-## 二、唯一页数口径（现网代码 vs 分期目标）
+## 一、数据纪律与 5 步判词铁律（永久禁止水分）
+
+1. **只认垂直专页 `Traffic`，严禁采信通用大页总流量**：实测已铁证 `ilovepdf.com/es/traducir-pdf`（34K/490 词）、`canva.com/features/pdf-translator/`（5.3K/254 词）均为全站汇总流量，归因给单个长尾词会虚高 **100～750 倍**（如 `es.smartcat.com/translate-large-pdf/` 精准 #2 仅 **45/月**）。
+2. **任何新增候选词入库前必须过 5 步验真**：① 顶部有无 `AI Overview`；② 前 4 名 URL 是专页还是通用页；③ 最低 `DR` 与 `Domains`（识破法语 `KD 6` 巨头清场的假低 KD）；④ 专页 `Traffic` 与 `Keywords` 梯度；⑤ 商业意图是否匹配 PDF 工具付费（剔除 `menu translation` 游客拍照 App 意图）。
+
+---
+
+## 二、唯一页数口径与实测战略定调
 
 | 阶段 | 范围定义 | 母题数 | 语种数 | 场景落地页 | 当前状态 |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **Phase 1（现网基线）** | 8 个垂直文档母题 × 现网 4 语（`en/zh/ja/de`） | 8 | 4 | **32 页**（含首页/工作台共 40 本地化页） | ✅ 已上线（Next.js `45/45` SSG） |
-| **Phase 2A（数据复核后扩痛点）** | 按 Ahrefs 复核结果，从候选痛点池按 ROI 挑 Top 3～4 上线 × 4 语 | 11～12 | 4 | **44～48 页** | ⏳ **待 8 词 Ahrefs 精准复核后锁序** |
-| **Phase 2B（蓝海语种放量）** | 按复核结果决定 `fr / ko / es` 先后顺序，扩至 7 语 | 11～12 (+特例) | 7 | **77～85 页** | 📅 依 Phase 2A 复核数据拍板 |
-| **Phase 3（冻结区）** | 英文通用语种对（`spanish/german/chinese to english`）与竞品横评 | 冻结 | — | 不计入当前盘子 | ❄️ 须全站 `DR ≥ 25` 后评估 |
+| **Phase 2A（立刻开工 · 最高 ROI）** | 精修现网 6 个实测真金矿页 + 新增 **`/translate-large-pdf`** 与 **`/translate-scanned-document`**（主力打 `/de/`）× 4 语 | 10 | 4 | **40 页** | 🔜 **第一优先施工** |
+| **Phase 2B（英文高客单垂直扩池）** | 复制 `RushTranslate/Bluente/Scholaro` 已验证的 KD 0 垂直专页模式，经 5 步验真后补 8～12 个英文高客单垂直母题（`transcript`/`contract`/`user-manual`/`annual-report`/`ebook` 等） | 18～22 | 4 | **72～88 页** | 📅 逐词 Ahrefs 验真后批量扩 |
+| **Phase 2C（增量小语种）** | 按需开 `/ko/`（韩语 0 链稳健）与 `/es/`（长尾补充）；**取消**为通用词抢开 `/fr/` | 按需 | 5～6 | 视 ROI 扩展 | 📅 放英文高客单盘之后 |
+| **Phase 3（冻结区）** | 英文通用语种对（KD 21–36 巨头垄断）与竞品横评 | 冻结 | — | 不计入当前盘子 | ❄️ 全站 `DR ≥ 25` 后评估 |
 
 ---
 
-## 三、原始 GKP 实测总表（100% 源自 `marketing/data/`，零编造）
+## 三、13 个 Ahrefs 实测词全盘天梯（100% 剔除通用页水分）
 
-### A. 现网已上线 8 个垂直母题（源码：`web/src/content/seo/index.ts`）
+### A. 已上线 8 个垂直母题（源码：`web/src/content/seo/index.ts`）
 
-| 商业位 | 现网 Slug | 核心检索词（GKP 原始原词） | GKP 月搜档 | YoY | CPC (USD) | CSV 来源 | Ahrefs KD / SERP 状态 |
-| :-: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Hero #1** | `/translate-brochure` | `brochure translation` / `catalog translation` | **500** / **500** | `0%` | \$0.64–\$7.91 | `22_09_26` | 旧录 KD 0（专页参考 103）`⏳ 待留档` |
-| **Hero #2** | `/translate-technical-manual` | `technical manual translation` / `user manual` | **500** / **500** | **`+900%`** / `0%` | **\$0.31–\$36.32** | `22_07_20` | 旧录 KD 1（专页 102–381）`⏳ 待留档` |
-| **Hero #3** | `/translate-bank-statement-pdf` | `translate bank statement` | **500** | `0%` | **\$2.35–\$8.85** | `22_09_26` | 旧录 KD 0（专页参考 92）`⏳ 待留档` |
-| **Hero #4** | `/translate-diploma` | `diploma translation` / `transcript translation` | **500** / **500** | `0%` / **`+900%`** | **\$0.44–\$7.67** | `22_09_26` | 旧录 KD 0（专页参考 456）`⏳ 待留档` |
-| **已上线** | `/translate-legal-document` | `translate legal documents` / `legal translation` | **5,000** / **5,000** | `0%` | **\$1.15–\$11.84** | `22_09_26` | **🔥 GKP 5,000 真大词** `⏳ 复核 #4` |
-| **已上线** | `/translate-medical-record` | `translate medical records` / `medical translation` | **50** / **5,000** | `0%` | **\$2.63–\$18.57** | `22_09_26` | 旧录 KD 0（专页参考 224）`⏳ 待留档` |
-| **已上线** | `/translate-sds` | `sds translation` / `msds` / `safety data sheet` | **500** × 3 | **`+900%`** | **\$2.38–\$45.02** | `22_09_26` | 旧录 KD 0（低流超高客单）`⏳ 待留档` |
-| **已上线** | `/translate-research-paper` | `research paper translation` / `academic translation` | **500** / **5,000** | `0%` | \$0.11–\$2.35 | `22_07_20` | 学术订阅复购盘 `⏳ 待复核` |
+| 评级 | 现网 Slug | 核心实测词 | GKP 月搜档 (YoY) | CPC (USD) | Ahrefs KD | AI 摘要 | **真实专页月流**（URL 级验真） | 实测门槛与优化要点 |
+| :-: | :--- | :--- | :---: | :---: | :-: | :-: | :---: | :--- |
+| **🔥 S0** | `/translate-legal-document` | `translate legal documents` | **5,000** (`0%`) | **\$1.15–\$11.84** | **6** | **无** | **767～989 / 月** | #1 仅 **7 链**，#5 Smallpdf AI 进前 5；**H1/Title 打准复数 + 对比 \$24.95/页** |
+| **🔥 S0** | `/translate-diploma` | `diploma translation` | **500** (`0%`) | **\$1.67–\$7.67** | **0** | **无** | **84～459 / 月** | #1 仅 **3 链**，DR 34 排 #3，AI 页排 #4；同步覆 `transcript`（+900%） |
+| **✅ S1** | `/translate-technical-manual` | `technical manual translation` | **500** (`+900%`) | **\$0.31–\$36.32** | **1** | 有 | **37～102**（宽词 **381**） | #2 仅 **1 链**，**首页 0 家 AI 工具**；超高 B2B 客单（Hero #2） |
+| **✅ S1** | `/translate-medical-record` | `medical record translation` | **50** / 5,000 | **\$2.63–\$18.57** | **0** | **无** | **39～224 / 月** | **DR 24 (0 链) 排 #4、DR 33 (2 链) 排 #2**；SI 单位保护 + 24h 粉碎 |
+| **✅ S1** | `/translate-brochure` | `brochure translation` | **500** (`0%`) | \$0.64–\$7.91 | **0** | 有 | **46～103 / 月** | 前 5 全 **0～1 链**，**首页 0 家 AI 工具**；合 `catalog` 词簇 + Hero #1 门面 |
+| **✅ S1** | `/translate-bank-statement-pdf` | `bank statement translation` | **500** (`0%`) | **\$2.35–\$8.85** | **0** | 有 | **16～92 / 月** | 前 5 全 **0～1 链**，AI 工具排 #3/#6；**前 9 URL 均无 `-pdf`，后期配 `/translate-bank-statement` 301** |
+| **B1** | `/translate-sds` | `sds translation` | **500** (`+900%`) | **\$2.38–\$45.02** | 0* | — | 低流超高客单 | B2B 合规超高价长尾，页脚图译出 + 红章无损 |
+| **B2** | `/translate-research-paper` | `research paper translation` | **500** (`0%`) | \$0.11–\$2.35 | 待核 | — | 学术订阅盘 | 吃双栏论文/公式复购订阅 |
 
-### B. 候选新母题池（按原始 GKP 硬数据重排，严禁凭空臆测）
+### B. 痛点与多语种候选词（5 步实测分级：留 2、缓 3、砍 2）
 
-| 候选 Slug | 核心检索词（GKP 原始原词） | GKP 月搜档 | YoY | CPC (USD) | CSV 来源 | 复核结论 / 下一步 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| `/translate-scanned-document` | `translate scanned document`（英）<br>`how to translate scanned pdf`（英） | **5,000**<br>**500** | **`0%`**<br>`0%` | \$0.20–\$2.92<br>\$0.15–\$1.90 | `23_28_12` | **🔥 重点复核 #2**（注：`translate scanned pdf` YoY `-90%`，主攻 `scanned document`） |
-| `/translate-menu` | `menu translation`（英） | **5,000** | **`0%`** | \$0.38–\$1.80 | `22_13_13` | **🔥 重点复核 #3**（原始 GKP 达 5,000 且 `0%` 稳，必须确认前 5 对手强度） |
-| `/translate-large-pdf` | `translate large pdf`（英）<br>`translate pdf book`（英） | **500**<br>**500** | **`0%`**<br>`-90%` | \$0.54–\$3.02<br>\$0.34–\$2.37 | `23_28_12` | **🔥 重点复核 #1**（高客单大文件刚需，复核 DR 0 专页实时排名与流量） |
-| ~~`/translate-pdf-keep-layout`~~ | `translate pdf keep formatting` / `preserve layout` | **50** / **50** | `0%` | \$0.25–\$3.88 | `23_28_12` | ⬇️ **降级（不单独建 Top 3）**：英文/德文/日文保排版长句 GKP 均仅 50，改为副词融入首页与其他痛点页 |
-
----
-
-## 四、非英语 5 国原始 GKP 实测表（剔除通用页流量幻觉）
-
-> **注意**：下表 GKP 数字 100% 来自 [Keyword Stats 2026-12-27 at 23_28_12.csv](file:///d:/personal-project/fidelPDF/marketing/data/Keyword%20Stats%202026-12-27%20at%2023_28_12.csv)。此前旧文档里写的西语 `34K`、德语 `3,400` 均为前排竞品通用大页汇总流量，**已彻底清除，严禁作为单页流量预期**。
-
-| 语种 | 状态 | 原始 GKP 关键词 | GKP 月搜档 | YoY | CPC (USD) | Ahrefs 复核状态 | 真实评估 |
-| :---: | :---: | :--- | :---: | :---: | :---: | :--- | :--- |
-| **法语 `/fr/`** | 📅 待扩 | `traduire pdf anglais français`<br>`traduire un pdf scanné` | **5,000**<br>50 | **`0%`**<br>`0%` | \$0.11–\$0.90<br>\$0.48–\$1.44 | **🔥 重点复核 #5**（France） | **非英语唯一实测 5,000 档大词**，需确认前 5 是否专页可打 |
-| **德语 `/de/`** | ✅ 已上线 | `gescannte pdf übersetzen`<br>`große pdf übersetzen`<br>`pdf übersetzen layout beibehalten` | **500**<br>50<br>50 | **`0%`**<br>`0%`<br>`0%` | \$0.68–\$2.81<br>\$1.38–\$4.17<br>\$0.46–\$1.97 | **🔥 重点复核 #6**（Germany） | 德语主力词是 **`gescannte`（500 档）**，不是 `große`（仅 50 档） |
-| **韩语 `/ko/`** | 📅 待扩 | `대용량 pdf 번역`<br>`pdf 번역 사이트`<br>`스캔 pdf 번역` | **500**<br>**500**<br>50 | **`0%`**<br>`0%`<br>`0%` | \$0.39–\$1.13<br>\$0.27–\$0.80<br>\$0.43–\$1.11 | **🔥 重点复核 #7**（South Korea） | 双 500 档稳健词，需核实 KD 0 与前排小站真实流量 |
-| **西语 `/es/`** | 📅 待扩 | `traducir pdf grande`<br>`traducir pdf escaneado`<br>`traducir pdf de ingles a espanol`<br>~~`traducir pdf sin perder formato`~~ | **500**<br>**500**<br>**500**<br>500 | **`0%`**<br>**`0%`**<br>`0%`<br>**`-90%`** | \$0.15–\$1.06<br>\$0.14–\$0.90<br>\$0.12–\$0.78<br>\$0.16–\$0.82 | **🔥 重点复核 #8**（Spain/MX） | 主力词应是 `grande` / `escaneado`；**`sin perder formato` 跌 `-90%` 降级** |
-| **日语 `/ja/`** | ✅ 已上线 | `pdf 翻訳 レイアウト そのまま`<br>`スキャン pdf 翻訳` | 50<br>50 | `0%`<br>`0%` | \$0.99–\$3.86<br>\$0.47–\$2.50 | **⏳ 缺高频短词 GKP** | 上次词太长导致仅 50 档，须先补测 5 个日语短词再定盘 |
+| 决策 | 关键词（国家） | GKP 档 (YoY) | CPC (USD) | KD | AI 摘要 | **真实专页月流** | 实测真相（源自 `ahrefs_verified.csv`） |
+| :-: | :--- | :---: | :---: | :-: | :-: | :---: | :--- |
+| **🔥 必建 #1** | `translate large pdf` (US) | **500** (`0%`) | \$0.54–\$3.02 | **5** | 有 | **18**(#4) ~ **1,000**(#3 DR 0) | **DR 0 / UR 0 / 2 链** 直接踩掉 DR 73 排 #3；覆盖 30+ 词簇冲前 3（**新建 `/translate-large-pdf`**） |
+| **✅ 顺手建 #2** | `gescannte pdf übersetzen` (DE) | **500** (`0%`) | \$0.68–\$2.81 | **1** | 有 | **75～131 / 月** | 前 4 **0 在线工具**（0–2 链博客/视频）；现网已有 `/de/`，低成本建 `/de/translate-scanned-document` |
+| **⏸️ 推后** | `대용량 pdf 번역` (KR) | **500** (`0%`) | \$0.39–\$1.13 | **0** | 有 | **30～36**（评测 190） | 0–1 链稳进前 4，但纯工具单页偏薄，放 Phase 2C 开 `/ko/` 时做 |
+| **⏸️ 推后** | `traducir pdf grande` (ES) | **500** (`0%`) | \$0.15–\$1.06 | **6** | 有 | **仅 45 / 月**（#2 专页） | 34K/2.3K 铁证为 iLovePDF/Smallpdf 通用页汇总，单页仅 45/月且低价 |
+| **⏸️ 仅引流** | `translate scanned document` (US) | **5,000** (`0%`) | \$0.20–\$2.92 | **24** | 无 | **~130 / 月**（#2 Reddit） | Canva(44链)+iLovePDF(60链) 夹击，DR 0 不硬刚；改为去 #2 Reddit 帖自然引流 |
+| **❌ 砍掉** | `menu translation` (US) | **5,000** (`0%`) | \$0.38–\$1.80 | **6** | 无 | **13**（B2B）~ **88**（569链） | 游客手机拍照 App 意图错位 + B2B 排版仅 13/月 |
+| **❌ 砍掉** | `traduire pdf anglais français` (FR) | **5,000** (`0%`) | \$0.11–\$0.90 | **6** | 有 | **无专页存活** | **假低 KD 陷阱**：AI Overview + iLovePDF + Google 翻译 + Canva 全清场 |
 
 ---
 
-## 五、红线与已证伪清单（严禁回流）
+## 四、剔除水分后的真实商业账本（冲 \$3,000/月 怎么算）
 
-1. **英文通用语种对（DR < 25 严禁碰）**：`translate spanish/german/french/chinese/arabic pdf to english`（虽 GKP 5,000，但被 Canva/Adobe/iLovePDF/Smallpdf 通用页垄断，待全站 `DR ≥ 25` 后再评估）。
-2. **政府身份证件与强公证章覆写（合规风控红线）**：`drivers license`、`birth/marriage/divorce certificate`、`passport`、`apostille` —— 触碰伪造证件风控且移民局强制人工公证签章，**全站文案与 SEO 页一律禁做**。
-3. **药监强制人工招标词（伪高 CPC）**：`medical device`（\$56.57）、`ifu`（\$33.09）、`pharmaceutical`（\$15.91）、`clinical trial`（\$12.27）—— 实为人工合规外包招标。
-4. **语义错位 / 官网霸屏 / 下行泛词**：`financial statement translation`（外币折算，PwC 霸屏）、`patent translation`（EPO/WIPO 霸屏）、泛词 `translate pdf`（GKP 500K 但 YoY **`-90%`**，CPC \$0.02–\$0.97）。
-5. **命名铁律**：垂直文档主词 H1 与新 Slug **不乱加 `pdf` 后缀**（实测加后缀搜量骤降；功能痛点词如 `translate large pdf` 为自然搜法除外）。
+| 流量盘 | 对应页面 | 保守预估月流（冲进前 3） | 转化率 | 混合客单 / ARPU | 预估月收入 |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **第一盘（已验真 7 个英文核心页）** | `legal`(500–900) + `large-pdf`(300–1,000) + `diploma`(150–450) + `manual`(100–350) + `medical`(80–220) + `brochure+catalog`(80–180) + `bank-statement`(50–90) | **1,260～3,190 / 月** | 2.5%～4.0% | **\$25～\$35**（对标 \$24.95/页人工与百页大包） | **\$800～\$3,500 / 月** |
+| **第二盘（Phase 2B 英文垂直扩池）** | 复制同款 0～4 链高客单模板，经 5 步验真后新增 8～12 个垂直文档页（如 `transcript`/`contract`/`user-manual`/`annual-report`/`ebook`/`datasheet` 等） | **+1,500～3,000 / 月** | 2.5%～3.5% | \$22～\$30 | **+\$900～\$2,800 / 月** |
+| **第三盘（德/日/中/韩增量盘）** | Next.js 一套代码同步产出 `/de/`、`/ja/`、`/zh/` 及后期 `/ko/`（单页 50～150/月积少成多） | **+800～2,000 / 月** | 2.0%～2.5% | \$20 | **+\$320～\$1,000 / 月** |
+| **合计稳健盘** | — | **3,560～8,190 / 月** | — | — | **\$2,020～\$7,300 / 月** |
 
----
-
-## 六、技术架构、运维后台与防 Thin Content 铁律
-
-- **唯一渲染架构**：`Next.js App Router`（[web/src/app/[locale]/[slug]/page.tsx](file:///d:/personal-project/fidelPDF/web/src/app/%5Blocale%5D/%5Bslug%5D/page.tsx)）全量 **SSG / ISR 静态直出**；内容读取统一走 [web/src/lib/contentStore.ts](file:///d:/personal-project/fidelPDF/web/src/lib/contentStore.ts)，未来运维后台（`/admin`）更新内容后仅调用 [api/ops/revalidate](file:///d:/personal-project/fidelPDF/web/src/app/api/ops/revalidate/route.ts) 触发 ISR 重建，**严禁改回纯客户端渲染**。旧 `marketing/seo/` 静态目录已退役。
-- **单页防 Thin Content 5 件套**：① 首屏 1 次点击直传 + 免登录前 3 页快启预览；② 零裁切整页真对比图（逐张肉眼验收零重影/零漏译/红章二维码无损）；③ 痛点对照表（`VsComparisonSection`）；④ 3 步工作流与 24h 粉碎信任条；⑤ 6+ 专属 FAQ 与 `FAQPage` JSON-LD + 规范 `hreflang` 互指。
-- **路由兼容**：英文无前缀（`/`），其余语种带前缀（`/zh/`、`/ja/`、`/de/`）；上线生产域名时为 `/translate-bank-statement` 配置对 `/translate-bank-statement-pdf` 的 `301` 跳转。
+> **核心战略结论**：冲 \$3,000/月 **不靠虚无缥缈的西/法小语种大词**，而是靠 **「英文高客单 0～7 链垂直文档矩阵（每页吃 100～989 精准高价流）+ `translate large pdf`（DR 0 吃千流）」** 稳扎稳打，再由 Next.js 多语种自动收割德/日/韩增量！
 
 ---
 
-## 七、精准锁盘所需最小复核数据（完成后永久写入 `marketing/data/ahrefs_verified.csv`）
+## 五、永久红线与排雷清单（严禁回流）
 
-> 在拿到下列 2 组精准一手数据前，**不对 6–9 个月收入做虚高估算**；拿到后 10 分钟内即可锁定全站唯一、100% 精准的建页与扩语种顺序：
->
-> 1. **Ahrefs 免费 KD 检查器（https://ahrefs.com/keyword-difficulty）8 个决胜词截图/前 5 行**：
->    - 英文（`United States`）：`translate large pdf`、`translate scanned document`、`menu translation`、`translate legal documents`
->    - 非英语（切对应国）：`traduire pdf anglais français`（France）、`gescannte pdf übersetzen`（Germany）、`대용량 pdf 번역`（South Korea）、`traducir pdf grande`（Spain / Mexico）
->    - **记录要求**：`KD` + 前 5 名的 **完整 URL（区分专页 vs 通用页）** + `DR` + `Domains` + `Traffic` + `Keywords`。
-> 2. **GKP 补测 12 个短头词（所有地区 + 所有语言，导出 1 份 CSV 放进 `marketing/data/`）**：
->    - 日语：`pdf 翻訳 そのまま`、`pdf 翻訳 日本語`、`英語 pdf 翻訳`、`論文 pdf 翻訳`、`pdf 翻訳 無料`
->    - 德语：`pdf übersetzen deutsch`、`pdf dokument übersetzen`、`englische pdf übersetzen`
->    - 法语：`traduire un pdf`、`traduire pdf en français`
->    - 西语：`traducir pdf`、`traducir pdf de inglés a español`
+1. **英文通用语种对（KD 21～36，DR < 25 禁碰）**：`translate spanish/german/french/chinese/arabic pdf to english` 被 Canva / Adobe / iLovePDF / Smallpdf 通用页通吃。
+2. **政府身份证件与强公证章覆写（合规风控红线）**：`drivers license`、`birth/marriage/divorce certificate`、`passport`、`apostille` —— 触碰伪造证件风控且移民局强制人工公证签章，**全站禁做**。
+3. **药监人工合规招标词（伪高 CPC）**：`medical device`（\$56.57）、`ifu`（\$33.09）、`pharmaceutical`、`clinical trial`。
+4. **已实测淘汰词**：`menu translation`（游客拍照 App 意图）、`traduire pdf anglais français`（法语假低 KD 巨头清场）、`traducir pdf sin perder formato`（YoY `-90%`）、`translate pdf keep formatting`（GKP 仅 50，改为副词融入不单建页）、泛词 `translate pdf`（YoY `-90%` / \$0.02）。
+5. **URL 命名铁律**：垂直文档主词 URL 与 H1 **不乱加 `-pdf` 后缀**（如 `bank statement` 前 9 名全为 `bank-statement`；功能痛点词 `translate-large-pdf` 除外）。
+
+---
+
+## 六、技术架构与防 Thin Content 铁律
+
+- **唯一渲染架构**：`Next.js App Router`（[web/src/app/[locale]/[slug]/page.tsx](file:///d:/personal-project/fidelPDF/web/src/app/%5Blocale%5D/%5Bslug%5D/page.tsx)）全量 **SSG / ISR 静态直出**；数据经 [web/src/lib/contentStore.ts](file:///d:/personal-project/fidelPDF/web/src/lib/contentStore.ts) 读取，未来运维后台（`/admin`）仅调 [api/ops/revalidate](file:///d:/personal-project/fidelPDF/web/src/app/api/ops/revalidate/route.ts) 触发按需重生成（零伤害 SEO）。旧 `marketing/seo/` 静态目录已退役。
+- **单页防薄页 5 件套**：① 首屏 1 次点击直传 + 免登录前 3 页快启预览；② 零裁切整页真对比图（逐张验收零重影/零漏译/红章二维码无损）；③ 痛点对照表（`VsComparisonSection`，英文垂直页明确对比人工 **\$24.95/页** 耗时 24h vs FidelPDF 秒级保版式 + 活画布微调）；④ 3 步流程 + 24h 粉碎信任条；⑤ 6+ 专属 FAQ（覆盖 20–50 个长尾词变体）+ `FAQPage` JSON-LD + `hreflang`。
+
+---
+
+## 七、最终确认的执行优先级（1 → 2 → 3 → 4）
+
+1. **🥇 第 1 步（立刻见效，半天）**：
+   - 新建 **`/translate-large-pdf`**（× 4 语，覆盖 `large / over 10mb / long / pdf book` 30+ 词簇，直打 DR 0 吃千流机会）；
+   - 新建 **`/translate-scanned-document`**（× 4 语，主力吃德语 `gescannte pdf übersetzen` KD 1 零在线工具蓝海）；
+   - 精修已上线 **`/translate-legal-document`**（H1/Title 打准复数 `Translate Legal Documents` + 对比 \$24.95/页人工机构）与 **`/translate-diploma`**（补齐 `transcript` +900% 变体）。
+2. **🥈 第 2 步（抢跑 Google 沙盒）**：带着 **40 页**（10 母题 × 4 语）上线正式域名、提 Google Search Console + `sitemap.xml`，并配置 `/translate-bank-statement` 的规范 URL / 301 重定向。
+3. **🥉 第 3 步（变现闭环）**：在 Google 沙盒爬坡期内完成 **账号登录 + 免费 3 页额度 / Stripe 支付退款 + 运维后台（`/admin`）**，同步去 `translate large pdf`（#2）与 `translate scanned document`（#2）的 Reddit 帖自然引流 + Product Hunt / AI 导航站拿首批 5～10 条高质量外链（跨过 3～7 链门槛！）。
+4. **4. 扩池放量（Phase 2B）**：继续按 5 步法验真扩充 **8～12 个英文 KD 0 高客单垂直文档页**（并补测日语 5 个高频短词 GKP），把月流稳步推过 3,500～8,000（\$3,000+/月）。
