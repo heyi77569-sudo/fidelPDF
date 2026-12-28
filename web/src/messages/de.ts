@@ -32,7 +32,7 @@ export const deMessages: SiteMessages = {
       { title: "Live-Canvas für die letzten 5%", desc: "Kein starrer Black-Box-Export: Textboxen ziehen, Schriftgröße feinjustieren, Absätze neu übersetzen oder Original einblenden." },
       { title: "Scans, Pfade & 19 Sprachen", desc: "Meistert gescannte Belege, Canva/Figma-Pfade ohne Doppeltext-Geister, Arabisch-RTL und CJK-Typografie." },
     ],
-    scenariosTitle: "Echte PDF-Benchmarks aus 8 Branchen",
+    scenariosTitle: "Echte PDF-Benchmarks aus 10 Branchen",
     scenariosSub: "Alle Beispiele sind unbearbeitete Original-Ausgaben der FidelPDF-Engine zum direkten Vergleich.",
     viewCase: "Echte Beispiele ansehen →",
     faqTitle: "Häufig gestellte Fragen",

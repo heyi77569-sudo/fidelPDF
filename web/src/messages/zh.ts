@@ -32,7 +32,7 @@ export const zhMessages: SiteMessages = {
       { title: "译后活画布实时微调", desc: "告别黑盒死文件。直接拖拽译文框、调整字号、局部加粗变色、单块 AI 重译或按住空格透视原稿。" },
       { title: "扫描件、转曲字与 19 语种", desc: "攻克旧纸扫描件、Canva/Figma 轮廓重影、阿拉伯语 RTL 镜像与中日韩排版。" },
     ],
-    scenariosTitle: "8 大真实高难场景 · 零修饰实测对比",
+    scenariosTitle: "10 大真实高难场景 · 零修饰实测对比",
     scenariosSub: "以下全部样卷均由 FidelPDF 引擎直接导出，点进任意场景可左右拖动逐像素对比。",
     viewCase: "查看真实对比样卷 →",
     faqTitle: "常见问题",

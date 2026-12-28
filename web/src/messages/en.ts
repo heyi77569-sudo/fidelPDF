@@ -32,7 +32,7 @@ export const enMessages: SiteMessages = {
       { title: "Live Editable Canvas", desc: "Never get stuck with a black-box export. Drag boxes, adjust font sizes, retranslate a single paragraph, or peek the original." },
       { title: "Scans, Outlines & 19 Languages", desc: "Handles scanned documents, Canva/Figma outlined glyphs, RTL Arabic, and CJK typography with zero double-text ghosts." },
     ],
-    scenariosTitle: "Real-world PDF benchmarks across 8 scenarios",
+    scenariosTitle: "Real-world PDF benchmarks across 10 scenarios",
     scenariosSub: "Every page below shows real untouched before-and-after outputs produced by the FidelPDF engine.",
     viewCase: "Explore real samples →",
     faqTitle: "Frequently asked questions",

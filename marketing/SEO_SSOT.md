@@ -17,7 +17,7 @@
 | 阶段 | 范围定义 | 母题数 | 语种数 | 场景落地页 | 当前状态 |
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **Phase 1（现网基线）** | 8 个垂直文档母题 × 现网 4 语（`en/zh/ja/de`） | 8 | 4 | **32 页**（含首页/工作台共 40 本地化页） | ✅ 已上线（Next.js `45/45` SSG） |
-| **Phase 2A（立刻开工 · 最高 ROI）** | 精修现网 6 个实测真金矿页 + 新增 **`/translate-large-pdf`** 与 **`/translate-scanned-document`**（主力打 `/de/`）× 4 语 | 10 | 4 | **40 页** | 🔜 **第一优先施工** |
+| **Phase 2A（已完成 · 最高 ROI）** | 精修现网王牌页（`/translate-legal-document`、`/translate-diploma`）+ 新增 **`/translate-large-pdf`** 与 **`/translate-scanned-document`** × 4 语 | 10 | 4 | **40 页**（含首页/工作台共 48 本地化页） | ✅ **已上线（Next.js 53/53 SSG）** |
 | **Phase 2B（英文高客单垂直扩池）** | 复制 `RushTranslate/Bluente/Scholaro` 已验证的 KD 0 垂直专页模式，经 5 步验真后补 8～12 个英文高客单垂直母题（`transcript`/`contract`/`user-manual`/`annual-report`/`ebook` 等） | 18～22 | 4 | **72～88 页** | 📅 逐词 Ahrefs 验真后批量扩 |
 | **Phase 2C（增量小语种）** | 按需开 `/ko/`（韩语 0 链稳健）与 `/es/`（长尾补充）；**取消**为通用词抢开 `/fr/` | 按需 | 5～6 | 视 ROI 扩展 | 📅 放英文高客单盘之后 |
 | **Phase 3（冻结区）** | 英文通用语种对（KD 21–36 巨头垄断）与竞品横评 | 冻结 | — | 不计入当前盘子 | ❄️ 全站 `DR ≥ 25` 后评估 |

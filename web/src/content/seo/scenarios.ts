@@ -15,6 +15,8 @@ export interface ScenarioLocalized {
   headline: string;
   subheadline: string;
   painPoints: string[];
+  supportedDocsHeading?: string;
+  supportedDocs?: string[];
   faqs: { q: string; a: string }[];
 }
 

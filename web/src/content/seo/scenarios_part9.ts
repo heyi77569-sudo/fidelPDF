@@ -1,0 +1,131 @@
+import type { ScenarioSpec } from "./scenarios";
+
+export const SCENARIOS_PART9: ScenarioSpec[] = [
+  {
+    slug: "translate-scanned-document",
+    preset: "contract_finance",
+    defaultTargetLang: { en: "en", zh: "zh", ja: "ja", de: "de" },
+    translateImagesDefault: true,
+    samples: [
+      {
+        id: "scanned_contract",
+        srcImg: "/seo/translate-legal-document/mexico_scjn_en_src.webp",
+        dstImg: "/seo/translate-legal-document/mexico_scjn_en_dst.webp",
+        label: {
+          en: "Scanned Legal Contract · OCR Inpainting & Blue Margin Signature (ES → EN)",
+          zh: "扫描版法律合同 · 高保真擦除重绘与蓝墨水边签保护（西 → 英）",
+          ja: "スキャン契約書・OCR修復＆青インク署名保護（西 → 英）",
+          de: "Gescannte PDF-Vertragsseite · OCR & blaue Signatur intakt (ES → EN)",
+        },
+      },
+      {
+        id: "scanned_bank",
+        srcImg: "/seo/translate-bank-statement-pdf/ccb_src.webp",
+        dstImg: "/seo/translate-bank-statement-pdf/ccb_dst.webp",
+        label: {
+          en: "Scanned Bank Statement · Red Official Stamp & 30-Row Grid (ZH → EN)",
+          zh: "带红章银行流水扫描件 · 公章顶层无损回盖（中 → 英）",
+          ja: "赤印影付き銀行明細スキャン・印章最前面復元（中 → 英）",
+          de: "Gescannter Kontoauszug · Rotes Siegel & Tabelle exakt (ZH → EN)",
+        },
+      },
+    ],
+    copy: {
+      en: {
+        title: "Translate Scanned PDF & Image Documents",
+        metaTitle: "Translate Scanned PDF & Document Online · Keep Layout, Stamps & Signatures",
+        metaDescription: "Translate scanned PDF files and photo documents with OCR while preserving tables, red official stamps, handwritten signatures, and background paper texture.",
+        badge: "SCANNED PDF & OCR",
+        headline: "Translate scanned PDFs with intact tables, stamps, and handwritten signatures.",
+        subheadline: "Unlike plain OCR text dumpers, FidelPDF reconstructs the cleaned background, preserves red seals and ink signatures on top, and lets you fine-tune every text box on a live canvas.",
+        painPoints: [
+          "Auto-straightens skewed phone photos and preserves anti-forgery paper grain instead of pasting ugly white patches.",
+          "Extracts red company stamps and seam seals onto a protected top layer and locks handwritten signatures.",
+          "Rebuilds borderless tables, multi-column layouts, and embedded image callouts cleanly in seconds.",
+        ],
+        supportedDocsHeading: "Scanned PDFs & Photo Documents Supported",
+        supportedDocs: [
+          "Scanned Contracts & Signed PDFs",
+          "Stamped Bank Statements",
+          "Scanned Diplomas & Transcripts",
+          "Scanned Medical Lab Reports",
+          "Phone-Photographed Documents",
+          "Image-Only / Non-Selectable PDFs",
+          "Red-Seal Inspection Reports",
+          "Multi-Page Scanned Manuals",
+        ],
+        faqs: [
+          { q: "How do I translate a scanned PDF where I cannot select or copy the text?", a: "Upload the image-only PDF directly. FidelPDF automatically detects scanned pages, runs layout-aware OCR, inpaints only the original ink strokes, and writes crisp vector translated text back in place." },
+          { q: "Will red stamps or handwritten signatures on my scanned PDF be erased?", a: "No. Red circular and seam seals are extracted and composited back on top of the translated text, while handwritten signatures stay locked untouched." },
+          { q: "Does it work on slightly skewed or shadowed phone photos of documents?", a: "Yes. Built-in perspective deskew and subtle background matching keep clean scans crisp and straighten photographed pages automatically." },
+        ],
+      },
+      zh: {
+        title: "扫描件 PDF 与图片文档保版式翻译",
+        metaTitle: "扫描件 PDF 在线翻译 · 高精度 OCR、保留表格红章与手写签名",
+        metaDescription: "针对无法复制文字的图片型/扫描版 PDF 与手机拍照件，智能擦除原文字笔画、顶层无损回盖红章骑缝章、锁定手写签名，输出高清矢量可编辑译文 PDF。",
+        badge: "扫描件 · 视觉 OCR",
+        headline: "扫描版与拍照 PDF 像素级保版式翻译，红章签名零损伤、底纹不贴白块。",
+        subheadline: "自动识别不可选中文字的扫描页，精准提取红章与骑缝章顶层回盖、锁定手写签名，告别传统 OCR 导出纯文本或贴满白框的灾难排版。",
+        painPoints: [
+          "按笔画局部修复纸面底纹与防伪暗纹，拒绝在灰底/彩底扫描件上贴突兀纯白方块。",
+          "自动分离红色公章与骑缝章并在导出时回盖顶层，蓝黑手写签名全自动锁定不误译。",
+          "精准还原无竖线扫描表格与多栏排版，支持译后活画布拖拽微调。",
+        ],
+        supportedDocsHeading: "常见扫描件与图片 PDF 翻译场景",
+        supportedDocs: ["带红章扫描合同", "银行盖章流水扫描件", "留学成绩单与学位证扫描件", "医院化验单与病历扫描件", "手机拍照合同与单据", "不可复制文字的图片型 PDF", "SGS 检测报告与检验单"],
+        faqs: [
+          { q: "扫描件 PDF 里的文字无法选中复制，能直接保排版翻译吗？", a: "可以。上传后引擎自动识别扫描页并进入视觉 OCR + 底图修复通道，直接输出清晰可检索的保版式译文 PDF。" },
+          { q: "扫描件上盖在文字上的红章和手写签字会被抹掉吗？", a: "不会。红章与骑缝章会自动提取并回盖在译文最顶层，手写签名自动锁定原图不改动。" },
+        ],
+      },
+      ja: {
+        title: "スキャン PDF・画像 PDF 翻訳（OCR レイアウト保持）",
+        metaTitle: "スキャン PDF をレイアウトそのまま翻訳｜OCR・公印・手書き署名を完全保護",
+        metaDescription: "テキスト選択できないスキャン PDF や写真 PDF を高精度 OCR でレイアウト維持翻訳。朱肉印影・割印・手書き署名・表組みを崩さず復元。",
+        badge: "スキャン PDF · OCR",
+        headline: "スキャン・画像 PDF を表組み・朱肉印影・手書き署名そのまま翻訳。",
+        subheadline: "テキスト抽出だけの OCR とは異なり、元の紙面を自然に修復し、公印を最前面レイヤーに保持したまま鮮明なベクター訳文を書き戻します。",
+        painPoints: [
+          "紙面の質感や背景色を保ちながら文字ストロークだけを自然に消去・再描画。",
+          "朱肉印影・割印を最前面レイヤーで保護し、手書き署名を自動ロック。",
+          "罫線のないスキャン表やスマホ撮影の傾きも自動で補正・整列。",
+        ],
+        supportedDocsHeading: "対応するスキャン PDF・画像文書",
+        supportedDocs: ["押印済みスキャン契約書", "銀行取引明細スキャン", "成績証明書・卒業証書スキャン", "診断書・検査結果スキャン", "スマホ撮影ドキュメント", "テキスト選択不可の画像 PDF"],
+        faqs: [
+          { q: "文字を選択できないスキャン PDF でもレイアウトを保てますか？", a: "はい。自動的に OCR と背景修復を実行し、元の位置・サイズに合わせて鮮明な訳文を配置します。" },
+          { q: "契約書の印鑑や手書きサインは消えませんか？", a: "消えません。印影は別レイヤーで保護し、手書きサインは翻訳対象外としてそのまま残します。" },
+        ],
+      },
+      de: {
+        title: "Gescannte PDF übersetzen (Online OCR & Layout-Erhalt)",
+        metaTitle: "Gescannte PDF übersetzen · Online OCR mit intaktem Layout, Stempeln & Signaturen",
+        metaDescription: "Gescannte PDF-Dokumente und abfotografierte Dateien direkt online übersetzen — Tabellen, rote Stempel, handschriftliche Unterschriften und Hintergrund bleiben exakt erhalten.",
+        badge: "GESCANNTE PDF · OCR",
+        headline: "Gescannte PDF direkt online übersetzen — Tabellen, Stempel & Unterschriften intakt.",
+        subheadline: "Statt unformatiertem OCR-Rohtext rekonstruiert FidelPDF den Papierhintergrund sauber, schützt rote Siegel sowie handschriftliche Signaturen und liefert eine gestochen scharfe Übersetzung.",
+        painPoints: [
+          "Erkennt Bild-PDFs automatisch, begradigt schiefe Scans und vermeidet hässliche weiße Textkästen.",
+          "Bewahrt rote Firmen- und Behördensiegel auf der obersten Ebene und sperrt handschriftliche Unterschriften.",
+          "Rekonstruiert mehrspaltige Layouts und Tabellen ohne Rahmen — inkl. Live-Canvas zur Nachbearbeitung.",
+        ],
+        supportedDocsHeading: "Welche gescannten PDF-Dokumente Sie direkt übersetzen können",
+        supportedDocs: [
+          "Gescannte Verträge & Unterschriften",
+          "Gescannte Kontoauszüge mit Stempel",
+          "Zeugnisse, Diplome & Urkunden",
+          "Arztbriefe & Laborbefunde (Scan)",
+          "Abfotografierte Dokumente (Smartphone)",
+          "Nicht durchsuchbare Bild-PDFs",
+          "Prüfberichte & Zertifikate mit Siegel",
+        ],
+        faqs: [
+          { q: "Wie kann ich eine gescannte PDF übersetzen, deren Text nicht markierbar ist?", a: "Laden Sie die gescannte PDF einfach direkt hoch — ohne Vorarbeit. FidelPDF erkennt Bildseiten automatisch per OCR, bereinigt den Hintergrund und setzt die Übersetzung exakt ins Originallayout." },
+          { q: "Werden Stempel und handschriftliche Unterschriften in gescannten PDFs überschrieben?", a: "Nein. Handschriftliche Signaturen werden automatisch gesperrt und rote Stempel sauber über dem übersetzten Text erhalten." },
+          { q: "Funktioniert das auch für mehrseitige Scans über 10 MB?", a: "Ja, bis 200 MB direkt im Browser. Die ersten 3 Seiten erscheinen dank Fast-Start innerhalb weniger Sekunden zur kostenlosen Prüfung." },
+        ],
+      },
+    },
+  },
+];

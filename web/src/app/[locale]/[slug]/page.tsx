@@ -185,6 +185,26 @@ export default async function ScenarioSeoPage({
         <VsComparisonSection locale={locale} />
         <WorkflowStepsSection locale={locale} />
 
+        {copy.supportedDocs && copy.supportedDocs.length > 0 && (
+          <section className="bg-[#f5f5f7] py-16">
+            <div className="mx-auto max-w-[980px] px-6 text-center">
+              <h2 className="mb-6 text-[clamp(22px,3vw,32px)] font-bold tracking-[-0.025em] text-[#1d1d1f]">
+                {copy.supportedDocsHeading || copy.title}
+              </h2>
+              <div className="flex flex-wrap justify-center gap-2.5">
+                {copy.supportedDocs.map((docName) => (
+                  <span
+                    key={docName}
+                    className="rounded-full border border-black/[0.08] bg-white px-4 py-2 text-[14px] font-medium text-[#1d1d1f] shadow-[0_2px_10px_rgba(0,0,0,0.03)]"
+                  >
+                    {docName}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* Expanded Accordion FAQ (Scenario + Universal CRO) */}
         <section id="faq" className="bg-white py-20">
           <div className="mx-auto max-w-[780px] px-6">

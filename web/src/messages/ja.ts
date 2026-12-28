@@ -32,7 +32,7 @@ export const jaMessages: SiteMessages = {
       { title: "ライブキャンバスで最後の5%を調整", desc: "ブラックボックス出力は不要。ドラッグ移動・フォントサイズ変更・部分再翻訳・スペースキーでの原本透視に対応。" },
       { title: "スキャン・アウトライン文字・19言語", desc: "スキャン文書や Figma/Canva のアウトライン化文字の二重残像を除去。日本語・アラビア語 RTL にも完全対応。" },
     ],
-    scenariosTitle: "8分野の実文書ベンチマーク比較",
+    scenariosTitle: "10分野の実文書ベンチマーク比較",
     scenariosSub: "すべて FidelPDF エンジンから無加工で出力した実例です。スライダーで原本と1:1比較できます。",
     viewCase: "実例サンプルを見る →",
     faqTitle: "よくある質問",

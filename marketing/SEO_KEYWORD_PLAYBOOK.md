@@ -122,3 +122,31 @@ Google Keyword Planner 给的是 10 倍宽区间和广告竞争，**不能直接
 > **可落地的月收入 = 财务倒推够大的低 KD 矩阵（痛点 + 垂直 × 多语种） × 真实差异化单页（零裁切真对比图 + 免登录前 3 页快启试译 + 专属 FAQ） × 规范 `hreflang`/内链 × 持续积累真实好外链**
 
 当前基于本手册完整跑通并对齐现网 Next.js 架构的唯一 SEO 事实标准，见 [SEO_SSOT.md](./SEO_SSOT.md)。
+
+---
+
+## 七、2026-12-28 实战复盘新增：30 秒 Ahrefs 5 步防骗验真法 & 单页吃 50 词实操
+
+> 来自 13 词真实 Ahrefs URL 级复核（[ahrefs_verified.csv](./data/ahrefs_verified.csv)）的血泪教训——**只看 KD 与 Traffic 数字极易踩坑（最高虚高 755 倍）**，必须逐条按以下 5 步核验：
+
+### 1. 30 秒看穿 Ahrefs 免费表的 5 步法
+1. **看第 1 名有没有 `AI Overview`**：无 AI 摘要（如 `translate legal documents`、`diploma translation`、`medical record translation`）自然点击率高 1.5～2 倍；有 AI 摘要时，只有“需要上传文件的工具刚需词”才值得继续看。
+2. **看前 4 名 URL 是「垂直专页」还是「通用大页」（防 755 倍水分！）**：
+   - ✅ 只有专页（如 `rushtranslate.com/documents/diploma`、`es.smartcat.com/translate-large-pdf/`）的 `Traffic` 才≈本词群真实月流；
+   - ❌ 凡见大厂通用页（如 `ilovepdf.com/es/traducir-pdf` 的 `34K`/490 词、`canva.com/features/pdf-translator/` 的 `5.3K`/254 词），其 `Traffic` 是几百个大词汇总数，**一律按 0 价值剔除**（实测西语精准专页 #2 仅 **45/月**，并非 34K！）。
+3. **看 `Domains` + 最低 `DR`，识破“假低 KD”**：
+   - 真蓝海：`Domains 0～7` 且前 4 有中小站（如 `pdf-translate.com` DR 0/2 链排 #3、`immitranslate` DR 33/2 链排 #2）；
+   - 假低 KD：法语 `traduire pdf anglais français` 虽标 `KD 6`，但前 4 全是 AI Overview + iLovePDF (DR 83) + Google 翻译 (DR 100) + Canva (DR 93) 清场，0 小站存活，直接砍掉。
+4. **看 `#1 → #3 → #4` 悬崖梯度，按三档诚实算账**：
+   - 严禁把全员登顶 #1 的流量当保守预测（如 `diploma` #1=459、#3=84、#4=35），必须用 **#2～#3 实测均值 × 真实入口客单（\$9.9）** 核算商业模型，优先布局可月度续费的 B2B 高频场景。
+5. **核查商业意图（防错位词）**：
+   - 如 `menu translation` 虽然 GKP 5,000、KD 6，但 #3 是 Google Play 游客拍照扫菜单 App、#4 真正的 B2B 排版软件仅 **13/月**，直接淘汰。
+
+### 2. Ahrefs 的 `Keywords` 列是什么？如何让 1 页吃下 40～60 个扩展词？
+- **辟谣**：Ahrefs 里的 `Keywords`（如 56 词）**不是** HTML 的 `<meta name="keywords">`（Google 2009 年起已彻底忽略该标签），而是**同一网页在 Google 前 100 名同时排上的所有真实用户搜索词总数**。
+- **真正有效的 5 个可见布局位**（自然覆盖词簇，严禁无脑堆砌 Keyword Stuffing）：
+  1. **`<title>` & `<h1>`**：主词 + 1～2 个高价值扩展词（如 `Translate Legal Documents PDF — Contracts, NDAs & Agreements`）；
+  2. **`<h2>` / `<h3>` 小标题**：把次级痛点/场景词写成清晰模块标题；
+  3. **正文「支持文件清单」**：把具体长尾文件类型（如 `Sales Contracts`、`NDAs`、`Lease Agreements`、`Power of Attorney`、`Affidavits`）自然列出；
+  4. **专属 FAQ + `FAQPage` JSON-LD**：专门覆盖长尾问句（如 *"How to translate a 50-page legal PDF without breaking clause numbering?"*）；
+  5. **对比样张 `alt` 文本 & 站内内链锚文本**：用准确描述自然带出扩展词。

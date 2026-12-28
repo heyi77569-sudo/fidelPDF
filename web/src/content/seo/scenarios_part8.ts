@@ -1,0 +1,126 @@
+import type { ScenarioSpec } from "./scenarios";
+
+export const SCENARIOS_PART8: ScenarioSpec[] = [
+  {
+    slug: "translate-large-pdf",
+    preset: "general",
+    defaultTargetLang: { en: "en", zh: "zh", ja: "ja", de: "de" },
+    translateImagesDefault: false,
+    samples: [
+      {
+        id: "large_report",
+        srcImg: "/seo/translate-brochure/google_p6_src.webp",
+        dstImg: "/seo/translate-brochure/google_p6_dst.webp",
+        label: {
+          en: "Multi-Page Impact Report · Charts, Callouts & Tables (EN → ZH)",
+          zh: "长篇年度报告 · 图表卡片与多页数据排版（英 → 中）",
+          ja: "長編レポート・グラフカードと複数ページ構成（英 → 中）",
+          de: "Mehrseitiger Bericht · Diagramme & Kartenlayout (EN → ZH)",
+        },
+      },
+      {
+        id: "large_manual",
+        srcImg: "/seo/translate-technical-manual/cwdz_p2_src.webp",
+        dstImg: "/seo/translate-technical-manual/cwdz_p2_dst.webp",
+        label: {
+          en: "Long Technical Specification Manual · Consistent Terminology (EN → ZH)",
+          zh: "多页工业技术说明书 · 全书术语一致与斜线表头（英 → 中）",
+          ja: "長編技術仕様書・全ページ用語統一と仕様表（英 → 中）",
+          de: "Umfangreiches Handbuch · Einheitliche Fachterminologie (EN → ZH)",
+        },
+      },
+    ],
+    copy: {
+      en: {
+        title: "Translate Large PDF Files (Over 10MB & 100+ Pages)",
+        metaTitle: "Translate Large PDF Files Over 10MB · No 5MB Limit, Keep Layout Intact",
+        metaDescription: "Translate large PDF files over 10MB, long manuals, reports, and PDF books up to 200MB without DeepL 5MB or Google Translate 10MB limits. First 3 pages preview in seconds.",
+        badge: "LARGE PDF · UP TO 200MB",
+        headline: "Translate large PDF files over 10MB without splitting pages or breaking layout.",
+        subheadline: "Skip Google Translate's 10MB cap and DeepL's 5MB limit. Fast-Start previews your first 3 pages in seconds while keeping book-wide terminology, cross-page tables, and bookmarks intact.",
+        painPoints: [
+          "Uploads large PDFs up to 200MB and hundreds of pages directly — no manual PDF splitting or re-merging.",
+          "Two-phase Fast-Start renders your first 3 pages in seconds while the rest parses in the background.",
+          "Preserves bookmarks, cross-page continuation tables, and consistent glossary terms from page 1 to page 300.",
+        ],
+        supportedDocsHeading: "Large PDF Documents You Can Translate Without File-Size Caps",
+        supportedDocs: [
+          "PDF Files Over 10MB & 50MB",
+          "100–300 Page Product Manuals",
+          "PDF Books & Ebooks",
+          "Annual & ESG Impact Reports",
+          "Export Product Catalogs",
+          "Tender & RFP Proposals",
+          "Long Legal Contracts & Agreements",
+          "Academic Theses & Dissertations",
+          "Multi-Page Financial Statements",
+          "Scanned Archive PDFs",
+        ],
+        faqs: [
+          { q: "How do I translate a large PDF over 10MB that Google Translate rejects?", a: "Upload the full PDF directly to FidelPDF (up to 200MB). No splitting is required — Fast-Start previews your first 3 pages immediately while processing the remaining pages in the background." },
+          { q: "Why does DeepL fail on large PDF files over 5MB or 10MB?", a: "Standard web translators enforce strict 5MB–10MB upload caps and often break multi-column tables. FidelPDF handles up to 200MB PDFs with vector text write-back, bookmark preservation, and live canvas editing." },
+          { q: "Can I translate a long PDF book or 200-page manual with consistent terminology?", a: "Yes. FidelPDF pre-scans terms across the entire document, supports CSV glossary upload, and reconciles key terms across chapters so technical names never drift between pages." },
+          { q: "Can I translate specific page ranges first before translating the whole PDF?", a: "Yes. Enter any page range (such as 1-10 or 15-30) in the workbench, or let Fast-Start preview the first 3 pages free without sign-up." },
+        ],
+      },
+      zh: {
+        title: "大文件 PDF 翻译（突破 10MB 与百页限制）",
+        metaTitle: "超 10MB 大文件 PDF 翻译 · 无 5MB/10MB 限制、整本保版式与目录保留",
+        metaDescription: "突破 Google 翻译 10MB 与 DeepL 5MB 体积上限，直接上传最高 200MB、数百页长篇 PDF 手册、画册、标书与电子书。免登录前 3 页秒出预览，全书术语自动统一。",
+        badge: "大文件 · 最高 200MB",
+        headline: "超 10MB 大体积与百页 PDF 一键整本翻译，无需拆分文件、目录版式零错乱。",
+        subheadline: "告别 DeepL 5MB / Google 10MB 上传拒收限制。两阶段首屏快启让前 3 页数秒出图，后台持续解析全书，跨页续表、书签目录与全篇术语始终一致。",
+        painPoints: [
+          "单文件支持最高 200MB、数百页整本直传，彻底告别手工拆 PDF 再合并。",
+          "两阶段首屏快启：前 3 页数秒呈现真实保版预览，无需干等整本解析。",
+          "全书术语预扫与跨页续表表头继承，100% 保留原 PDF 书签目录结构。",
+        ],
+        supportedDocsHeading: "常见超 10MB 大体积 PDF 翻译场景",
+        supportedDocs: ["超 10MB / 50MB 高清画册", "百页设备操作手册", "外文 PDF 电子书与专著", "招投标书与方案书", "年度财务与 ESG 报告", "长篇跨境商业合同", "硕博学位论文", "多页高清扫描件"],
+        faqs: [
+          { q: "超过 10MB 的 PDF 被 Google 翻译和 DeepL 拒收怎么办？", a: "直接拖进 FidelPDF（支持最高 200MB），无需拆文件；首屏前 3 页数秒即可预览真实排版效果，后台自动续跑剩余页。" },
+          { q: "几百页的 PDF 翻译会前后术语不一致或丢目录吗？", a: "不会。引擎跨全书抽样构建术语表并做译后一致性巡检，导出时 100% 保留原 PDF 目录书签。" },
+          { q: "可以先只翻大文件里的某几页看看效果吗？", a: "可以。在工作台指定页码范围（如 1-5 或 12-20），且免登录直接预览前 3 页。" },
+        ],
+      },
+      ja: {
+        title: "大容量 PDF 翻訳（10MB超・数百ページ対応）",
+        metaTitle: "大容量・10MB以上の PDF をそのまま翻訳｜分割不要・レイアウトと目次を維持",
+        metaDescription: "DeepL の 5MB や Google 翻訳の 10MB 制限を超えた大容量 PDF（最大 200MB・数百ページ）を分割せず丸ごと翻訳。最初の 3 ページを数秒でプレビュー。",
+        badge: "大容量 PDF · 最大 200MB",
+        headline: "10MB 超の大容量・長編 PDF を分割せず一括翻訳。レイアウトも目次もそのまま。",
+        subheadline: "5MB/10MB の容量制限を突破。最初の 3 ページを数秒でプレビューしながらバックグラウンドで全ページを解析し、用語統一とブックマークを維持します。",
+        painPoints: [
+          "最大 200MB・数百ページの PDF を分割せずにそのままアップロード可能。",
+          "高速スタート設計により、最初の 3 ページを数秒で先行表示。",
+          "文書全体の用語統一、ページまたぎ表、しおり（目次）構造をそのまま維持。",
+        ],
+        supportedDocsHeading: "大容量 PDF 翻訳の主な対応文書",
+        supportedDocs: ["10MB/50MB超の高解像度カタログ", "100ページ以上の製品マニュアル", "洋書・PDF 書籍", "年次・ESG レポート", "入札提案書・仕様書", "長文契約書", "博士・修士論文"],
+        faqs: [
+          { q: "10MB を超える PDF を分割せずに翻訳できますか？", a: "はい、最大 200MB までそのままアップロードでき、最初の 3 ページは数秒でプレビュー確認できます。" },
+          { q: "長いマニュアルで専門用語がページごとに揺れませんか？", a: "全ページから用語を抽出して統一するほか、CSV 用語集のインポートにも対応しています。" },
+        ],
+      },
+      de: {
+        title: "Große PDF-Dateien übersetzen (über 10 MB & 100+ Seiten)",
+        metaTitle: "Große PDF über 10 MB übersetzen · Ohne 5-MB-Limit, Layout & Lesezeichen erhalten",
+        metaDescription: "Übersetzen Sie große PDF-Dateien über 10 MB, Handbücher, Kataloge und Bücher bis 200 MB ohne Aufteilen. Erste 3 Seiten in Sekunden als Vorschau.",
+        badge: "GROSSE PDF · BIS 200 MB",
+        headline: "Große PDF-Dateien über 10 MB komplett übersetzen — ohne Aufteilen, Layout exakt.",
+        subheadline: "Kein 5-MB-Limit wie bei DeepL und kein 10-MB-Limit wie bei Google. Fast-Start zeigt die ersten 3 Seiten in Sekunden und hält Terminologie sowie Lesezeichen über Hunderte Seiten konsistent.",
+        painPoints: [
+          "Direkt-Upload großer PDFs bis 200 MB und Hunderter Seiten ohne manuelles Aufteilen.",
+          "Fast-Start rendert die ersten 3 Seiten in Sekunden, während der Rest im Hintergrund läuft.",
+          "Erhält Lesezeichen, mehrseitige Tabellen und einheitliche Fachterminologie.",
+        ],
+        supportedDocsHeading: "Typische große PDF-Dokumente ohne Größenlimit",
+        supportedDocs: ["PDF-Dateien über 10 MB & 50 MB", "Technische Handbücher (100+ Seiten)", "PDF-Bücher & E-Books", "Geschäfts- & ESG-Berichte", "Produktkataloge", "Ausschreibungen & lange Verträge"],
+        faqs: [
+          { q: "Wie übersetze ich eine große PDF-Datei über 10 MB ohne sie zu teilen?", a: "Laden Sie die gesamte PDF (bis 200 MB) direkt hoch — Fast-Start zeigt sofort die ersten 3 Seiten als Layout-Vorschau." },
+          { q: "Bleiben Inhaltsverzeichnis und Lesezeichen bei langen PDFs erhalten?", a: "Ja, die bestehende PDF-Lesezeichenstruktur bleibt beim Export vollständig erhalten." },
+        ],
+      },
+    },
+  },
+];

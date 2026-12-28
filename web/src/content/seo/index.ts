@@ -5,6 +5,8 @@ import { SCENARIOS_PART4 } from "./scenarios_part4";
 import { SCENARIOS_PART5 } from "./scenarios_part5";
 import { SCENARIOS_PART6 } from "./scenarios_part6";
 import { SCENARIOS_PART7 } from "./scenarios_part7";
+import { SCENARIOS_PART8 } from "./scenarios_part8";
+import { SCENARIOS_PART9 } from "./scenarios_part9";
 
 export type ScenarioCategory = "all" | "brochure" | "manual" | "finance" | "certificate" | "legal_med";
 
@@ -16,6 +18,8 @@ const RAW_SCENARIOS: ScenarioSpec[] = [
   ...SCENARIOS_PART5,
   ...SCENARIOS_PART6,
   ...SCENARIOS_PART7,
+  ...SCENARIOS_PART8,
+  ...SCENARIOS_PART9,
 ];
 
 const PRIORITY_SLUGS = [
@@ -24,6 +28,8 @@ const PRIORITY_SLUGS = [
   "translate-bank-statement-pdf",
   "translate-diploma",
   "translate-legal-document",
+  "translate-large-pdf",
+  "translate-scanned-document",
   "translate-medical-record",
   "translate-sds",
   "translate-research-paper",
@@ -39,11 +45,13 @@ export const HERO_FEATURED_SLUGS = [
 export const SCENARIO_CATEGORY_MAP: Record<string, Exclude<ScenarioCategory, "all">> = {
   "translate-brochure": "brochure",
   "translate-technical-manual": "manual",
+  "translate-large-pdf": "manual",
   "translate-sds": "manual",
   "translate-bank-statement-pdf": "finance",
   "translate-diploma": "certificate",
   "translate-research-paper": "certificate",
   "translate-legal-document": "legal_med",
+  "translate-scanned-document": "legal_med",
   "translate-medical-record": "legal_med",
 };
 
