@@ -2352,6 +2352,39 @@ def _map_rotated_crop_bbox(
     ]
 
 
+def _is_embedded_red_seal_crop(crop: Image.Image, iw_pt: float, ih_pt: float) -> bool:
+    """Detect standalone circular/oval/square red official stamps inside compact embedded images."""
+    if max(iw_pt, ih_pt) > 220.0 or min(iw_pt, ih_pt) < 20.0:
+        return False
+    if max(iw_pt, ih_pt) / max(min(iw_pt, ih_pt), 1.0) > 2.2:
+        return False
+    arr = np.asarray(crop.convert("RGB"), dtype=np.float32)
+    if arr.size == 0:
+        return False
+    min_ch = np.min(arr, axis=2)
+    ink = min_ch < 215.0
+    n_ink = int(np.sum(ink))
+    if n_ink < 150:
+        return False
+    bg_frac = float(np.sum(min_ch >= 225.0)) / float(arr.shape[0] * arr.shape[1])
+    if bg_frac < 0.30:
+        return False
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    crimson = (r >= 135.0) & ((r - np.maximum(g, b)) >= 45.0) & ((r - g) >= 60.0)
+    red_ratio = float(np.sum(crimson & ink)) / float(n_ink)
+    return red_ratio >= 0.85
+
+
+def _overlaps_seal_region(bbox: list[float] | tuple[float, float, float, float], seal_boxes: list[list[float]]) -> bool:
+    if not seal_boxes:
+        return False
+    b = [float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])]
+    for sb in seal_boxes:
+        if bbox_ioa(b, sb) >= 0.40 or bbox_ioa(sb, b) >= 0.40:
+            return True
+    return False
+
+
 def extract_embedded_image_prose_blocks(
     pil_img: Image.Image,
     page_index: int,
@@ -2361,6 +2394,7 @@ def extract_embedded_image_prose_blocks(
     existing_blocks: list[BlockIR],
     start_block_idx: int = 1,
     allow_short_titles: bool = False,
+    visual_regions: Optional[list[Any]] = None,
 ) -> list[BlockIR]:
     """Extract translatable prose/callout paragraphs inside embedded raster boxes on native_vector pages."""
     if not image_blocks or _get_ocr_engine() is None or page_w <= 0 or page_h <= 0:
@@ -2368,6 +2402,11 @@ def extract_embedded_image_prose_blocks(
     img_w, img_h = pil_img.size
     sx, sy = float(img_w) / page_w, float(img_h) / page_h
     page_area = max(page_w * page_h, 1.0)
+    seal_boxes = [
+        [float(r.bbox[0]), float(r.bbox[1]), float(r.bbox[2]), float(r.bbox[3])]
+        for r in (visual_regions or [])
+        if getattr(r, "label", "") == "seal"
+    ]
     out: list[BlockIR] = []
     cur_idx = start_block_idx
 
@@ -2376,6 +2415,8 @@ def extract_embedded_image_prose_blocks(
         iw, ih = ix1 - ix0, iy1 - iy0
         img_area = iw * ih
         if iw < 110.0 or ih < 55.0 or img_area >= 0.55 * page_area:
+            continue
+        if _overlaps_seal_region(img_blk.bbox, seal_boxes):
             continue
 
         covered = 0.0
@@ -2398,6 +2439,8 @@ def extract_embedded_image_prose_blocks(
         ox, oy = px0 / sx, py0 / sy
         cw, ch = (px1 - px0) / sx, (py1 - py0) / sy
         crop = pil_img.crop((px0, py0, px1, py1))
+        if _is_embedded_red_seal_crop(crop, iw, ih):
+            continue
         cands = extract_ocr_blocks_from_pil(
             crop,
             page_index,
@@ -2448,6 +2491,8 @@ def extract_embedded_image_prose_blocks(
         for blk in best_kept:
             bx = _map_rotated_crop_bbox(blk.src_bbox, best_rot, cw, ch, ox, oy, ix0, iy0, ix1, iy1)
             if any(bbox_ioa(bx, eb.src_bbox) >= 0.30 for eb in existing_blocks):
+                continue
+            if _overlaps_seal_region(bx, seal_boxes):
                 continue
             blk.src_bbox = bx
             blk.layout_bbox = list(bx)

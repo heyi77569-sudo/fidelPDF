@@ -298,6 +298,7 @@ class FidelPDFEngine:
                                             blocks,
                                             start_block_idx=_next_block_idx(blocks),
                                             allow_short_titles=bool(translate_images),
+                                            visual_regions=vis_regions,
                                         )
                                         blocks.extend(ocr_extra)
                                     upgraded_to_ocr = False
