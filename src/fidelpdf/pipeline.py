@@ -171,58 +171,60 @@ def serialize_ir_for_ui(ir: IRDocument) -> dict[str, Any]:
     return ir.model_dump(exclude={"pages": {"__all__": {"blocks": {"__all__": _UI_BLOCK_EXCLUDE}}}})
 
 
+def _extract_pdf_info(source_ref_path: Path | str) -> dict[str, str]:
+    pdf_info: dict[str, str] = {}
+    try:
+        with pikepdf.open(source_ref_path) as info_pdf:
+            di = info_pdf.docinfo
+            if di:
+                for key in ("Title", "Subject", "Keywords", "Author"):
+                    val = di.get(f"/{key}")
+                    if val is not None:
+                        s = str(val).strip()
+                        if s:
+                            pdf_info[key] = s
+    except Exception:
+        pass
+    return pdf_info
+
+
 class FidelPDFEngine:
     """High-level orchestrator for Pass 0..9, incremental patch_ir, and multi-language export."""
 
-    def parse(
+    def parse_pages_subset(
         self,
-        input_pdf: Path | str,
-        workspace_dir: Path | str,
-        job_id: Optional[str] = None,
-        src_lang: str = "auto",
-        preset: str = "general",
-        pages_spec: Optional[str] = None,
-        custom_guard_patterns: Optional[list[str]] = None,
-        on_event: EventCallback = None,
-        use_vision_layout: Optional[bool] = None,
-        use_vision_ocr: Optional[bool] = None,
+        ws: JobWorkspace,
+        page_indices: list[int],
+        target_pages: Optional[set[int]],
+        *,
+        vision_on: bool,
+        ocr_on: bool,
         translate_images: Optional[bool] = None,
-    ) -> IRDocument:
-        jid = job_id or f"job_{uuid.uuid4().hex[:10]}"
-        ws = JobWorkspace(workspace_dir)
-        vision_on = (
-            use_vision_layout
-            if use_vision_layout is not None
-            else (os.getenv("FIDELPDF_VISION_LAYOUT", "1") != "0")
-        ) and vision_layout_available()
-        ocr_on = (
-            use_vision_ocr
-            if use_vision_ocr is not None
-            else (os.getenv("FIDELPDF_VISION_OCR", "1") != "0")
-        ) and vision_ocr_available()
-        if on_event:
-            on_event("stage_changed", {"stage": "pass0_gatekeeper"})
-        doc_preflight, outlines, page_count = run_pass0_gatekeeper(input_pdf, ws)
-        target_pages = parse_page_range(pages_spec, page_count)
-
-        if on_event:
-            on_event("stage_changed", {"stage": "pass1_to_4_parse"})
-
+        custom_guard_patterns: Optional[list[str]] = None,
+        chunked_execution: bool = False,
+        on_page_parsed: Optional[Callable[[int, bool], Any]] = None,
+    ) -> tuple[list[PageIR], int]:
+        """Parse a specific list of 0-based page indices (Pass 1..4) with per-page progress."""
         pages_ir: list[PageIR] = []
-        batch_size = 20 if doc_preflight.chunked_execution else page_count
+        ocr_count = 0
+        if not page_indices:
+            return pages_ir, 0
+        # Yield PDFIUM_LOCK every page when streaming progress so preview image renders never stall.
+        batch_size = 1 if on_page_parsed is not None else (20 if chunked_execution else len(page_indices))
         src_str = str(ws.source_ref_path)
 
-        for start in range(0, page_count, max(1, batch_size)):
-            end = min(page_count, start + max(1, batch_size))
+        for start in range(0, len(page_indices), max(1, batch_size)):
+            chunk = page_indices[start : start + max(1, batch_size)]
             with PDFIUM_LOCK:
                 with pikepdf.open(src_str) as pike_pdf:
                     pdfium_doc = pdfium.PdfDocument(src_str)
                     try:
-                        for idx in range(start, end):
+                        for idx in chunk:
                             in_range = target_pages is None or idx in target_pages
                             p_page = pdfium_doc[idx]
                             pil_img = None
                             vis_regions = None
+                            did_ocr = False
                             try:
                                 preflight, image_blocks, mbox, cbox, rot = preflight_page(
                                     idx, pike_pdf.pages[idx], p_page, in_page_range=in_range
@@ -286,6 +288,7 @@ class FidelPDFEngine:
                                             elif blk.src_bbox[0] >= ix1 - 1.5 and blk.layout_bbox[0] < ix1 + 2.0:
                                                 blk.layout_bbox[0] = round(min(blk.src_bbox[0], ix1 + 2.0), 2)
                                     if embed_ocr_on and pil_img is not None:
+                                        did_ocr = True
                                         ocr_extra = extract_embedded_image_prose_blocks(
                                             pil_img,
                                             idx,
@@ -457,6 +460,10 @@ class FidelPDFEngine:
                                         preflight=preflight,
                                         image_blocks=image_blocks,
                                     )
+                                if p_ir.preflight.route_channel == "ocr_inpainted":
+                                    did_ocr = True
+                                if did_ocr:
+                                    ocr_count += 1
                                 pages_ir.append(p_ir)
                             finally:
                                 # Release per-page raster references eagerly: a 500+ page scan job
@@ -466,8 +473,61 @@ class FidelPDFEngine:
                                 p_page.close()
                     finally:
                         pdfium_doc.close()
-            if doc_preflight.chunked_execution:
+            if on_page_parsed is not None:
+                for p_done in pages_ir[-len(chunk) :]:
+                    p_ocr = (
+                        p_done.preflight.route_channel == "ocr_inpainted"
+                        or any(b.source_layer in ("ocr_image", "ocr_outlined") for b in p_done.blocks)
+                    )
+                    on_page_parsed(p_done.page_index, p_ocr)
+            if chunked_execution:
                 gc.collect()
+        return pages_ir, ocr_count
+
+    def parse(
+        self,
+        input_pdf: Path | str,
+        workspace_dir: Path | str,
+        job_id: Optional[str] = None,
+        src_lang: str = "auto",
+        preset: str = "general",
+        pages_spec: Optional[str] = None,
+        custom_guard_patterns: Optional[list[str]] = None,
+        on_event: EventCallback = None,
+        use_vision_layout: Optional[bool] = None,
+        use_vision_ocr: Optional[bool] = None,
+        translate_images: Optional[bool] = None,
+    ) -> IRDocument:
+        jid = job_id or f"job_{uuid.uuid4().hex[:10]}"
+        ws = JobWorkspace(workspace_dir)
+        vision_on = (
+            use_vision_layout
+            if use_vision_layout is not None
+            else (os.getenv("FIDELPDF_VISION_LAYOUT", "1") != "0")
+        ) and vision_layout_available()
+        ocr_on = (
+            use_vision_ocr
+            if use_vision_ocr is not None
+            else (os.getenv("FIDELPDF_VISION_OCR", "1") != "0")
+        ) and vision_ocr_available()
+        if on_event:
+            on_event("stage_changed", {"stage": "pass0_gatekeeper"})
+        doc_preflight, outlines, page_count = run_pass0_gatekeeper(input_pdf, ws)
+        target_pages = parse_page_range(pages_spec, page_count)
+
+        if on_event:
+            on_event("stage_changed", {"stage": "pass1_to_4_parse"})
+
+        pages_ir, _ocr_cnt = self.parse_pages_subset(
+            ws,
+            list(range(page_count)),
+            target_pages,
+            vision_on=vision_on,
+            ocr_on=ocr_on,
+            translate_images=translate_images,
+            custom_guard_patterns=custom_guard_patterns,
+            chunked_execution=doc_preflight.chunked_execution,
+        )
 
         finalize_cross_page_layout(pages_ir)
         # Resolve the source language once, here, so it never reaches a prompt as "auto".
@@ -481,19 +541,7 @@ class FidelPDFEngine:
             on_event("stage_changed", {"stage": "pass5_clean_base"})
         run_pass5_clean_base(ws.source_ref_path, ws.shared_clean_base_path, pages_ir)
 
-        pdf_info: dict[str, str] = {}
-        try:
-            with pikepdf.open(ws.source_ref_path) as info_pdf:
-                di = info_pdf.docinfo
-                if di:
-                    for key in ("Title", "Subject", "Keywords", "Author"):
-                        val = di.get(f"/{key}")
-                        if val is not None:
-                            s = str(val).strip()
-                            if s:
-                                pdf_info[key] = s
-        except Exception:
-            pass
+        pdf_info = _extract_pdf_info(ws.source_ref_path)
 
         base_ir = IRDocument(
             schema_version="1.2",
@@ -528,13 +576,23 @@ class FidelPDFEngine:
         enable_tier4_shorten: Optional[bool] = None,
         tm_path: Optional[Path | str] = None,
         cache_mode: Optional[str] = None,
+        *,
+        ir_in: Optional[IRDocument] = None,
+        page_indices: Optional[set[int]] = None,
+        skip_prescan: bool = False,
+        run_post_finalize: bool = True,
+        save_ir: bool = True,
+        stats_in: Optional[CacheStats] = None,
     ) -> IRDocument:
         ws = JobWorkspace(workspace_dir)
-        base_ir = ws.load_base_ir()
-        ir = base_ir.derive_for_language(target_lang, user_glossary)
-        if on_ir_init:
-            on_ir_init(ir)
-        ws.save_lang_ir(target_lang, ir)
+        if ir_in is not None:
+            ir = ir_in
+        else:
+            base_ir = ws.load_base_ir()
+            ir = base_ir.derive_for_language(target_lang, user_glossary)
+            if on_ir_init:
+                on_ir_init(ir)
+            ws.save_lang_ir(target_lang, ir)
         if on_event:
             on_event("stage_changed", {"stage": "pass6_translate", "lang": target_lang})
 
@@ -545,7 +603,7 @@ class FidelPDFEngine:
         if eff_cache_mode not in ("reuse", "replay", "strict"):
             eff_cache_mode = "reuse"
         tm_store = TranslationMemoryStore(eff_tm_path) if eff_tm_path is not None else None
-        stats = CacheStats()
+        stats = stats_in if stats_in is not None else CacheStats()
 
         def _on_page(p_idx: int) -> None:
             typeset_page_with_layout(ir.pages[p_idx])
@@ -570,9 +628,13 @@ class FidelPDFEngine:
                 tm_store=tm_store,
                 cache_mode=eff_cache_mode,
                 stats=stats,
+                page_indices=page_indices,
+                skip_prescan=skip_prescan,
+                run_post_finalize=run_post_finalize,
             )
+            active_set = page_indices if page_indices is not None else {p.page_index for p in ir.pages}
             for p_idx, page in enumerate(ir.pages):
-                if p_idx not in typeset_done_pages:
+                if p_idx in active_set and p_idx not in typeset_done_pages:
                     typeset_page_with_layout(page)
 
             run_shorten = (
@@ -726,7 +788,8 @@ class FidelPDFEngine:
             if tm_store is not None:
                 tm_store.close()
 
-        ws.save_lang_ir(target_lang, ir)
+        if save_ir:
+            ws.save_lang_ir(target_lang, ir)
         return ir
 
     def translate_lang(

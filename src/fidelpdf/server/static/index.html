@@ -6,6 +6,7 @@
 <title>FidelPDF · 手术级 PDF 翻译工作台</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cpath d='M22 6h22a7.5 7.5 0 0 1 0 15H30v29.5a7.5 7.5 0 0 1-15 0V13a7 7 0 0 1 7-7Z' fill='%231877F2'/%3E%3Cpath d='M15 48.5C16.2 42.8 21.8 40 30 40v3.6c-7.4 0-12.5 2.2-15 6.4Z' fill='%230D5BD9'/%3E%3Cpath d='M15 48.5C15 35.5 20.8 27 30 27v13.5c-8.2 0-13.2 3.1-15 8Z' fill='%23FFD147'/%3E%3Cpath d='M30 27h14a6.75 6.75 0 0 1 0 13.5H30V27Z' fill='%230FB978'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="/static/canvas_tools.css" />
+<link rel="stylesheet" href="/static/workbench_ux.css" />
 <style>
 :root{
   --bg: #f5f5f7;
@@ -282,6 +283,7 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <label class="chk"><input type="checkbox" id="chkBoxes" />显示框线</label>
       <label class="chk" title="识别并翻译 PDF 嵌入图片/插画内的文字（耗时略增）"><input type="checkbox" id="chkTranslateImages" />翻译图片内文字</label>
       <label class="chk" title="改用浏览器 PDF.js 矢量重绘左栏原稿；默认关闭，使用与右侧一致的后端 PDFium 渲染，避免罕见东亚字体在左栏静默消失"><input type="checkbox" id="chkVectorLeft" />原稿矢量渲染</label>
+      <select id="uiLangSelect" onchange="window.WorkbenchUX && WorkbenchUX.setUiLang(this.value)" title="Interface Language"><option value="zh">中文</option><option value="en">EN</option><option value="ja">日本語</option><option value="de">DE</option></select>
     </div>
   </div>
 </header>
@@ -311,23 +313,33 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
       <span class="rs-text" id="rsText">正在准备翻译...</span>
       <span class="rs-pct" id="rsPct">进行中</span>
       <span class="rs-track"><i></i></span>
+      <button id="btnStageSteps" class="rs-steps-btn" onclick="window.WorkbenchUX && WorkbenchUX.toggleStepperPopover()">进度详情</button>
+    </div>
+    <div id="stepperPopover" aria-live="polite">
+      <div class="sp-head"><span id="spTitle">实时处理步骤</span><button class="rg-btn ghost" onclick="window.WorkbenchUX && WorkbenchUX.closeStepperPopover()">✕</button></div>
+      <div class="fp-stepper" id="stepperPopoverList"></div>
+    </div>
+    <div id="reviewGuideBar" aria-live="polite">
+      <span class="rg-badge"><span class="rg-dot"></span><span id="rgBadgeText"></span></span>
+      <span class="rg-cur" id="rgCurText"></span>
+      <span class="rg-nav">
+        <button class="rg-btn" onclick="window.WorkbenchUX && WorkbenchUX.jumpReview(-1)" title="上一处">←</button>
+        <span class="rg-idx" id="rgIdx">1 / 1</span>
+        <button class="rg-btn" onclick="window.WorkbenchUX && WorkbenchUX.jumpReview(1)" title="下一处">→</button>
+        <button id="rgBtnMark" class="rg-btn ok" onclick="window.WorkbenchUX && WorkbenchUX.markCurrentReviewed()">✓ 已阅</button>
+        <button id="rgBtnList" class="rg-btn" onclick="document.getElementById('btnWarn').click()">清单</button>
+        <button class="rg-btn ghost" onclick="window.WorkbenchUX && WorkbenchUX.dismissReviewBar()" title="隐藏引导条">✕</button>
+      </span>
     </div>
     <div id="rightLoadingOverlay" aria-live="polite">
       <div class="rl-card">
-        <div class="rl-visual" aria-hidden="true">
-          <span class="rl-line"></span>
-          <span class="rl-line"></span>
-          <span class="rl-line"></span>
-          <div class="rl-grid"><span></span><span></span></div>
-          <div class="rl-scan"></div>
-        </div>
-        <div class="rl-title" id="rlTitle">正在抽取版面结构与模版</div>
-        <div class="rl-sub" id="rlSub">识别段落、表格结构与原版字体坐标...</div>
-        <div class="rl-steps" id="rlSteps">
-          <div class="rl-step active" data-step="extract"><span class="st-ic"></span><span>版面与模版抽取</span></div>
-          <div class="rl-step" data-step="cleanbase"><span class="st-ic"></span><span>无损底板剥离</span></div>
-          <div class="rl-step" data-step="translate"><span class="st-ic"></span><span>术语抽取与语义翻译</span></div>
-          <div class="rl-step" data-step="render"><span class="st-ic"></span><span>高精度排版渲染</span></div>
+        <div class="rl-title" id="rlTitle">正在高精度解析与翻译</div>
+        <div class="rl-sub" id="rlSub">识别版式结构、抽取术语并保留原图与印章</div>
+        <div class="rl-steps fp-stepper" id="rlSteps">
+          <div class="rl-step active" data-step="extract"><span class="st-ic"></span><span>解析版式</span></div>
+          <div class="rl-step" data-step="cleanbase"><span class="st-ic"></span><span>重绘底板</span></div>
+          <div class="rl-step" data-step="translate"><span class="st-ic"></span><span>AI 翻译</span></div>
+          <div class="rl-step" data-step="render"><span class="st-ic"></span><span>生成保版式 PDF</span></div>
         </div>
         <div class="rl-bar"><i></i></div>
       </div>
@@ -349,7 +361,8 @@ header{position:relative;z-index:40;flex:none;border-bottom:1px solid var(--line
 </main>
 
 <div id="warnPanel">
-  <h3><span>排版与翻译预警清单</span><button class="secondary" onclick="document.getElementById('warnPanel').classList.remove('open')">关闭</button></h3>
+  <h3><span>排版与翻译待检清单</span><button class="secondary" onclick="document.getElementById('warnPanel').classList.remove('open')">关闭</button></h3>
+  <div class="rv-filters" id="rvFilters"></div>
   <div id="warnList"></div>
 </div>
 <div id="glossaryDrawer">
@@ -1354,6 +1367,7 @@ function drawPageOverlay(p) {
 
 function updateWarnBadge() {
   if (!irDoc) return;
+  if (window.WorkbenchUX) { WorkbenchUX.refreshReviewUI(); return; }
   let warns = 0;
   for (const p of irDoc.pages) {
     if (p.page_bypass_original) continue;
@@ -1932,6 +1946,7 @@ function collectWarns() {
 }
 
 function renderWarnList() {
+  if (window.WorkbenchUX) { WorkbenchUX.renderReviewDrawer(); return; }
   const box = document.getElementById("warnList");
   box.innerHTML = "";
   const groups = collectWarns();
@@ -2247,11 +2262,14 @@ document.getElementById("btnStart").onclick = async () => {
   fd.append("preset", document.getElementById("preset").value);
   fd.append("pages", document.getElementById("pagesSpec").value);
   fd.append("translate_images", document.getElementById("chkTranslateImages").checked ? "true" : "false");
+  fd.append("async_parse", "true");
+  fd.append("fast_first_pages", "3");
   document.getElementById("btnExport").disabled = true;
   document.getElementById("btnStart").disabled = true;
   setProgress(0, 1);
-  startRightParseAnimation();
-  setStatus("正在剥离底板并解析...", "live");
+  if (window.WorkbenchUX) WorkbenchUX.startPipeline(false, 1, false);
+  else startRightParseAnimation();
+  setStatus("正在上传并初始化文档...", "live");
   try {
     const res = await fetch("/api/v1/jobs", { method: "POST", body: fd });
     const job = await res.json();
@@ -2269,21 +2287,27 @@ document.getElementById("btnStart").onclick = async () => {
     computeViewScale(pagesMetaCache);
     buildPageContainers(pagesMetaCache, leftBody, "left", "source");
     buildPageContainers(pagesMetaCache, rightBody, "right", rightImageVariant());
-    markRightPagesTranslating("正在初始化翻译...");
-    setRightStageBar(job.reused_base ? "已命中底板缓存 · 正在启动翻译..." : "底板就绪 · 正在抽取术语与启动翻译...", `0 / ${job.page_count} 页`);
-    irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
-    drawAllOverlays();
-    if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
+    markRightPagesTranslating("排队处理中...");
+    if (window.WorkbenchUX) WorkbenchUX.startPipeline(!!job.fast_start, job.page_count, !!job.reused_base);
     setProgress(0, job.page_count);
     rememberJob();
     document.getElementById("btnSwitchLang").style.display = "inline-flex";
     setStatus(
-      job.reused_base
-        ? `已命中历史底板缓存（跳过剥离，${job.page_count} 页），正在启动翻译...`
-        : `底板就绪 (${job.page_count} 页)，正在启动翻译...`,
+      job.fast_start
+        ? `共 ${job.page_count} 页 · 首屏前 3 页快启中...`
+        : (job.reused_base ? `已命中底板缓存（${job.page_count} 页），正在翻译...` : `正在解析并翻译（${job.page_count} 页）...`),
       "live"
     );
-    subscribeJobEvents(jobId, dstLang, job.page_count);
+    const pendingPages = new Map();
+    subscribeJobEvents(jobId, dstLang, job.page_count, pendingPages);
+    irDoc = await (await fetch(`/api/v1/jobs/${jobId}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
+    for (const [pIdx, pData] of pendingPages.entries()) {
+      const i = (irDoc.pages || []).findIndex(p => p.page_index === pIdx);
+      if (i >= 0) irDoc.pages[i] = pData;
+    }
+    pendingPages.clear();
+    drawAllOverlays();
+    if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
   } catch (err) {
     clearRightLoading();
     document.getElementById("btnStart").disabled = false;
@@ -2291,7 +2315,7 @@ document.getElementById("btnStart").onclick = async () => {
   }
 };
 
-function subscribeJobEvents(targetJobId, targetLang, pageCount) {
+function subscribeJobEvents(targetJobId, targetLang, pageCount, pendingPages) {
   const donePages = new Set();
   const es = new EventSource(`/api/v1/jobs/${targetJobId}/events?lang=${encodeURIComponent(targetLang)}`);
   activeES = es;
@@ -2300,15 +2324,24 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
     document.getElementById("btnSwitchLang").disabled = false;
   };
   es.addEventListener("stage_changed", (ev) => {
-    const st = JSON.parse(ev.data).stage;
-    const map = { prescan_glossary: "正在抽取文档术语表...", translating_pages: "正在并发翻译各页...", pass6_translate: "正在初始化翻译队列..." };
-    if (map[st]) {
-      setStatus(map[st], "live");
-      setRightStageBar(map[st], `${donePages.size} / ${pageCount} 页`);
-      rightBody.querySelectorAll(".page-wrap.page-translating .pl-label").forEach((el) => {
-        el.textContent = st === "prescan_glossary" ? "术语抽取中..." : "译文生成中...";
-      });
+    const payload = JSON.parse(ev.data);
+    if (window.WorkbenchUX) {
+      const info = WorkbenchUX.onStageEvent(payload);
+      if (info && info.label) {
+        setStatus(info.meta ? `${info.label} (${info.meta})` : info.label, "live");
+      }
+    } else {
+      const st = payload.stage;
+      const map = { prescan_glossary: "正在抽取文档术语表...", translating_pages: "正在并发翻译各页...", pass6_translate: "正在初始化翻译队列..." };
+      if (map[st]) {
+        setStatus(map[st], "live");
+        setRightStageBar(map[st], `${donePages.size} / ${pageCount} 页`);
+      }
     }
+    const stName = payload.step || payload.stage;
+    rightBody.querySelectorAll(".page-wrap.page-translating .pl-label").forEach((el) => {
+      el.textContent = (stName === "prescan_glossary" || stName === "pre_analyze") ? "术语分析中..." : "译文生成中...";
+    });
   });
   es.addEventListener("page_ready", (ev) => {
     const d = JSON.parse(ev.data); donePages.add(d.page_index);
@@ -2319,10 +2352,17 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
       drawPageOverlay(d.page);
       if (truePdfRightEnabled()) refreshRightPageImage(d.page_index);
       updateWarnBadge();
+    } else if (pendingPages && d.page) {
+      pendingPages.set(d.page_index, d.page);
+      if (truePdfRightEnabled()) refreshRightPageImage(d.page_index);
     }
     markRightPageDone(d.page_index);
     setProgress(donePages.size, pageCount);
-    setRightStageBar(`正在并发翻译与排版渲染...`, `${donePages.size} / ${pageCount} 页`);
+    if (window.WorkbenchUX) {
+      WorkbenchUX.onPageReady(donePages.size, pageCount);
+    } else {
+      setRightStageBar(`正在并发翻译与排版渲染...`, `${donePages.size} / ${pageCount} 页`);
+    }
     setStatus(`已完成翻译 ${donePages.size} / ${pageCount} 页`, "live");
   });
   es.addEventListener("job_completed", async () => {
@@ -2333,6 +2373,7 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
     drawAllOverlays();
     if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
     if (truePdfRightEnabled()) refreshAllRightPageImages();
+    if (window.WorkbenchUX) WorkbenchUX.onJobCompleted();
     setProgress(1, 1);
     document.getElementById("btnExport").disabled = false;
     unlockBtns();
@@ -2352,6 +2393,7 @@ function subscribeJobEvents(targetJobId, targetLang, pageCount) {
     if (ev.data) {
       es.close(); activeES = null;
       clearRightLoading();
+      if (window.WorkbenchUX) WorkbenchUX.onJobError();
       unlockBtns();
       setStatus("翻译出错: " + ev.data, "err");
     }
@@ -2554,6 +2596,7 @@ function resetToEmptyState() {
   document.getElementById("warnPanel").classList.remove("open");
   document.getElementById("glossaryDrawer").classList.remove("open");
   if (window.CanvasTools) CanvasTools.onJobCleared();
+  if (window.WorkbenchUX) { WorkbenchUX.hideReviewBar(); WorkbenchUX.closeStepperPopover(); }
   document.getElementById("btnExport").disabled = true;
   document.getElementById("btnSwitchLang").style.display = "none";
   document.getElementById("btnWarn").style.display = "none";
@@ -2600,6 +2643,7 @@ async function openJob(targetId, lang) {
     buildPageContainers(pagesMetaCache, rightBody, "right", rightImageVariant());
     drawAllOverlays();
     if (window.CanvasTools) CanvasTools.onJobLoaded(irDoc);
+    if (window.WorkbenchUX) WorkbenchUX.refreshReviewUI(true);
     clearRightLoading();
     document.getElementById("btnExport").disabled = false;
     document.getElementById("btnSwitchLang").style.display = "inline-flex";
@@ -2659,5 +2703,6 @@ window.FidelCanvasHost = {
 window.addEventListener("load", () => { restoreLastJob(); });
 </script>
 <script src="/static/canvas_tools.js" defer></script>
+<script src="/static/workbench_ux.js" defer></script>
 </body>
 </html>

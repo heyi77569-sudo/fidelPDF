@@ -2629,6 +2629,9 @@ async def run_pass6_translate(
     tm_store: Optional[TranslationMemoryStore] = None,
     cache_mode: str = "reuse",
     stats: Optional[CacheStats] = None,
+    page_indices: Optional[set[int]] = None,
+    skip_prescan: bool = False,
+    run_post_finalize: bool = True,
 ) -> IRDocument:
     """Run Pass 6a (glossary), 6b (concurrent batch translation + flow_link), 6c (outlines)."""
     cache = _DiskCache(cache_path)
@@ -2642,13 +2645,19 @@ async def run_pass6_translate(
     preset = ir.doc_meta.preset
     model_name = provider.model_name
     tgt_name = _target_name(ir)
-
-    if on_stage:
-        on_stage("stage_changed", {"stage": "prescan_glossary", "lang": ir.doc_meta.target_lang})
-    await _prescan_glossary(ir, provider, user_glossary, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats)
-    await _translate_outlines(
-        ir, provider, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats, missing_items=replay_misses
+    active_pages = (
+        {p.page_index for p in ir.pages if p.page_index in page_indices}
+        if page_indices is not None
+        else {p.page_index for p in ir.pages}
     )
+
+    if not skip_prescan:
+        if on_stage:
+            on_stage("stage_changed", {"stage": "prescan_glossary", "lang": ir.doc_meta.target_lang})
+        await _prescan_glossary(ir, provider, user_glossary, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats)
+        await _translate_outlines(
+            ir, provider, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats, missing_items=replay_misses
+        )
 
     # Document-level used glossary hash stays solely for legacy _DiskCache (.json) compatibility.
     used_glossary = {
@@ -2667,6 +2676,8 @@ async def run_pass6_translate(
     # Collect flow_link groups and check caches before issuing any LLM call.
     flow_groups: dict[str, list[tuple[int, Any]]] = {}
     for page in ir.pages:
+        if page.page_index not in active_pages:
+            continue
         if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
             continue
         for blk in page.blocks:
@@ -2733,6 +2744,8 @@ async def run_pass6_translate(
     all_pending: list[Any] = []
 
     for page in ir.pages:
+        if page.page_index not in active_pages:
+            continue
         if page.preflight.route_channel not in ("native_vector", "ocr_inpainted"):
             continue
         for blk in page.blocks:
@@ -2978,7 +2991,7 @@ async def run_pass6_translate(
 
     # Incremental per-page completion tracking for true streaming `on_page_done`.
     rtl_target = is_rtl_lang(ir.doc_meta.target_lang)
-    page_remaining: dict[int, int] = {i: 0 for i in range(len(ir.pages))}
+    page_remaining: dict[int, int] = {i: 0 for i in sorted(active_pages)}
     for blk in all_pending:
         page_remaining[blk_meta[blk.id][0]] += 1
     emitted_pages: set[int] = set()
@@ -3010,7 +3023,7 @@ async def run_pass6_translate(
             _finish_block_on_page(blk_meta[dup.id][0])
 
     # Emit pages that are already complete (fully cached / bypass / flow-only) before batch LLM calls.
-    for p_idx in range(len(ir.pages)):
+    for p_idx in sorted(active_pages):
         if page_remaining[p_idx] == 0 and p_idx not in emitted_pages:
             emitted_pages.add(p_idx)
             _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
@@ -3235,7 +3248,7 @@ async def run_pass6_translate(
 
         await asyncio.gather(*(_run_page_batches(pb) for pb in page_batch_groups.values()))
 
-    if not circuit_open:
+    if run_post_finalize and not circuit_open:
         reconciled_pages = await _reconcile_term_consistency(
             ir, provider, sem=sem, tm_store=tm_store, cache_mode=eff_mode, stats=run_stats
         )
@@ -3245,15 +3258,16 @@ async def run_pass6_translate(
                 on_page_done(p_idx)
 
     # Safety sweep: emit any page not yet flushed (e.g. edge cases with empty pending maps).
-    for p_idx in range(len(ir.pages)):
+    for p_idx in sorted(active_pages):
         if p_idx not in emitted_pages:
             emitted_pages.add(p_idx)
             _apply_paragraph_direction_page(ir.pages[p_idx], rtl_target)
             if on_page_done:
                 on_page_done(p_idx)
-    _sync_outlines_with_headings(ir)
-    if not circuit_open:
-        await _translate_pdf_info(ir, provider, tm_store=tm_store, cache_mode=eff_mode)
+    if run_post_finalize:
+        _sync_outlines_with_headings(ir)
+        if not circuit_open:
+            await _translate_pdf_info(ir, provider, tm_store=tm_store, cache_mode=eff_mode)
     cache.flush()
     get_usage = getattr(provider, "get_usage_summary", None)
     if callable(get_usage):

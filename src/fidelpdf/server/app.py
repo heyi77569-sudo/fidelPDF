@@ -21,11 +21,23 @@ from sse_starlette.sse import EventSourceResponse
 
 from fidelpdf.canvas_ops import PageHistoryStore
 from fidelpdf.errors import ERR_JOB_NOT_FOUND, FidelPDFError
+from fidelpdf.fast_start import (
+    build_placeholder_ir,
+    inspect_source_pages_meta,
+    run_fast_start_job_async,
+)
 from fidelpdf.ir.schema import PageIR
 from fidelpdf.ir.workspace import JobWorkspace
+from fidelpdf.passes.pass0_gatekeeper import run_pass0_gatekeeper
 from fidelpdf.passes.pass9_writer import render_single_page_pdf
 from fidelpdf.pdfium_guard import render_page_png
-from fidelpdf.pipeline import FidelPDFEngine, build_provider, serialize_ir_for_ui
+from fidelpdf.pipeline import (
+    FidelPDFEngine,
+    _extract_pdf_info,
+    build_provider,
+    parse_page_range,
+    serialize_ir_for_ui,
+)
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _STATIC_INDEX = _STATIC_DIR / "index.html"
@@ -378,13 +390,21 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
 
     app = FastAPI(title="FidelPDF Workbench API", version="1.2", lifespan=_lifespan)
 
-    async def push_event(job_id: str, lang: str, ev: str, data: dict[str, Any]) -> None:
-        key = (job_id, lang)
-        event_logs.setdefault(key, []).append((ev, data))
+    async def _notify_event(key: tuple[str, str]) -> None:
         cond = event_conds.get(key)
         if cond is not None:
             async with cond:
                 cond.notify_all()
+
+    def emit_event_now(job_id: str, lang: str, ev: str, data: dict[str, Any]) -> None:
+        key = (job_id, lang)
+        event_logs.setdefault(key, []).append((ev, data))
+        asyncio.create_task(_notify_event(key))
+
+    async def push_event(job_id: str, lang: str, ev: str, data: dict[str, Any]) -> None:
+        key = (job_id, lang)
+        event_logs.setdefault(key, []).append((ev, data))
+        await _notify_event(key)
 
     def _start_bg_translate(
         job_id: str,
@@ -407,7 +427,7 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
                     dst_lang,
                     prov,
                     user_glossary=user_gloss,
-                    on_event=lambda ev, data: asyncio.create_task(push_event(job_id, dst_lang, ev, data)),
+                    on_event=lambda ev, data: emit_event_now(job_id, dst_lang, ev, data),
                     on_ir_init=lambda ir_obj: live_irs.__setitem__(key, ir_obj),
                 )
                 live_irs.pop(key, None)
@@ -486,6 +506,8 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         model: Optional[str] = Form(None),
         translate_images: bool = Form(False),
         force_reparse: bool = Form(False),
+        async_parse: bool = Form(False),
+        fast_first_pages: int = Form(3),
     ) -> dict[str, Any]:
         job_id = f"job_{uuid.uuid4().hex[:10]}"
         job_dir = ws_root / job_id
@@ -507,6 +529,89 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         parse_key = _compute_parse_key(content, src_lang, preset, pages, translate_images)
         reused_src = None if force_reparse else _find_reusable_parse_workspace(ws_root, parse_key, exclude_dir=job_dir)
         reused_base = False
+        if async_parse:
+            ws_obj = JobWorkspace(job_dir)
+            if reused_src is not None:
+                base_ir = await asyncio.to_thread(_clone_parsed_workspace, reused_src, job_dir, job_id)
+                reused_base = True
+                page_count = base_ir.doc_meta.page_count
+                pages_meta = [
+                    {
+                        "page_index": p.page_index,
+                        "width": p.width,
+                        "height": p.height,
+                        "page_type": p.preflight.page_type,
+                    }
+                    for p in base_ir.pages
+                ]
+                doc_preflight = base_ir.doc_meta.preflight
+                outlines = base_ir.outlines
+                skeleton_pages = [p.model_copy(deep=True) for p in base_ir.pages]
+                will_fast_start = False
+            else:
+                doc_preflight, outlines, page_count = await asyncio.to_thread(
+                    run_pass0_gatekeeper, input_path, ws_obj
+                )
+                pages_meta, skeleton_pages = await asyncio.to_thread(
+                    inspect_source_pages_meta, ws_obj.source_ref_path
+                )
+                pdf_info = await asyncio.to_thread(_extract_pdf_info, ws_obj.source_ref_path)
+                live_irs[key] = build_placeholder_ir(
+                    job_id,
+                    src_lang,
+                    dst_lang,
+                    preset,
+                    doc_preflight,
+                    outlines,
+                    [p.model_copy(deep=True) for p in skeleton_pages],
+                    pdf_info,
+                    user_gloss,
+                )
+                t_pages = parse_page_range(pages, page_count)
+                active_cnt = len(t_pages) if t_pages is not None else page_count
+                will_fast_start = fast_first_pages > 0 and active_cnt > fast_first_pages
+
+            async def _run_async_pipeline() -> None:
+                try:
+                    prov = build_provider(provider_name=provider, target_lang=dst_lang, model=model)
+                    await run_fast_start_job_async(
+                        engine,
+                        ws_obj,
+                        job_id=job_id,
+                        src_lang=src_lang,
+                        dst_lang=dst_lang,
+                        preset=preset,
+                        pages_spec=pages,
+                        provider=prov,
+                        doc_preflight=doc_preflight,
+                        outlines=outlines,
+                        skeleton_pages=skeleton_pages,
+                        user_glossary=user_gloss,
+                        translate_images=translate_images,
+                        reused_base=reused_base,
+                        fast_first_pages=fast_first_pages,
+                        parse_key=parse_key,
+                        original_filename=file.filename or "upload.pdf",
+                        on_event=lambda ev, data: emit_event_now(job_id, dst_lang, ev, data),
+                        on_ir_init=lambda ir_obj: live_irs.__setitem__(key, ir_obj),
+                    )
+                    live_irs.pop(key, None)
+                    await push_event(job_id, dst_lang, "job_completed", {"job_id": job_id, "lang": dst_lang})
+                except Exception as exc:
+                    live_irs.pop(key, None)
+                    await push_event(job_id, dst_lang, "error", {"message": str(exc), "lang": dst_lang})
+
+            asyncio.create_task(_run_async_pipeline())
+            return {
+                "job_id": job_id,
+                "page_count": page_count,
+                "dst_lang": dst_lang,
+                "reused_base": reused_base,
+                "async_parse": True,
+                "fast_start": will_fast_start,
+                "pages_meta": pages_meta,
+            }
+
         if reused_src is not None:
             base_ir = await asyncio.to_thread(_clone_parsed_workspace, reused_src, job_dir, job_id)
             reused_base = True
@@ -659,11 +764,16 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
                     if not clean_base_path.is_file():
                         clean_base_path = ws.shared_clean_base_path
                     if not clean_base_path.is_file():
-                        raise HTTPException(status_code=404, detail="PDF file not found")
-                    has_content = any(
-                        (not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None)
-                        for b in page_ir.blocks
-                    ) or bool(page_ir.foreground_overlays)
+                        if (job_id, active_lang) in live_irs and ws.source_ref_path.is_file():
+                            pdf_path = ws.source_ref_path
+                            has_content = False
+                        else:
+                            raise HTTPException(status_code=404, detail="PDF file not found")
+                    else:
+                        has_content = any(
+                            (not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None)
+                            for b in page_ir.blocks
+                        ) or bool(page_ir.foreground_overlays)
                     if has_content and page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
                         page_copy = page_ir.model_copy(deep=True)
                         sig = _page_preview_signature(page_copy, clean_base_path)
@@ -680,7 +790,8 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
                         except IndexError as exc:
                             raise HTTPException(status_code=404, detail="Page index out of range") from exc
                         return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
-                    pdf_path = clean_base_path
+                    if clean_base_path.is_file():
+                        pdf_path = clean_base_path
         elif variant == "base":
             if lang and ws.lang_ir_path(lang).is_file():
                 ir = ws.load_lang_ir(lang)
@@ -780,6 +891,8 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
         lang: str = Query("zh"),
     ) -> dict[str, Any]:
         ws = _get_ws(job_id)
+        if not ws.lang_ir_path(lang).is_file() and (job_id, lang) in live_irs:
+            raise FidelPDFError("ERR_JOB_IN_PROGRESS", "Remaining pages are still being finalized; retry shortly", 409)
         live_irs.pop((job_id, lang), None)
         return await asyncio.to_thread(
             engine.patch_ir,

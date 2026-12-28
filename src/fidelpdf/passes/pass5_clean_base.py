@@ -10,7 +10,7 @@ import os
 import re
 import warnings
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import numpy as np
 import pikepdf
@@ -26,7 +26,7 @@ from fidelpdf.passes.outlined_ink import (
     inspect_page_ink,
 )
 from fidelpdf.passes.pass2_parser import is_pdf_number
-from fidelpdf.pdfium_guard import render_page_png
+from fidelpdf.pdfium_guard import PDFIUM_LOCK, render_page_png
 from fidelpdf.vision.ocr_inpaint import (
     erase_red_seal_from_raster,
     inpaint_page_image,
@@ -1119,14 +1119,20 @@ def run_pass5_clean_base(
     source_ref_path: Path | str,
     clean_base_path: Path | str,
     pages_ir: list[PageIR],
+    *,
+    base_pdf_path: Optional[Path | str] = None,
+    on_progress: Optional[Callable[[int, int], Any]] = None,
 ) -> Path:
-    """Generate clean_base.pdf from source_ref.pdf using base_locked flags."""
-    with pikepdf.open(source_ref_path) as pdf:
+    """Generate clean_base.pdf from source_ref.pdf (or merge into base_pdf_path) using base_locked flags."""
+    target = Path(clean_base_path)
+    open_src = Path(base_pdf_path) if (base_pdf_path is not None and Path(base_pdf_path).is_file()) else Path(source_ref_path)
+    tmp_path = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+    with pikepdf.open(open_src) as pdf:
         ref_counts = _count_form_refs(pdf)
         ocr_pages_done = 0
         total = len(pages_ir)
         ink_pages: list[PageIR] = []
-        for p_ir in pages_ir:
+        for idx_i, p_ir in enumerate(pages_ir):
             ink_stats = strip_page_in_pdf(
                 pdf, p_ir.page_index, p_ir, ref_counts, use_base_locked=True, source_ref_path=source_ref_path
             )
@@ -1139,16 +1145,21 @@ def run_pass5_clean_base(
                 ocr_pages_done += 1
                 # Inpainting allocates a full-page raster per OCR page; force a collection
                 # every 20 such pages so a 500+ page scan job does not grow unbounded.
-                if ocr_pages_done % 20 == 0 and p_ir.page_index < total - 1:
+                if ocr_pages_done % 20 == 0 and idx_i < total - 1:
                     gc.collect()
-        pdf.save(clean_base_path)
+            if on_progress is not None:
+                on_progress(idx_i + 1, total)
+        pdf.save(tmp_path)
+
+    with PDFIUM_LOCK:
+        os.replace(tmp_path, target)
 
     if ink_pages and _outlined_ink_gate_enabled():
-        _verify_ink_erasure(source_ref_path, clean_base_path, ink_pages)
+        _verify_ink_erasure(source_ref_path, target, ink_pages)
         failed = [p for p in ink_pages if p.outlined_ink is not None and p.outlined_ink.gate == "fail"]
         if failed:
-            _raster_fallback_pages(source_ref_path, clean_base_path, failed)
-    return Path(clean_base_path)
+            _raster_fallback_pages(source_ref_path, target, failed)
+    return target
 
 
 def _report_from_stats(stats: InkEraseStats) -> OutlinedInkReport:
@@ -1236,7 +1247,9 @@ def _raster_fallback_pages(
             clean_img = inpaint_page_image(photo_img, p_ir.width, p_ir.height, p_ir.blocks, use_base_locked=True)
             prepared[p_ir.page_index] = clean_img
 
-    with pikepdf.open(target_base_path, allow_overwriting_input=True) as pdf:
+    target = Path(target_base_path)
+    tmp_path = target.with_name(f"{target.name}.fb.tmp.{os.getpid()}")
+    with pikepdf.open(target) as pdf:
         for p_ir in pages_ir:
             clean_img = prepared[p_ir.page_index]
             replace_page_with_raster_image(pdf, p_ir.page_index, clean_img, p_ir)
@@ -1250,7 +1263,9 @@ def _raster_fallback_pages(
                 p_ir.outlined_ink.gate = "fallback_raster"
                 p_ir.outlined_ink.fallback = "raster_inpaint"
             p_ir.runtime_warnings = [w for w in p_ir.runtime_warnings if w != WARN_OUTLINED_INK_RESIDUAL]
-        pdf.save(target_base_path)
+        pdf.save(tmp_path)
+    with PDFIUM_LOCK:
+        os.replace(tmp_path, target)
 
 
 def rebuild_single_page_base(

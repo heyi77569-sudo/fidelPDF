@@ -1,0 +1,162 @@
+"""Tests for Fast-Start 2-phase async parsing, 8-step SSE progress, Review Queue, and 4-lang UI UX."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pikepdf
+import pypdfium2 as pdfium
+from fastapi.testclient import TestClient
+
+from fidelpdf.server.app import create_app
+
+
+def _make_multipage_pdf(path: Path, n_pages: int) -> Path:
+    pdf = pikepdf.new()
+    font = pikepdf.Dictionary(
+        {"/Type": pikepdf.Name("/Font"), "/Subtype": pikepdf.Name("/Type1"), "/BaseFont": pikepdf.Name("/Helvetica")}
+    )
+    for i in range(n_pages):
+        page = pdf.add_blank_page(page_size=(595, 842))
+        page["/Resources"] = pikepdf.Dictionary({"/Font": pikepdf.Dictionary({"/F1": font})})
+        body = (
+            f"BT /F1 14 Tf 60 760 Td (Chapter {i + 1}: Industrial Overview) Tj ET\n"
+            f"BT /F1 11 Tf 60 720 Td (Page {i + 1} paragraph describes system reliability and layout.) Tj ET\n"
+        )
+        page.Contents = pdf.make_stream(body.encode("latin-1"))
+    pdf.save(path)
+    return path
+
+
+def _collect_sse_events(client: TestClient, url: str) -> list[tuple[str, dict]]:
+    events: list[tuple[str, dict]] = []
+    cur_ev = ""
+    with client.stream("GET", url) as resp:
+        assert resp.status_code == 200
+        for raw_line in resp.iter_lines():
+            line = raw_line.strip()
+            if line.startswith("event:"):
+                cur_ev = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                payload = json.loads(line.split(":", 1)[1].strip())
+                events.append((cur_ev, payload))
+                if cur_ev in ("job_completed", "error"):
+                    break
+    return events
+
+
+def test_async_parse_fast_start_long_doc_streams_first_pages_and_completes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FIDELPDF_VISION_LAYOUT", "0")
+    monkeypatch.setenv("FIDELPDF_VISION_OCR", "0")
+    src = _make_multipage_pdf(tmp_path / "five_pages.pdf", 5)
+    app = create_app(workspace_root=tmp_path / "ws_fast")
+    with TestClient(app) as client:
+        with open(src, "rb") as f:
+            resp = client.post(
+                "/api/v1/jobs",
+                files={"file": ("five_pages.pdf", f, "application/pdf")},
+                data={
+                    "src_lang": "en",
+                    "dst_lang": "zh",
+                    "preset": "general",
+                    "provider": "mock",
+                    "async_parse": "true",
+                    "fast_first_pages": "2",
+                },
+            )
+        assert resp.status_code == 200
+        job = resp.json()
+        job_id = job["job_id"]
+        assert job["async_parse"] is True
+        assert job["fast_start"] is True
+        assert job["page_count"] == 5
+        assert len(job["pages_meta"]) == 5
+
+        events = _collect_sse_events(client, f"/api/v1/jobs/{job_id}/events?lang=zh")
+        ev_names = [e for e, _ in events]
+        assert "error" not in ev_names, f"Unexpected error event: {events[-1]}"
+        assert "job_completed" in ev_names
+
+        steps_seen = {d.get("step") for e, d in events if e == "stage_changed" and d.get("step")}
+        for expected in ("parse_layout", "pre_analyze", "parse_rest", "ai_translate", "redraw_images", "build_pdf"):
+            assert expected in steps_seen
+
+        ready_order = [d["page_index"] for e, d in events if e == "page_ready"]
+        assert sorted(set(ready_order)) == [0, 1, 2, 3, 4]
+        # Phase A pages (0, 1) must arrive before Phase B pages (2, 3, 4).
+        assert max(ready_order.index(0), ready_order.index(1)) < min(
+            ready_order.index(2), ready_order.index(3), ready_order.index(4)
+        )
+
+        # Verify clean_base.pdf stripped all 5 pages with zero ghost text.
+        cb_path = tmp_path / "ws_fast" / job_id / "clean_base.pdf"
+        assert cb_path.is_file()
+        doc_cb = pdfium.PdfDocument(str(cb_path))
+        try:
+            for idx in range(5):
+                assert doc_cb[idx].get_textpage().get_text_range().strip() == ""
+        finally:
+            doc_cb.close()
+
+        # Export works across all 5 pages and second async upload hits reused_base cache.
+        r_exp = client.post(f"/api/v1/jobs/{job_id}/export", json={"lang": "zh", "mode": "mono"})
+        assert r_exp.status_code == 200
+        with open(src, "rb") as f:
+            r2 = client.post(
+                "/api/v1/jobs",
+                files={"file": ("five_pages.pdf", f, "application/pdf")},
+                data={"src_lang": "en", "dst_lang": "de", "provider": "mock", "async_parse": "true"},
+            )
+        assert r2.status_code == 200
+        j2 = r2.json()
+        assert j2["reused_base"] is True
+        assert j2["fast_start"] is False
+        ev2 = _collect_sse_events(client, f"/api/v1/jobs/{j2['job_id']}/events?lang=de")
+        assert any(e == "job_completed" for e, _ in ev2)
+
+
+def test_async_parse_short_doc_skips_rest_steps(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FIDELPDF_VISION_LAYOUT", "0")
+    monkeypatch.setenv("FIDELPDF_VISION_OCR", "0")
+    src = _make_multipage_pdf(tmp_path / "two_pages.pdf", 2)
+    app = create_app(workspace_root=tmp_path / "ws_short")
+    with TestClient(app) as client:
+        with open(src, "rb") as f:
+            resp = client.post(
+                "/api/v1/jobs",
+                files={"file": ("two_pages.pdf", f, "application/pdf")},
+                data={"src_lang": "en", "dst_lang": "zh", "provider": "mock", "async_parse": "true", "fast_first_pages": "3"},
+            )
+        assert resp.status_code == 200
+        job = resp.json()
+        assert job["fast_start"] is False
+        events = _collect_sse_events(client, f"/api/v1/jobs/{job['job_id']}/events?lang=zh")
+        skipped = {d.get("step") for e, d in events if e == "stage_changed" and d.get("status") == "skipped"}
+        assert "parse_rest" in skipped
+        assert "ocr_rest" in skipped
+        assert any(e == "job_completed" for e, _ in events)
+
+
+def test_workbench_stepper_review_queue_and_i18n_contracts(tmp_path: Path) -> None:
+    app = create_app(workspace_root=tmp_path / "ws_ui")
+    client = TestClient(app)
+    assert client.get("/static/workbench_ux.css").status_code == 200
+    r_js = client.get("/static/workbench_ux.js")
+    assert r_js.status_code == 200
+    js = r_js.text
+    for key in ("parse_layout", "ocr_images", "pre_analyze", "parse_rest", "ocr_rest", "ai_translate", "redraw_images", "build_pdf"):
+        assert key in js
+    for loc in ("zh:", "en:", "ja:", "de:"):
+        assert loc in js
+
+    html = client.get("/").text
+    for marker in (
+        "/static/workbench_ux.css",
+        "/static/workbench_ux.js",
+        "reviewGuideBar",
+        "stepperPopover",
+        "uiLangSelect",
+        'fd.append("async_parse", "true")',
+    ):
+        assert marker in html
