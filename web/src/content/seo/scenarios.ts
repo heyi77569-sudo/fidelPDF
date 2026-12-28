@@ -146,14 +146,36 @@ export const SCENARIOS: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
-        id: "powder_ko",
-        srcImg: "/seo/translate-brochure/powder_ko_src.webp",
-        dstImg: "/seo/translate-brochure/powder_ko_dst.webp",
+        id: "nanlite_p1",
+        srcImg: "/seo/translate-brochure/nanlite_p1_src.webp",
+        dstImg: "/seo/translate-brochure/nanlite_p1_dst.webp",
         label: {
-          en: "Precision Manufacturing Overseas Export Catalog (ZH → KO)",
-          zh: "中国精密制造出海企业画册 · 蓝底白字与目录（中 → 韩）",
-          ja: "精密製造 海外向け製品カタログ見開き（中 → 韓）",
-          de: "Industrie-Exportbroschüre · Doppelseite & Inhaltsverzeichnis (ZH → KO)",
+          en: "Nanlite Forza 150 Studio Lighting Product Brochure (EN → ZH)",
+          zh: "Nanlite Forza 150 专业影视灯出海宣传册（英 → 中）",
+          ja: "Nanlite Forza 150 撮影照明 製品パンフレット（英 → 中）",
+          de: "Nanlite Forza 150 Produktbroschüre · Studio-Licht (EN → ZH)",
+        },
+      },
+      {
+        id: "google_p6",
+        srcImg: "/seo/translate-brochure/google_p6_src.webp",
+        dstImg: "/seo/translate-brochure/google_p6_dst.webp",
+        label: {
+          en: "Google.org 2025 Impact Report · Bento Cards & Chart (EN → ZH)",
+          zh: "Google.org 2025 年度报告 · Bento 数据卡与趋势图（英 → 中）",
+          ja: "Google.org 2025 レポート・Bento カード＆グラフ（英 → 中）",
+          de: "Google.org 2025 Impact Report · Bento-Karten & Chart (EN → ZH)",
+        },
+      },
+      {
+        id: "google_p3",
+        srcImg: "/seo/translate-brochure/google_p3_src.webp",
+        dstImg: "/seo/translate-brochure/google_p3_dst.webp",
+        label: {
+          en: "Google.org Executive Editorial Spread · 2-Column Layout (EN → ZH)",
+          zh: "Google.org 品牌画册 · 人物肖像与双栏排版（英 → 中）",
+          ja: "Google.org 2段組みエディトリアル見開き（英 → 中）",
+          de: "Google.org 2-Spalten-Editorial mit Porträt (EN → ZH)",
         },
       },
       {
@@ -165,17 +187,6 @@ export const SCENARIOS: ScenarioSpec[] = [
           zh: "Google Coral 品牌视觉规范画册（英 → 中）",
           ja: "Google Coral ブランドガイドライン（英 → 中）",
           de: "Google Coral Markenrichtlinien (EN → ZH)",
-        },
-      },
-      {
-        id: "everdell_p2",
-        srcImg: "/seo/translate-brochure/everdell_zh_p2_src.webp",
-        dstImg: "/seo/translate-brochure/everdell_zh_p2_dst.webp",
-        label: {
-          en: "Illustrated Editorial Spread & Watercolor Artwork (EN → ZH)",
-          zh: "水彩插画跨页宣传画册（英 → 中）",
-          ja: "イラスト見開きパンフレット（英 → 中）",
-          de: "Illustrierte Editorial-Broschüre (EN → ZH)",
         },
       },
     ],

@@ -33,7 +33,7 @@ export function MacHeroStage({
   afterLabel,
 }: MacHeroStageProps) {
   const isLandscapeId = (id: string) =>
-    id === "translate-brochure" || id === "powder_ko" || id === "coral" || id === "apc" || id === "shandong";
+    id === "translate-brochure" || id === "nanlite_p1" || id === "coral" || id === "apc" || id === "shandong";
 
   const [activeTabId, setActiveTabId] = useState(tabs?.[0]?.id || item.id);
   const [viewMode, setViewMode] = useState<"split" | "curtain">(() =>
