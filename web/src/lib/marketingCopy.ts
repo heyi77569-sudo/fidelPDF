@@ -21,10 +21,13 @@ export interface MarketingCroCopy {
 
 const EN_MKT: MarketingCroCopy = {
   heroTabs: {
-    "translate-brochure": "Brochures",
-    "translate-technical-manual": "Manuals & CAD",
+    "translate-brochure": "Brochures & Catalogs",
+    "translate-technical-manual": "Technical Manuals",
+    "translate-legal-document": "Legal Documents",
+    "translate-diploma": "Diplomas & Transcripts",
+    "translate-large-pdf": "Large PDFs",
+    "translate-medical-record": "Medical Records",
     "translate-bank-statement": "Bank Statements",
-    "translate-diploma": "Certificates",
   },
   galleryFilters: {
     all: "All Benchmarks",
@@ -70,10 +73,13 @@ const EN_MKT: MarketingCroCopy = {
 
 const ZH_MKT: MarketingCroCopy = {
   heroTabs: {
-    "translate-brochure": "海外宣传册",
-    "translate-technical-manual": "操作手册与图纸",
+    "translate-brochure": "外贸画册",
+    "translate-technical-manual": "产品说明书",
+    "translate-legal-document": "法律合同",
+    "translate-diploma": "学历与成绩单",
+    "translate-large-pdf": "大文件 PDF",
+    "translate-medical-record": "医疗与化验单",
     "translate-bank-statement": "银行流水",
-    "translate-diploma": "官方证书",
   },
   galleryFilters: {
     all: "全部场景",
@@ -119,10 +125,13 @@ const ZH_MKT: MarketingCroCopy = {
 
 const JA_MKT: MarketingCroCopy = {
   heroTabs: {
-    "translate-brochure": "海外パンフレット",
-    "translate-technical-manual": "マニュアル・図面",
+    "translate-brochure": "製品パンフレット",
+    "translate-technical-manual": "取扱説明書・マニュアル",
+    "translate-legal-document": "契約書・法務文書",
+    "translate-diploma": "卒業・成績証明書",
+    "translate-large-pdf": "大容量 PDF",
+    "translate-medical-record": "診断書・検査表",
     "translate-bank-statement": "銀行明細",
-    "translate-diploma": "証明書・学位記",
   },
   galleryFilters: {
     all: "すべて",
@@ -168,10 +177,13 @@ const JA_MKT: MarketingCroCopy = {
 
 const DE_MKT: MarketingCroCopy = {
   heroTabs: {
-    "translate-brochure": "Broschüren",
-    "translate-technical-manual": "Handbücher & CAD",
+    "translate-brochure": "Broschüren & Kataloge",
+    "translate-technical-manual": "Technische Handbücher",
+    "translate-legal-document": "Verträge & Recht",
+    "translate-diploma": "Diplome & Zeugnisse",
+    "translate-large-pdf": "Große PDFs",
+    "translate-medical-record": "Arztbriefe & Labor",
     "translate-bank-statement": "Kontoauszüge",
-    "translate-diploma": "Urkunden",
   },
   galleryFilters: {
     all: "Alle Beispiele",

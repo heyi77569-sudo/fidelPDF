@@ -25,12 +25,12 @@ const RAW_SCENARIOS: ScenarioSpec[] = [
 const PRIORITY_SLUGS = [
   "translate-brochure",
   "translate-technical-manual",
-  "translate-bank-statement",
-  "translate-diploma",
   "translate-legal-document",
+  "translate-diploma",
   "translate-large-pdf",
-  "translate-scanned-document",
   "translate-medical-record",
+  "translate-bank-statement",
+  "translate-scanned-document",
   "translate-sds",
   "translate-research-paper",
 ] as const;
@@ -38,7 +38,7 @@ const PRIORITY_SLUGS = [
 export const HERO_FEATURED_SLUGS = [
   "translate-brochure",
   "translate-technical-manual",
-  "translate-bank-statement",
+  "translate-legal-document",
   "translate-diploma",
 ] as const;
 

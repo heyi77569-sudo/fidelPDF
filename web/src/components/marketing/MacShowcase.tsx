@@ -85,7 +85,16 @@ export function MacHeroStage({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#fafafa] px-4 py-2.5 text-[12.5px]">
           <div className="flex min-w-0 items-center gap-2 text-[#6e6e73]">
             <i className="h-[7px] w-[7px] shrink-0 rounded-full bg-[#0071e3]" />
-            <span className="truncate font-semibold text-[#1d1d1f]">{activeItem.title}</span>
+            {activeItem.href ? (
+              <Link
+                href={activeItem.href}
+                className="truncate font-semibold text-[#1d1d1f] transition hover:text-[#0071e3] hover:underline"
+              >
+                {activeItem.title}
+              </Link>
+            ) : (
+              <span className="truncate font-semibold text-[#1d1d1f]">{activeItem.title}</span>
+            )}
             {activeItem.langPair && (
               <span className="rounded-full bg-[#e8e8ed] px-2 py-0.5 text-[11px] font-semibold text-[#1d1d1f]">
                 {activeItem.langPair}
