@@ -1,7 +1,18 @@
-# FidelPDF SEO 唯一事实标准（Single Source of Truth · V5.1 实测锁盘版）
+# FidelPDF SEO 与 pSEO 唯一事实标准（Single Source of Truth · V6.0）
 
-> **生效日期**：2026-12-28 ｜ **数据底座**：100% 实测溯源——[marketing/data/Keyword Stats*.csv](file:///d:/personal-project/fidelPDF/marketing/data/)（130 个非零 GKP 词）+ [marketing/data/ahrefs_verified.csv](file:///d:/personal-project/fidelPDF/marketing/data/ahrefs_verified.csv)（**13 个决胜词完整 SERP URL 级验真**）。
-> **权威声明**：本文为全仓库唯一有效的 SEO 规划、词库、页数口径与施工顺序。历史旧稿（100 页 / 60 页）与退役的 `marketing/seo/` 静态目录已彻底从工作区清除（Git 历史可查）。
+> **生效日期**：2026-12-29 ｜ **数据底座**：100% 实测溯源——[Keyword Stats*.csv](file:///d:/personal-project/fidelPDF/marketing/data/)（130 个非零 GKP 词）+ [ahrefs_verified.csv](file:///d:/personal-project/fidelPDF/marketing/data/ahrefs_verified.csv)（**13 个决胜词完整 SERP URL 级验真**）。
+> **权威声明**：本文为全仓库唯一有效的 SEO 进展回顾、pSEO 系统打法、词库账本与后续路线图。历史旧稿与退役 `marketing/seo/` 静态目录已彻底清除（Git 历史可查）。
+
+---
+
+## 零、已完成工作回顾（截至 2026-12-29 · PDF SEO 基线）
+
+| 维度 | 已落盘成果（100% 与代码一致） |
+| :--- | :--- |
+| **1. 架构与路由** | 搭建完成 Next.js App Router（`web/`）全静态 **SSG/ISR** 架构，支持 4 语种（`en` 无前缀、`/zh`、`/ja`、`/de`），自动生成 `sitemap.xml`、`robots.txt`、Canonical、`hreflang`（含 `x-default`）、`SoftwareApplication` 与 `FAQPage` JSON-LD；预留服务端仓库 [contentStore.ts](file:///d:/personal-project/fidelPDF/web/src/lib/contentStore.ts) 与运维后台按需刷新接口 [api/ops/revalidate](file:///d:/personal-project/fidelPDF/web/src/app/api/ops/revalidate/route.ts)（不伤 SEO）。 |
+| **2. 现网已建 SEO 页** | 已上线 **10 个母题 × 4 语 = 40 个场景落地页**（加 4 首页 + 4 工作台共 **53/53** 静态构建全绿）：`translate-brochure`、`translate-technical-manual`、`translate-bank-statement-pdf`、`translate-diploma`、`translate-legal-document`、`translate-large-pdf`、`translate-scanned-document`、`translate-medical-record`、`translate-sds`、`translate-research-paper`。 |
+| **3. 高转化交互与样张** | 完成 Plan A 主打宣传语、**1 次点击直传 + 全屏拖放**、免登录前 3 页快启预览（SSE 零缓冲首事件 `0.11s`）、**零裁切整页对比 Hero**（竖版左右对照 / 横版卷帘 + 200% 全屏检视）、可见「支持文件清单」词簇墙、痛点对比表与 6+ 场景 FAQ；全部 38 张在用 WebP 样张逐张验收（含 `FIX-081` SGS 页脚底图全译+红章无损、Nanlite 画册、建行流水、德比学位证、CWDZ 规格表）。 |
+| **4. 数据验真与代码大清仓** | 完成 130 词 GKP 核查与 13 词 Ahrefs URL 级验真，拆穿西语 `34K` 通用页幻觉、法语假低 KD 与 `menu` 手机 App 错位；彻底清空 195 个退役静态 HTML/废稿/废图（减重 ~33 MB），实现 **`UNUSED: 0` / `MISSING: 0`**。 |
 
 ---
 
@@ -63,9 +74,10 @@
 | **合理中性（稳坐 #2～#3）** | **~1,200 / 月** | **~\$356 / 月** | **~\$594 / 月** | 仅靠这 7 页远不够 \$3,000/月 |
 | **理论上限（7 页全拿 #1）** | **~3,248 / 月** | ~\$965 / 月 | ~\$1,608 / 月 | 哪怕全拿 #1，纯靠一次性 \$9.9 也到不了 \$3K |
 
-### 按 \$9.9 客单反推：怎么才能真做到 \$3,000/月？
-- **纯一次性 \$9.9（无复购）**：需要 **303 单/月** → 按 3%～5% 转化需 **6,000～10,000 精准月流**（必须把 5 步验真专页扩到 **40～60 页** + 叠加 Reddit/YouTube/导航站流量）。
-- **\$9.9/月 订阅滚存 + 大页数包分层（更现实路径）**：稳住 **300 个活跃订阅** 即达 **\$2,970/月**；若平均留存 4 个月，每月只需新增 **~75 个付费订阅**（按 3%～5% 转化仅需 **1,500～2,500 精准月流**）——前提是**主攻有月度复购的 B2B/高频场景（外贸画册、技术手册、法律合同、大文件、学术论文）**，而非一锤子买卖（毕业证/单次流水），并用 \$29/月或 \$49 大页包承接百页文档客户。
+### 按「最低 \$9.9 买永不过期点数包」反推 \$3,000/月
+- **产品定价策略**：以 **\$9.9 入门点数包（如 50 页，永不过期）** 降低首次付费心理门槛（高转化，不强制包月），同时用 **\$29（200 页主力推荐）** 与 **\$59（600 页团队大包）** 承接百页手册/合同/外贸工厂，将混合客单拉至 **\$14～\$18**（保守按 **\$12～\$15** 计）。
+- **流量门槛**：冲 \$3,000/月需 **170～250 单/月** → 按免登录前 3 页快启后的 **4%～5% 转化率** 倒推，需要 **4,000～6,000 精准月流**。
+- **核心结论**：仅靠现网 10 个母题（预估中性 1,500～2,200 月流 ≈ \$600～\$1,300/月）**远远不够 \$3,000/月**，必须靠「**pSEO 横向扩池至 35～45 个验真专页 + 非 SEO 精准冷启动流 + V1.5 多格式放大**」三路合击。
 
 ---
 
@@ -79,19 +91,31 @@
 
 ---
 
-## 六、技术架构与防 Thin Content 铁律
+## 六、网站 pSEO（程序化 SEO）系统打法（可无限复制的 4 步流水线）
 
-- **唯一渲染架构**：`Next.js App Router`（[web/src/app/[locale]/[slug]/page.tsx](file:///d:/personal-project/fidelPDF/web/src/app/%5Blocale%5D/%5Bslug%5D/page.tsx)）全量 **SSG / ISR 静态直出**；数据经 [web/src/lib/contentStore.ts](file:///d:/personal-project/fidelPDF/web/src/lib/contentStore.ts) 读取，未来运维后台（`/admin`）仅调 [api/ops/revalidate](file:///d:/personal-project/fidelPDF/web/src/app/api/ops/revalidate/route.ts) 触发按需重生成（零伤害 SEO）。旧 `marketing/seo/` 静态目录已退役。
-- **单页防薄页 5 件套**：① 首屏 1 次点击直传 + 免登录前 3 页快启预览；② 零裁切整页真对比图（逐张验收零重影/零漏译/红章二维码无损）；③ 痛点对照表（`VsComparisonSection`，英文垂直页明确对比人工 **\$24.95/页** 耗时 24h vs FidelPDF 秒级保版式 + 活画布微调）；④ 3 步流程 + 24h 粉碎信任条；⑤ 6+ 专属 FAQ（覆盖 20–50 个长尾词变体）+ `FAQPage` JSON-LD + `hreflang`。
+FidelPDF 不写手工重复 HTML，也不搞只换标题的空壳垃圾页，而是跑通了 **「数据验真 → 结构化模板 → 真差异化防薄页 → 按需静态发布」** 四步 pSEO 流水线：
+
+1. **选词准入闸门（只做验真蓝海）**：每个新母题上线前必过「GKP 初筛 → Ahrefs 5 步 URL 级验真」（详见 [SEO_KEYWORD_PLAYBOOK.md](./SEO_KEYWORD_PLAYBOOK.md) 第七节）并记入 `ahrefs_verified.csv`——**无专页存活、意图错位、或被巨头通用页清场的词一律不立项**。
+2. **1 套引擎 + 数据驱动建页（`M 母题 × L 语种`）**：
+   - 新增 1 个母题只需在 `web/src/content/seo/`（未来接入运维后台 DB + [contentStore.ts](file:///d:/personal-project/fidelPDF/web/src/lib/contentStore.ts)）配置 1 份结构化元数据，`Next.js` 通过 `generateStaticParams` 自动编译为 **全量静态 HTML** + 自动注入 `sitemap.xml`、`hreflang`、`Canonical`、`SoftwareApplication` 与 `FAQPage` JSON-LD；未来运维后台修改文案或样张后调用 `/api/ops/revalidate` 秒级 ISR 刷新，**零伤害 SEO**。
+3. **单页防 Thin Content 与吃 50 词簇 6 件套（每页强制配齐）**：
+   - ① **1 次点击预设直传 + 免登录前 3 页快启**（每页自动带入专属 `preset` / `translateImagesDefault` / `sourceSlug`）；
+   - ② **零裁切整页真对比样张 + 200% 全屏检视**（上线前逐张肉眼验收，绝无重影/漏译/红章破损）；
+   - ③ **`Title/H1` + `H2/H3` 精准打主词与核心变体**（绝不靠无效的 `<meta name="keywords">`）；
+   - ④ **可见「支持文件清单（`supportedDocs`）」模块**，自然铺开 8～12 个高价值长尾文件类型；
+   - ⑤ **痛点参数对比表（`VsComparisonSection`）+ 3 步流程 + 24h 粉碎信任条**（直击人工 \$24.95/页与大厂 5MB/10MB 限制）；
+   - ⑥ **专属长尾 FAQ + 通用 CRO FAQ 双融合** + 底部「其他场景」网格互链传导站内权重。
+4. **两阶段品类节奏（彻底拉齐、不冲突）**：
+   - **V1.0 上线期聚焦 PDF**：用现成 40 页 + 引擎抢跑 Google 沙盒与首单收款，绝不因扩格式拖慢上线；
+   - **V1.5 增长期数据驱动扩格式**：先按 5 步法验真 `PPTX / DOCX / XLSX / EPUB`，按实测 ROI 优先接入 XML 结构化格式（工程难度远低于 PDF），复用同一套账号/术语库/\$9.9 点数包把词池放大 2～3 倍。
 
 ---
 
-## 七、最终确认的执行优先级（1 → 2 → 3 → 4）
+## 七、后续工作总路线图（严格按 P0 → P1 → P2 → P3 推进）
 
-1. **🥇 第 1 步（立刻见效，半天）**：
-   - 新建 **`/translate-large-pdf`**（× 4 语，覆盖 `large / over 10mb / long / pdf book` 30+ 词簇，直打 DR 0 吃千流机会）；
-   - 新建 **`/translate-scanned-document`**（× 4 语，主力吃德语 `gescannte pdf übersetzen` KD 1 零在线工具蓝海）；
-   - 精修已上线 **`/translate-legal-document`**（H1/Title 打准复数 `Translate Legal Documents` + 对比 \$24.95/页人工机构）与 **`/translate-diploma`**（补齐 `transcript` +900% 变体）。
-2. **🥈 第 2 步（抢跑 Google 沙盒）**：带着 **40 页**（10 母题 × 4 语）上线正式域名、提 Google Search Console + `sitemap.xml`，并配置 `/translate-bank-statement` 的规范 URL / 301 重定向。
-3. **🥉 第 3 步（变现闭环）**：在 Google 沙盒爬坡期内完成 **账号登录 + 免费 3 页额度 / Stripe 支付退款 + 运维后台（`/admin`）**，同步去 `translate large pdf`（#2）与 `translate scanned document`（#2）的 Reddit 帖自然引流 + Product Hunt / AI 导航站拿首批 5～10 条高质量外链（跨过 3～7 链门槛！）。
-4. **4. 扩池放量（Phase 2B）**：继续按 5 步法验真扩充 **8～12 个英文 KD 0 高客单垂直文档页**（并补测日语 5 个高频短词 GKP），把月流稳步推过 3,500～8,000（\$3,000+/月）。
+| 优先级 | 阶段目标 | 具体待办事项（可验收交付物） |
+| :-: | :--- | :--- |
+| **🔥 P0** | **V1.0 商业闭环上线**<br>（立刻做 · 1～2 周） | 1. **账号 + 永不过期点数系统**：注册登录、免费 3 页预览限制、点数账本（\$9.9 / \$29 / \$59 阶梯点数包，按页扣减与退款回滚）、支付网关接入（Stripe / Paddle / LemonSqueezy）；<br>2. **运维后台（`/admin`）**：订单与支付退款管理、基础配置、漏斗转化统计、SEO 场景样张发布（联动 `/api/ops/revalidate`）；<br>3. **生产部署与抢跑沙盒**：绑定正式域名上线现网 **40 个 SEO 页**，提交 Google Search Console + `sitemap.xml`，配齐 `/translate-bank-statement` 的 `301` 规范跳转。 |
+| **🚀 P1** | **首月冷启动破 DR 0**<br>（上线后 2～4 周） | 1. **拿首批 10～20 条高质量外链（跨过 3～7 链排名门槛）**：发布 Product Hunt、Show HN、提交 30+ AI 工具导航站，把域名从 DR 0 拉到 DR 15～20；<br>2. **非 SEO 精准首单引流**：去实测排前排的 Reddit 痛点帖（`translate large pdf` #2、`translate scanned document` #2 等）真诚答疑；拍 30 秒对比实测短视频（DeepL 崩版 vs FidelPDF 1:1 还原+活画布）发 YouTube / 小红书 / X；<br>3. **埋点与转化优化**：接入 GA4 / PostHog，追踪 `SEO 落地页 → 上传 → 3 页预览 → 付 \$9.9` 每一步流失率并持续调优转化。 |
+| **📈 P2** | **pSEO 横向扩池**<br>（持续 · 每周 3～5 页） | 1. **按 5 步法验真并拆建英文高客单垂直专页**（向 35～45 个母题推进）：优先验真 `transcript translation`（+900%）、`contract translation`、`user manual translation`、`catalog translation`、`thesis/dissertation`、`annual report`、`tender/rfp`、`blueprint`、`deepl 5mb limit` 等；<br>2. **非英语精准补全**：补测 5 个日语高频短词 GKP（`pdf 翻訳 そのまま` 等）；按首波转化数据决定是否开放 `/ko/`（韩语 0 链稳健盘）。 |
+| **⚡ P3** | **V1.5 多格式放大**<br>（首单跑通后启动） | 1. 先用 Ahrefs 5 步法验真 `powerpoint translation`、`excel translation`、`ebook translation`、`word document translation`（GKP 均达 5,000 档）；<br>2. 按实测 ROI 优先接入 XML 格式（`PPTX / DOCX / XLSX / EPUB`）直连现有翻译引擎、术语库与 \$9.9 点数包，并同步上线对应 pSEO 矩阵冲破 **\$3,000+/月**。 |
