@@ -5,28 +5,17 @@ export const SCENARIOS_PART6: ScenarioSpec[] = [
     slug: "translate-sds",
     preset: "contract_finance",
     defaultTargetLang: { en: "en", zh: "zh", ja: "ja", de: "de" },
-    translateImagesDefault: false,
+    translateImagesDefault: true,
     samples: [
       {
         id: "sds_zh",
         srcImg: "/seo/translate-sds/sds_zh_src.webp",
         dstImg: "/seo/translate-sds/sds_zh_dst.webp",
         label: {
-          en: "GHS Safety Data Sheet with Hazard Pictograms (EN → ZH)",
-          zh: "GHS 化学品安全技术说明书 + 危险象形图（英 → 中）",
-          ja: "GHS 安全データシート・絵表示保持（英 → 中）",
-          de: "GHS-Sicherheitsdatenblatt mit Gefahrenpiktogrammen (EN → ZH)",
-        },
-      },
-      {
-        id: "sds_de",
-        srcImg: "/seo/translate-sds/sds_de_src.webp",
-        dstImg: "/seo/translate-sds/sds_de_dst.webp",
-        label: {
-          en: "REACH SDS Multi-Page Table (EN → DE)",
-          zh: "欧盟 REACH SDS 跨页成分表格（英 → 德）",
-          ja: "EU REACH SDS 複数ページ表（英 → 独）",
-          de: "EU-REACH Sicherheitsdatenblatt (EN → DE)",
+          en: "SGS Safety Data Sheet · Embedded Footer Translated, Red Seal & QR Intact (EN → ZH)",
+          zh: "SGS 安全技术说明书 · 底部免责图片同步译出、红章手签与二维码无损（英 → 中）",
+          ja: "SGS 安全データシート・フッター画像も翻訳、印影＆QR完全保護（英 → 中）",
+          de: "SGS-Sicherheitsdatenblatt · Fußzeilen-Bild übersetzt, Siegel & QR intakt (EN → ZH)",
         },
       },
     ],

@@ -1,7 +1,7 @@
 # FidelPDF SEO 唯一事实标准（Single Source of Truth · V5.1 实测锁盘版）
 
 > **生效日期**：2026-12-28 ｜ **数据底座**：100% 实测溯源——[marketing/data/Keyword Stats*.csv](file:///d:/personal-project/fidelPDF/marketing/data/)（130 个非零 GKP 词）+ [marketing/data/ahrefs_verified.csv](file:///d:/personal-project/fidelPDF/marketing/data/ahrefs_verified.csv)（**13 个决胜词完整 SERP URL 级验真**）。
-> **权威声明**：本文为全仓库唯一有效的 SEO 规划、词库、页数口径与施工顺序。历史旧稿（100 页 / 60 页）已归档至 [marketing/archive/](file:///d:/personal-project/fidelPDF/marketing/archive/)。
+> **权威声明**：本文为全仓库唯一有效的 SEO 规划、词库、页数口径与施工顺序。历史旧稿（100 页 / 60 页）与退役的 `marketing/seo/` 静态目录已彻底从工作区清除（Git 历史可查）。
 
 ---
 
