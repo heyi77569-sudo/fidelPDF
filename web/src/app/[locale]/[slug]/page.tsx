@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { CheckCircle2 } from "lucide-react";
-import { BeforeAfterSlider } from "@/components/marketing/BeforeAfterSlider";
-import { InstantUploadCard } from "@/components/marketing/InstantUploadCard";
+import { MacHeroStage, MacSplitGallery } from "@/components/marketing/MacShowcase";
+import { QuickUploadAction } from "@/components/marketing/QuickUploadAction";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
 import { ALL_SCENARIOS, getScenarioBySlug } from "@/content/seo";
@@ -13,9 +12,7 @@ import { getMessages } from "@/messages";
 export function generateStaticParams() {
   const out: { locale: string; slug: string }[] = [];
   for (const locale of LOCALES) {
-    for (const sc of ALL_SCENARIOS) {
-      out.push({ locale, slug: sc.slug });
-    }
+    for (const sc of ALL_SCENARIOS) out.push({ locale, slug: sc.slug });
   }
   return out;
 }
@@ -57,6 +54,15 @@ export default async function ScenarioSeoPage({
   const copy = sc.copy[locale];
   const others = ALL_SCENARIOS.filter((item) => item.slug !== sc.slug);
 
+  const sampleCases = sc.samples.map((s) => ({
+    id: s.id,
+    title: s.label[locale] || s.label.en,
+    badge: copy.badge,
+    subtitle: copy.subheadline,
+    srcImg: s.srcImg,
+    dstImg: s.dstImg,
+  }));
+
   const jsonLd = [
     {
       "@context": "https://schema.org",
@@ -78,90 +84,126 @@ export default async function ScenarioSeoPage({
   ];
 
   return (
-    <div className="min-h-screen bg-[#f5f5f7] text-[#1d1d1f]">
+    <div className="min-h-screen bg-white text-[#1d1d1f]">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
       <SiteHeader locale={locale} messages={m} currentSubPath={`/${sc.slug}`} />
 
-      <main className="mx-auto max-w-[1180px] px-6 py-10 sm:py-14">
-        <Link href={localePath(locale, "/")} className="text-[13px] font-semibold text-[#0071e3] hover:underline">
-          {m.seoCommon.backHome}
-        </Link>
+      <main>
+        {/* Apple Mac Hero */}
+        <section className="bg-gradient-to-b from-white to-[#f5f5f7] pb-16 pt-14 text-center sm:pt-20">
+          <div className="mx-auto max-w-[1180px] px-6">
+            <div className="mb-3 text-[13px] font-semibold tracking-[0.02em] text-[#0071e3]">
+              FidelPDF · {copy.badge}
+            </div>
+            <h1 className="mx-auto mb-4.5 max-w-[840px] text-[clamp(34px,5vw,56px)] font-bold leading-[1.08] tracking-[-0.035em] text-[#1d1d1f]">
+              {copy.headline}
+            </h1>
+            <p className="mx-auto mb-7 max-w-[680px] text-[clamp(17px,1.9vw,21px)] leading-[1.48] text-[#6e6e73]">
+              {copy.subheadline}
+            </p>
 
-        <section className="mt-5 text-center">
-          <span className="inline-flex rounded-full border border-[#0071e3]/20 bg-[#0071e3]/[0.07] px-3.5 py-1 text-[11px] font-bold tracking-wider text-[#0071e3]">
-            {copy.badge}
-          </span>
-          <h1 className="mx-auto mt-4 max-w-4xl text-[32px] font-extrabold leading-[1.12] tracking-tight sm:text-[46px]">
-            {copy.headline}
-          </h1>
-          <p className="mx-auto mt-4 max-w-2xl text-[16px] leading-relaxed text-[#6e6e73]">{copy.subheadline}</p>
-        </section>
+            <div className="mb-4">
+              <QuickUploadAction
+                locale={locale}
+                messages={m}
+                primaryLabel={m.home.startFreeBtn}
+                secondaryLabel={m.seoCommon.backHome}
+                secondaryHref={localePath(locale, "/")}
+                defaultPreset={sc.preset}
+                defaultDstLang={sc.defaultTargetLang[locale]}
+                defaultTranslateImages={sc.translateImagesDefault}
+                sourceSlug={sc.slug}
+              />
+            </div>
+            <div className="mb-11 text-[13px] text-[#6e6e73]">{m.seoCommon.uploadCta}</div>
 
-        {/* Interactive Real Sample Comparison */}
-        <section className="mt-10">
-          <BeforeAfterSlider
-            samples={sc.samples}
-            locale={locale}
-            beforeLabel={m.seoCommon.beforeLabel}
-            afterLabel={m.seoCommon.afterLabel}
-            dragHint={m.seoCommon.dragToCompare}
-          />
-        </section>
-
-        {/* Zero-Login Scenario Upload Box */}
-        <section className="mx-auto mt-10 max-w-3xl">
-          <InstantUploadCard
-            locale={locale}
-            messages={m}
-            defaultPreset={sc.preset}
-            defaultDstLang={sc.defaultTargetLang[locale]}
-            defaultTranslateImages={sc.translateImagesDefault}
-            sourceSlug={sc.slug}
-            headingOverride={m.seoCommon.tryThisScenario}
-            subOverride={m.seoCommon.uploadCta}
-          />
-        </section>
-
-        {/* Technical Differentiators */}
-        <section className="mt-14 rounded-3xl border border-black/[0.07] bg-white p-7 sm:p-9">
-          <h2 className="text-[22px] font-extrabold tracking-tight">{m.seoCommon.whyFidelTitle}</h2>
-          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
-            {copy.painPoints.map((pt) => (
-              <div key={pt} className="flex items-start gap-2.5 rounded-2xl bg-[#f5f5f7] p-4 text-[13.5px] leading-relaxed">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0fb978]" />
-                <span>{pt}</span>
-              </div>
-            ))}
+            {sampleCases[0] && (
+              <MacHeroStage
+                item={sampleCases[0]}
+                allItems={sampleCases}
+                beforeLabel={m.seoCommon.beforeLabel}
+                afterLabel={m.seoCommon.afterLabel}
+                stageBtnLabel={m.seoCommon.dragToCompare}
+              />
+            )}
           </div>
         </section>
 
-        {/* FAQ */}
-        <section className="mt-12">
-          <h2 className="mb-5 text-[22px] font-extrabold tracking-tight">{m.seoCommon.faqTitle}</h2>
-          <div className="grid gap-3.5 md:grid-cols-2">
-            {copy.faqs.map((item) => (
-              <div key={item.q} className="rounded-2xl border border-black/[0.07] bg-white p-5">
-                <h3 className="text-[15px] font-bold text-[#1d1d1f]">{item.q}</h3>
-                <p className="mt-2 text-[13.5px] leading-relaxed text-[#6e6e73]">{item.a}</p>
-              </div>
-            ))}
+        {/* Real Samples Split Gallery */}
+        <section id="examples" className="bg-white py-20">
+          <div className="mx-auto max-w-[1180px] px-6">
+            <div className="mx-auto mb-10 max-w-[720px] text-center">
+              <h2 className="mb-2.5 text-[clamp(26px,3.8vw,40px)] font-bold tracking-[-0.03em]">{copy.title}</h2>
+              <p className="text-[17px] text-[#6e6e73]">{m.seoCommon.dragToCompare}</p>
+            </div>
+            <MacSplitGallery
+              items={sampleCases}
+              beforeLabel={m.seoCommon.beforeLabel}
+              afterLabel={m.seoCommon.afterLabel}
+            />
           </div>
         </section>
 
-        {/* Internal Linking Matrix */}
-        <section className="mt-14">
-          <h2 className="mb-4 text-[18px] font-bold tracking-tight">{m.seoCommon.otherScenarios}</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {others.map((item) => (
-              <Link
-                key={item.slug}
-                href={localePath(locale, `/${item.slug}`)}
-                className="rounded-2xl border border-black/[0.07] bg-white p-4 transition hover:border-[#0071e3]/40 hover:shadow-md"
-              >
-                <div className="text-[10px] font-bold tracking-wider text-[#0071e3]">{item.copy[locale].badge}</div>
-                <div className="mt-1 text-[14px] font-bold text-[#1d1d1f]">{item.copy[locale].title}</div>
-              </Link>
-            ))}
+        {/* Bento Feature Cards */}
+        <section id="features" className="bg-[#f5f5f7] py-20">
+          <div className="mx-auto max-w-[1180px] px-6">
+            <div className="mx-auto mb-10 max-w-[720px] text-center">
+              <h2 className="text-[clamp(26px,3.8vw,40px)] font-bold tracking-[-0.03em]">{m.seoCommon.whyFidelTitle}</h2>
+            </div>
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              {copy.painPoints.map((pt, idx) => (
+                <div key={pt} className="rounded-[24px] border border-black/[0.08] bg-white p-7 shadow-[0_4px_24px_rgba(0,0,0,0.04)]">
+                  <div className="mb-2 text-[12px] font-semibold uppercase tracking-[0.04em] text-[#0071e3]">
+                    0{idx + 1} · {copy.badge}
+                  </div>
+                  <p className="text-[15.5px] leading-[1.6] text-[#1d1d1f]">{pt}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Accordion FAQ */}
+        <section id="faq" className="bg-white py-20">
+          <div className="mx-auto max-w-[780px] px-6">
+            <h2 className="mb-8 text-center text-[clamp(26px,3.6vw,38px)] font-bold tracking-[-0.03em]">
+              {m.seoCommon.faqTitle}
+            </h2>
+            <div className="flex flex-col gap-3">
+              {copy.faqs.map((item, idx) => (
+                <details
+                  key={item.q}
+                  open={idx === 0}
+                  className="group rounded-[18px] border border-black/[0.08] bg-[#f5f5f7]/60 px-6 py-4.5"
+                >
+                  <summary className="flex cursor-pointer list-none items-center justify-between text-[16px] font-semibold text-[#1d1d1f]">
+                    <span>{item.q}</span>
+                    <span className="ml-4 text-[20px] font-normal text-[#6e6e73] group-open:hidden">+</span>
+                    <span className="ml-4 hidden text-[20px] font-normal text-[#6e6e73] group-open:inline">−</span>
+                  </summary>
+                  <p className="mt-3 text-[15px] leading-[1.65] text-[#6e6e73]">{item.a}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Other Scenarios + Final CTA */}
+        <section className="bg-[#f5f5f7] py-16">
+          <div className="mx-auto max-w-[1180px] px-6">
+            <h2 className="mb-5 text-center text-[20px] font-bold tracking-tight">{m.seoCommon.otherScenarios}</h2>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {others.map((item) => (
+                <Link
+                  key={item.slug}
+                  href={localePath(locale, `/${item.slug}`)}
+                  className="rounded-[18px] border border-black/[0.08] bg-white p-4 transition hover:-translate-y-0.5 hover:border-[#0071e3]/40 hover:shadow-md"
+                >
+                  <div className="text-[11px] font-semibold tracking-wider text-[#0071e3]">{item.copy[locale].badge}</div>
+                  <div className="mt-1 text-[14.5px] font-semibold text-[#1d1d1f]">{item.copy[locale].title}</div>
+                </Link>
+              ))}
+            </div>
           </div>
         </section>
       </main>

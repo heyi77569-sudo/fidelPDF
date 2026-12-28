@@ -6,6 +6,9 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  experimental: {
+    middlewareClientMaxBodySize: "200mb",
+  },
   async rewrites() {
     return [
       {

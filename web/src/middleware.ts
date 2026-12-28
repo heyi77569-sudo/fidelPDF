@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DEFAULT_LOCALE, LOCALES } from "./lib/i18n";
 
-const NON_DEFAULT_LOCALES = LOCALES.filter((l) => l !== DEFAULT_LOCALE);
+const ALL_LOCALE_PREFIXES = LOCALES;
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Skip internal Next assets, API proxy, static files, and SEO root files.
+  // Never intercept API proxy, static assets, or root SEO files (prevents 10MB body buffering).
   if (
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api/") ||
@@ -19,26 +19,19 @@ export function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // Canonicalize /en/... -> /... so English never duplicates URLs.
-  if (pathname === "/en" || pathname.startsWith("/en/")) {
-    const url = req.nextUrl.clone();
-    url.pathname = pathname.slice(3) || "/";
-    return NextResponse.redirect(url, 308);
-  }
-
-  // Non-default locale prefixes pass straight through to app/[locale].
-  for (const loc of NON_DEFAULT_LOCALES) {
+  // Pass through any explicit locale prefix (/en, /zh, /ja, /de) without 308 loops.
+  for (const loc of ALL_LOCALE_PREFIXES) {
     if (pathname === `/${loc}` || pathname.startsWith(`/${loc}/`)) {
       return NextResponse.next();
     }
   }
 
-  // Prefixless paths internally render the default English locale.
+  // Prefixless paths (/, /app, /translate-...) render default English cleanly via rewrite.
   const url = req.nextUrl.clone();
-  url.pathname = pathname === "/" ? "/en" : `/en${pathname}`;
+  url.pathname = pathname === "/" ? `/${DEFAULT_LOCALE}` : `/${DEFAULT_LOCALE}${pathname}`;
   return NextResponse.rewrite(url);
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!api/|_next/static|_next/image|seo/|favicon\\.ico|robots\\.txt|sitemap\\.xml|logo\\.svg).*)"],
 };
