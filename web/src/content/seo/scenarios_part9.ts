@@ -20,8 +20,8 @@ export const SCENARIOS_PART9: ScenarioSpec[] = [
       },
       {
         id: "scanned_bank",
-        srcImg: "/seo/translate-bank-statement-pdf/ccb_src.webp",
-        dstImg: "/seo/translate-bank-statement-pdf/ccb_dst.webp",
+        srcImg: "/seo/translate-bank-statement/ccb_src.webp",
+        dstImg: "/seo/translate-bank-statement/ccb_dst.webp",
         label: {
           en: "Scanned Bank Statement · Red Official Stamp & 30-Row Grid (ZH → EN)",
           zh: "带红章银行流水扫描件 · 公章顶层无损回盖（中 → 英）",

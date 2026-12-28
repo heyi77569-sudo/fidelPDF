@@ -150,3 +150,23 @@ Google Keyword Planner 给的是 10 倍宽区间和广告竞争，**不能直接
   3. **正文「支持文件清单」**：把具体长尾文件类型（如 `Sales Contracts`、`NDAs`、`Lease Agreements`、`Power of Attorney`、`Affidavits`）自然列出；
   4. **专属 FAQ + `FAQPage` JSON-LD**：专门覆盖长尾问句（如 *"How to translate a 50-page legal PDF without breaking clause numbering?"*）；
   5. **对比样张 `alt` 文本 & 站内内链锚文本**：用准确描述自然带出扩展词。
+
+---
+
+## 八、核心页冲进 Google Top 1～3 的 4 步实操打法
+
+> 实测我们 5 个核心页（`translate-large-pdf`、`translate-legal-document`、`translate-diploma`、`translate-technical-manual`、`translate-medical-record`）的首页门槛仅 **1～7 个外链域名**，按以下 4 步即可把核心页真正推到前列：
+
+1. **站内体验与权重金字塔拉满（进前 10 入场券）**：
+   - `Title/H1`、URL（不乱加 `-pdf` 后缀，如 `/translate-bank-statement`）与 5 个可见词簇位全部对齐；
+   - 靠 **DeepL/Google 翻崩 vs FidelPDF 原版式真对比图 + 免登录 1 击直传前 3 页快启** 拉长停留、压低回退（低 Pogo-sticking），吃满 Google 点击满意度信号；
+   - 首页 Hero、顶栏/Footer 与所有内页呈“金字塔”集中给 5 个核心页导权，不平均摊薄内链。
+2. **两波干净外链冷启动（冲进前 3 的临门一脚）**：
+   - **第 1 波（上线第 1 周 · 拉整站 DR 破沙盒）**：提交 Product Hunt、AlternativeTo（挂到 DeepL / DocTranslator / Adobe 替代品下）、TAAFT / Toolify / Futurepedia / SaaSHub / G2 等 25～30 个导航与评测站，先拿 15～25 条高权重域名外链，把域名从 DR 0 拉到 DR 15～20；
+   - **第 2 波（上线 2～6 周 · 给核心页定向打 3～8 条相关链）**：用免费 Pro 点数换海外留学/法律科技/效率工具博客真实测评链接（精准锚文本直指对应核心页）；配合 Reddit 痛点答疑与 YouTube 实测视频简介外链，带真实用户点击加速出沙盒。
+3. **建「主题集群（Topic Cluster）」给核心页输血（反杀 DR 57 老站）**：
+   - 围绕每个 S0 核心页写 **3～5 篇实操排雷长尾攻略文**（如围绕 `/translate-large-pdf` 写 *"How to Translate a PDF Over 10MB When Google Translate Fails"*、*"DeepL 5MB Limit Workarounds"*；围绕 `/translate-legal-document` 写 *"How to Translate Scanned Contracts Without Losing Signatures"*）；
+   - 每篇攻略首段与结尾用精准锚文本内链回核心工具页，用零竞争长尾先吃流，再把垂直主题权威度（Topical Authority）源源不断灌进核心页。
+4. **上线 60 天后用 Google Search Console（GSC）精准补刀**：
+   - 打开 GSC「效果 → 查询词」，专筛 **已排第 5～18 名、有展现但点击少** 的真实词；
+   - 将这些 Google 已认可相关的词自然补进对应核心页的 **H2 小标题与 FAQ**，并补 1～2 条相关外链，通常 **2～4 周即可从第二页跃进 Top 1～3**。

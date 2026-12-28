@@ -31,15 +31,15 @@ export interface ScenarioSpec {
 
 export const SCENARIOS: ScenarioSpec[] = [
   {
-    slug: "translate-bank-statement-pdf",
+    slug: "translate-bank-statement",
     preset: "contract_finance",
     defaultTargetLang: { en: "en", zh: "zh", ja: "ja", de: "de" },
     translateImagesDefault: false,
     samples: [
       {
         id: "ccb",
-        srcImg: "/seo/translate-bank-statement-pdf/ccb_src.webp",
-        dstImg: "/seo/translate-bank-statement-pdf/ccb_dst.webp",
+        srcImg: "/seo/translate-bank-statement/ccb_src.webp",
+        dstImg: "/seo/translate-bank-statement/ccb_dst.webp",
         label: {
           en: "China Construction Bank Statement · Red Stamp & 30-Row Table (ZH → EN)",
           zh: "中国建设银行个人活期流水 · 红章与 30 行精密表（中 → 英）",
@@ -49,8 +49,8 @@ export const SCENARIOS: ScenarioSpec[] = [
       },
       {
         id: "truist",
-        srcImg: "/seo/translate-bank-statement-pdf/truist_src.webp",
-        dstImg: "/seo/translate-bank-statement-pdf/truist_dst.webp",
+        srcImg: "/seo/translate-bank-statement/truist_src.webp",
+        dstImg: "/seo/translate-bank-statement/truist_dst.webp",
         label: {
           en: "Truist Corporate Bank Statement (EN → ZH)",
           zh: "美国 Truist 企业银行流水（英 → 中）",
@@ -60,8 +60,8 @@ export const SCENARIOS: ScenarioSpec[] = [
       },
       {
         id: "sbi",
-        srcImg: "/seo/translate-bank-statement-pdf/sbi_src.webp",
-        dstImg: "/seo/translate-bank-statement-pdf/sbi_dst.webp",
+        srcImg: "/seo/translate-bank-statement/sbi_src.webp",
+        dstImg: "/seo/translate-bank-statement/sbi_dst.webp",
         label: {
           en: "SBI Sumishin Scanned Statement with Red Seal (JA → EN)",
           zh: "日本住信 SBI 扫描流水 + 红色公章（日 → 英）",

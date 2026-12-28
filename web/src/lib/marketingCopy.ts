@@ -23,7 +23,7 @@ const EN_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "Brochures",
     "translate-technical-manual": "Manuals & CAD",
-    "translate-bank-statement-pdf": "Bank Statements",
+    "translate-bank-statement": "Bank Statements",
     "translate-diploma": "Certificates",
   },
   galleryFilters: {
@@ -72,7 +72,7 @@ const ZH_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "海外宣传册",
     "translate-technical-manual": "操作手册与图纸",
-    "translate-bank-statement-pdf": "银行流水",
+    "translate-bank-statement": "银行流水",
     "translate-diploma": "官方证书",
   },
   galleryFilters: {
@@ -121,7 +121,7 @@ const JA_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "海外パンフレット",
     "translate-technical-manual": "マニュアル・図面",
-    "translate-bank-statement-pdf": "銀行明細",
+    "translate-bank-statement": "銀行明細",
     "translate-diploma": "証明書・学位記",
   },
   galleryFilters: {
@@ -170,7 +170,7 @@ const DE_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "Broschüren",
     "translate-technical-manual": "Handbücher & CAD",
-    "translate-bank-statement-pdf": "Kontoauszüge",
+    "translate-bank-statement": "Kontoauszüge",
     "translate-diploma": "Urkunden",
   },
   galleryFilters: {

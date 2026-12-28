@@ -25,7 +25,7 @@ const RAW_SCENARIOS: ScenarioSpec[] = [
 const PRIORITY_SLUGS = [
   "translate-brochure",
   "translate-technical-manual",
-  "translate-bank-statement-pdf",
+  "translate-bank-statement",
   "translate-diploma",
   "translate-legal-document",
   "translate-large-pdf",
@@ -38,7 +38,7 @@ const PRIORITY_SLUGS = [
 export const HERO_FEATURED_SLUGS = [
   "translate-brochure",
   "translate-technical-manual",
-  "translate-bank-statement-pdf",
+  "translate-bank-statement",
   "translate-diploma",
 ] as const;
 
@@ -47,7 +47,7 @@ export const SCENARIO_CATEGORY_MAP: Record<string, Exclude<ScenarioCategory, "al
   "translate-technical-manual": "manual",
   "translate-large-pdf": "manual",
   "translate-sds": "manual",
-  "translate-bank-statement-pdf": "finance",
+  "translate-bank-statement": "finance",
   "translate-diploma": "certificate",
   "translate-research-paper": "certificate",
   "translate-legal-document": "legal_med",

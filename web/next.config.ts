@@ -9,6 +9,25 @@ const nextConfig: NextConfig = {
   experimental: {
     middlewareClientMaxBodySize: "200mb",
   },
+  async redirects() {
+    return [
+      {
+        source: "/translate-bank-statement-pdf",
+        destination: "/translate-bank-statement",
+        statusCode: 301,
+      },
+      {
+        source: "/en/translate-bank-statement-pdf",
+        destination: "/translate-bank-statement",
+        statusCode: 301,
+      },
+      {
+        source: "/:locale(zh|ja|de)/translate-bank-statement-pdf",
+        destination: "/:locale/translate-bank-statement",
+        statusCode: 301,
+      },
+    ];
+  },
   async rewrites() {
     return {
       beforeFiles: [],

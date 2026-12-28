@@ -10,7 +10,7 @@
 | 维度 | 已落盘成果（100% 与代码一致） |
 | :--- | :--- |
 | **1. 架构与路由** | 搭建完成 Next.js App Router（`web/`）全静态 **SSG/ISR** 架构，支持 4 语种（`en` 无前缀、`/zh`、`/ja`、`/de`），自动生成 `sitemap.xml`、`robots.txt`、Canonical、`hreflang`（含 `x-default`）、`SoftwareApplication` 与 `FAQPage` JSON-LD；预留服务端仓库 [contentStore.ts](file:///d:/personal-project/fidelPDF/web/src/lib/contentStore.ts) 与运维后台按需刷新接口 [api/ops/revalidate](file:///d:/personal-project/fidelPDF/web/src/app/api/ops/revalidate/route.ts)（不伤 SEO）。 |
-| **2. 现网已建 SEO 页** | 已上线 **10 个母题 × 4 语 = 40 个场景落地页**（加 4 首页 + 4 工作台共 **53/53** 静态构建全绿）：`translate-brochure`、`translate-technical-manual`、`translate-bank-statement-pdf`、`translate-diploma`、`translate-legal-document`、`translate-large-pdf`、`translate-scanned-document`、`translate-medical-record`、`translate-sds`、`translate-research-paper`。 |
+| **2. 现网已建 SEO 页** | 已上线 **10 个母题 × 4 语 = 40 个场景落地页**（加 4 首页 + 4 工作台共 **53/53** 静态构建全绿）：`translate-brochure`、`translate-technical-manual`、`translate-bank-statement`（旧 `-pdf` 已配 `301`）、`translate-diploma`、`translate-legal-document`、`translate-large-pdf`、`translate-scanned-document`、`translate-medical-record`、`translate-sds`、`translate-research-paper`。 |
 | **3. 高转化交互与样张** | 完成 Plan A 主打宣传语、**1 次点击直传 + 全屏拖放**、免登录前 3 页快启预览（SSE 零缓冲首事件 `0.11s`）、**零裁切整页对比 Hero**（竖版左右对照 / 横版卷帘 + 200% 全屏检视）、可见「支持文件清单」词簇墙、痛点对比表与 6+ 场景 FAQ；全部 38 张在用 WebP 样张逐张验收（含 `FIX-081` SGS 页脚底图全译+红章无损、Nanlite 画册、建行流水、德比学位证、CWDZ 规格表）。 |
 | **4. 数据验真与代码大清仓** | 完成 130 词 GKP 核查与 13 词 Ahrefs URL 级验真，拆穿西语 `34K` 通用页幻觉、法语假低 KD 与 `menu` 手机 App 错位；彻底清空 195 个退役静态 HTML/废稿/废图（减重 ~33 MB），实现 **`UNUSED: 0` / `MISSING: 0`**。 |
 
@@ -46,7 +46,7 @@
 | **✅ S1** | `/translate-technical-manual` | `technical manual translation` | **500** (`+900%`) | **\$0.31–\$36.32** | **1** | 有 | **37～102**（宽词 **381**） | #2 仅 **1 链**，**首页 0 家 AI 工具**；超高 B2B 客单（Hero #2） |
 | **✅ S1** | `/translate-medical-record` | `medical record translation` | **50** / 5,000 | **\$2.63–\$18.57** | **0** | **无** | **39～224 / 月** | **DR 24 (0 链) 排 #4、DR 33 (2 链) 排 #2**；SI 单位保护 + 24h 粉碎 |
 | **✅ S1** | `/translate-brochure` | `brochure translation` | **500** (`0%`) | \$0.64–\$7.91 | **0** | 有 | **46～103 / 月** | 前 5 全 **0～1 链**，**首页 0 家 AI 工具**；合 `catalog` 词簇 + Hero #1 门面 |
-| **✅ S1** | `/translate-bank-statement-pdf` | `bank statement translation` | **500** (`0%`) | **\$2.35–\$8.85** | **0** | 有 | **16～92 / 月** | 前 5 全 **0～1 链**，AI 工具排 #3/#6；**前 9 URL 均无 `-pdf`，后期配 `/translate-bank-statement` 301** |
+| **✅ S1** | `/translate-bank-statement` | `bank statement translation` | **500** (`0%`) | **\$2.35–\$8.85** | **0** | 有 | **16～92 / 月** | 前 5 全 **0～1 链**，AI 工具排 #3/#6；**已规范去 `-pdf` 后缀，旧 `/translate-bank-statement-pdf` 已配全语种 `301`** |
 | **B1** | `/translate-sds` | `sds translation` | **500** (`+900%`) | **\$2.38–\$45.02** | 0* | — | 低流超高客单 | B2B 合规超高价长尾，页脚图译出 + 红章无损 |
 | **B2** | `/translate-research-paper` | `research paper translation` | **500** (`0%`) | \$0.11–\$2.35 | 待核 | — | 学术订阅盘 | 吃双栏论文/公式复购订阅 |
 
@@ -115,7 +115,7 @@ FidelPDF 不写手工重复 HTML，也不搞只换标题的空壳垃圾页，而
 
 | 优先级 | 阶段目标 | 具体待办事项（可验收交付物） |
 | :-: | :--- | :--- |
-| **🔥 P0** | **V1.0 商业闭环上线**<br>（立刻做 · 1～2 周） | 1. **账号 + 永不过期点数系统**：注册登录、免费 3 页预览限制、点数账本（\$9.9 / \$29 / \$59 阶梯点数包，按页扣减与退款回滚）、支付网关接入（Stripe / Paddle / LemonSqueezy）；<br>2. **运维后台（`/admin`）**：订单与支付退款管理、基础配置、漏斗转化统计、SEO 场景样张发布（联动 `/api/ops/revalidate`）；<br>3. **生产部署与抢跑沙盒**：绑定正式域名上线现网 **40 个 SEO 页**，提交 Google Search Console + `sitemap.xml`，配齐 `/translate-bank-statement` 的 `301` 规范跳转。 |
+| **🔥 P0** | **V1.0 商业闭环上线**<br>（立刻做 · 1～2 周） | 1. **账号 + 永不过期点数系统**：注册登录、免费 3 页预览限制、点数账本（\$9.9 / \$29 / \$59 阶梯点数包，按页扣减与退款回滚）、支付网关接入（Stripe / Paddle / LemonSqueezy）；<br>2. **运维后台（`/admin`）**：订单与支付退款管理、基础配置、漏斗转化统计、SEO 场景样张发布（联动 `/api/ops/revalidate`）；<br>3. **生产部署与抢跑沙盒**：绑定正式域名上线现网 **40 个 SEO 页**，提交 Google Search Console + `sitemap.xml`。 |
 | **🚀 P1** | **首月冷启动破 DR 0**<br>（上线后 2～4 周） | 1. **拿首批 10～20 条高质量外链（跨过 3～7 链排名门槛）**：发布 Product Hunt、Show HN、提交 30+ AI 工具导航站，把域名从 DR 0 拉到 DR 15～20；<br>2. **非 SEO 精准首单引流**：去实测排前排的 Reddit 痛点帖（`translate large pdf` #2、`translate scanned document` #2 等）真诚答疑；拍 30 秒对比实测短视频（DeepL 崩版 vs FidelPDF 1:1 还原+活画布）发 YouTube / 小红书 / X；<br>3. **埋点与转化优化**：接入 GA4 / PostHog，追踪 `SEO 落地页 → 上传 → 3 页预览 → 付 \$9.9` 每一步流失率并持续调优转化。 |
 | **📈 P2** | **pSEO 横向扩池**<br>（持续 · 每周 3～5 页） | 1. **按 5 步法验真并拆建英文高客单垂直专页**（向 35～45 个母题推进）：优先验真 `transcript translation`（+900%）、`contract translation`、`user manual translation`、`catalog translation`、`thesis/dissertation`、`annual report`、`tender/rfp`、`blueprint`、`deepl 5mb limit` 等；<br>2. **非英语精准补全**：补测 5 个日语高频短词 GKP（`pdf 翻訳 そのまま` 等）；按首波转化数据决定是否开放 `/ko/`（韩语 0 链稳健盘）。 |
 | **⚡ P3** | **V1.5 多格式放大**<br>（首单跑通后启动） | 1. 先用 Ahrefs 5 步法验真 `powerpoint translation`、`excel translation`、`ebook translation`、`word document translation`（GKP 均达 5,000 档）；<br>2. 按实测 ROI 优先接入 XML 格式（`PPTX / DOCX / XLSX / EPUB`）直连现有翻译引擎、术语库与 \$9.9 点数包，并同步上线对应 pSEO 矩阵冲破 **\$3,000+/月**。 |
