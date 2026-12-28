@@ -148,17 +148,6 @@ export const SCENARIOS: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
-        id: "nanlite_p1",
-        srcImg: "/seo/translate-brochure/nanlite_p1_src.webp",
-        dstImg: "/seo/translate-brochure/nanlite_p1_dst.webp",
-        label: {
-          en: "Nanlite Forza 150 Studio Lighting Product Brochure (EN → ZH)",
-          zh: "Nanlite Forza 150 专业影视灯出海宣传册（英 → 中）",
-          ja: "Nanlite Forza 150 撮影照明 製品パンフレット（英 → 中）",
-          de: "Nanlite Forza 150 Produktbroschüre · Studio-Licht (EN → ZH)",
-        },
-      },
-      {
         id: "google_p6",
         srcImg: "/seo/translate-brochure/google_p6_src.webp",
         dstImg: "/seo/translate-brochure/google_p6_dst.webp",
@@ -167,6 +156,28 @@ export const SCENARIOS: ScenarioSpec[] = [
           zh: "Google.org 2025 年度报告 · Bento 数据卡与趋势图（英 → 中）",
           ja: "Google.org 2025 レポート・Bento カード＆グラフ（英 → 中）",
           de: "Google.org 2025 Impact Report · Bento-Karten & Chart (EN → ZH)",
+        },
+      },
+      {
+        id: "yushi_p5",
+        srcImg: "/seo/translate-brochure/yushi_p5_src.webp",
+        dstImg: "/seo/translate-brochure/yushi_p5_dst.webp",
+        label: {
+          en: "Yushi Stone Backlit Marble Island Brochure & Spec Table (EN → ZH)",
+          zh: "高端透光大理石中岛画册 · 实景摄影与规格参数表（英 → 中）",
+          ja: "高級大理石アイランドカタログ・写真＆仕様表（英 → 中）",
+          de: "Luxus-Marmor-Kücheninsel Broschüre & Maßtabelle (EN → ZH)",
+        },
+      },
+      {
+        id: "nanlite_p1",
+        srcImg: "/seo/translate-brochure/nanlite_p1_src.webp",
+        dstImg: "/seo/translate-brochure/nanlite_p1_dst.webp",
+        label: {
+          en: "Nanlite Forza 150 Studio Lighting Product Brochure (EN → ZH)",
+          zh: "Nanlite Forza 150 专业影视灯出海宣传册（英 → 中）",
+          ja: "Nanlite Forza 150 撮影照明 製品パンフレット（英 → 中）",
+          de: "Nanlite Forza 150 Produktbroschüre · Studio-Licht (EN → ZH)",
         },
       },
       {

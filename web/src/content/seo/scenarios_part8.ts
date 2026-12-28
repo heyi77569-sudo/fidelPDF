@@ -9,13 +9,13 @@ export const SCENARIOS_PART8: ScenarioSpec[] = [
     samples: [
       {
         id: "large_report",
-        srcImg: "/seo/translate-brochure/google_p6_src.webp",
-        dstImg: "/seo/translate-brochure/google_p6_dst.webp",
+        srcImg: "/seo/translate-brochure/google_p3_src.webp",
+        dstImg: "/seo/translate-brochure/google_p3_dst.webp",
         label: {
-          en: "Multi-Page Impact Report · Charts, Callouts & Tables (EN → ZH)",
-          zh: "长篇年度报告 · 图表卡片与多页数据排版（英 → 中）",
-          ja: "長編レポート・グラフカードと複数ページ構成（英 → 中）",
-          de: "Mehrseitiger Bericht · Diagramme & Kartenlayout (EN → ZH)",
+          en: "Multi-Page Impact Report · Executive Editorial Spread (EN → ZH)",
+          zh: "长篇年度报告 · 人物肖像与多栏图文排版（英 → 中）",
+          ja: "長編レポート・2段組みエディトリアル見開き（英 → 中）",
+          de: "Mehrseitiger Bericht · 2-Spalten-Editorial (EN → ZH)",
         },
       },
       {
