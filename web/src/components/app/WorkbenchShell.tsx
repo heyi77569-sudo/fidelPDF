@@ -109,9 +109,17 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const computeFitZoom = useCallback((metas: PageMetaItem[]) => {
     if (!metas.length) return;
     const maxW = Math.max(...metas.map((m) => m.width || 595), 300);
-    const paneW = rightBodyRef.current?.clientWidth || leftBodyRef.current?.clientWidth || 620;
-    const fit = Math.max(0.55, Math.min(1.25, Number(((paneW - 44) / maxW).toFixed(2))));
-    setZoom(fit);
+    const applyFit = () => {
+      const measured = rightBodyRef.current?.clientWidth || leftBodyRef.current?.clientWidth || 0;
+      const fallback = typeof window !== "undefined" ? Math.max(300, Math.floor((window.innerWidth - 72) / 2)) : 560;
+      const paneW = measured > 120 ? measured : fallback;
+      const fit = Math.max(0.45, Math.min(1.15, Number(((paneW - 44) / maxW).toFixed(2))));
+      setZoom(fit);
+    };
+    applyFit();
+    if (typeof window !== "undefined") {
+      window.setTimeout(applyFit, 240);
+    }
   }, []);
 
   const rememberLastJob = useCallback((id: string | null, lang: string) => {
@@ -1004,7 +1012,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                 const f = e.dataTransfer.files?.[0];
                 if (f && f.name.toLowerCase().endsWith(".pdf")) void startJob(f);
               }}
-              className="relative grid min-h-0 flex-1 grid-cols-1 divide-y divide-black/[0.08] lg:grid-cols-2 lg:divide-x lg:divide-y-0"
+              className="relative grid min-h-0 flex-1 grid-cols-1 grid-rows-2 divide-y divide-black/[0.08] md:grid-cols-2 md:grid-rows-1 md:divide-x md:divide-y-0"
             >
               {dragOverWorkspace && (
                 <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#0071e3] bg-white/90 text-[16px] font-bold text-[#0071e3] shadow-xl backdrop-blur-md">
@@ -1012,7 +1020,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                 </div>
               )}
               {/* Left: Original PDF */}
-              <section className="flex min-h-0 flex-col">
+              <section className="flex min-h-0 min-w-0 flex-col">
                 <div className="flex h-8 flex-none items-center gap-2 border-b border-black/[0.06] bg-white/75 px-4 text-[11.5px] font-semibold text-[#6e6e73]">
                   <span className="h-2 w-2 rounded-full bg-[#86868b]" />
                   {wb.originalPane}
@@ -1075,7 +1083,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
               </section>
 
               {/* Right: Translated Live Canvas */}
-              <section className="relative flex min-h-0 flex-col">
+              <section className="relative flex min-h-0 min-w-0 flex-col">
                 <div className="flex h-8 flex-none items-center justify-between border-b border-black/[0.06] bg-white/75 px-4 text-[11.5px] font-semibold text-[#0071e3]">
                   <span className="inline-flex items-center gap-2">
                     <span className="h-2 w-2 rounded-full bg-[#0071e3]" />

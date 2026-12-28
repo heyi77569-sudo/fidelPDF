@@ -64,6 +64,18 @@ class StreamGlyph:
     fill_alpha: float = 1.0
 
 
+_UNICODE_CJK_CMAP_PREFIXES = (
+    "/UniGB-UCS2",
+    "/UniGB-UTF16",
+    "/UniCNS-UCS2",
+    "/UniCNS-UTF16",
+    "/UniJIS-UCS2",
+    "/UniJIS-UTF16",
+    "/UniKS-UCS2",
+    "/UniKS-UTF16",
+)
+
+
 @dataclass
 class FontWidthInfo:
     font_key: str
@@ -75,8 +87,15 @@ class FontWidthInfo:
     em_scale: float
     tounicode: dict[int, str]
     encoding_map: dict[int, str]
+    is_unicode_cjk_cmap: bool = False
 
     def get_width_raw(self, code: int) -> float:
+        # In Adobe UniGB/UniCNS/UniJIS/UniKS UCS2/UTF16 CMaps, stream codes are Unicode
+        # code points while /W is indexed by Adobe CJK CID (ASCII 0x20..0x7E -> CID 1..95).
+        if self.is_unicode_cjk_cmap and 32 <= code <= 126:
+            cid = code - 31
+            if cid in self.widths:
+                return self.widths[cid]
         return self.widths.get(code, self.default_width)
 
     def decode_code(self, code: int) -> str:
@@ -84,6 +103,8 @@ class FontWidthInfo:
             return self.tounicode[code]
         if code in self.encoding_map:
             return self.encoding_map[code]
+        if self.is_unicode_cjk_cmap and 0x20 <= code <= 0xFFFF and not (0xD800 <= code <= 0xDFFF):
+            return chr(code)
         if 32 <= code <= 126:
             return chr(code)
         return ""
@@ -175,12 +196,14 @@ def _parse_font_info(font_key: str, font_obj: pikepdf.Dictionary) -> FontWidthIn
     default_width = 500.0
     em_scale = 1000.0
     is_type0 = subtype == "/Type0"
+    is_unicode_cjk_cmap = False
     bytes_per_char = 1
     encoding_map: dict[int, str] = {}
 
     if is_type0:
         default_width = 1000.0
         enc_str = str(font_obj.get("/Encoding", ""))
+        is_unicode_cjk_cmap = any(enc_str.startswith(p) for p in _UNICODE_CJK_CMAP_PREFIXES)
         if "Identity" in enc_str or "UTF16" in enc_str or "UCS2" in enc_str:
             bytes_per_char = 2
         elif any(k > 255 for k in tounicode):
@@ -244,6 +267,7 @@ def _parse_font_info(font_key: str, font_obj: pikepdf.Dictionary) -> FontWidthIn
         em_scale=em_scale,
         tounicode=tounicode,
         encoding_map=encoding_map,
+        is_unicode_cjk_cmap=is_unicode_cjk_cmap,
     )
 
 
@@ -766,6 +790,25 @@ def _align_chars(
                         bonus = -100.0 if (ug == pc.char or (len(ug) > 1 and ug.startswith(pc.char))) else 0.0
                         score = dx + 0.4 * dy + bonus
                     cands.append((score, s_idx))
+
+            if not cands and not pc.char.isspace():
+                # Wide same-baseline exact-char rescue for streams with mild cumulative width drift.
+                wide_x_tol = max(band_fs * 5.0, 48.0)
+                tight_y_tol = max(band_fs * 0.55, 4.5)
+                for bk in range(b_center - b_span, b_center + b_span + 1):
+                    for s_idx in buckets.get(bk, ()):
+                        if used[s_idx]:
+                            continue
+                        sg = sglyphs[s_idx]
+                        if sg.tr == 3:
+                            continue
+                        dx = abs(sg.vx - pc.src_bbox[0])
+                        dy = abs(sg.vy - pc.baseline_y)
+                        if dy > tight_y_tol or dx > wide_x_tol:
+                            continue
+                        ug = _LIGATURE_MAP.get(sg.unicode_guess, sg.unicode_guess)
+                        if ug and (ug == pc.char or (len(ug) > 1 and ug.startswith(pc.char))):
+                            cands.append((dx + 0.4 * dy - 100.0, s_idx))
 
             if cands:
                 cands.sort(key=lambda t: t[0])

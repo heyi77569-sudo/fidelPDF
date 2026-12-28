@@ -279,3 +279,46 @@ def test_fix079_same_language_passthrough_and_parallel_retries(monkeypatch, tmp_
     elapsed = time.monotonic() - t0
     assert elapsed < 0.48, f"Expected parallel per-block retries (<0.48s), got {elapsed:.2f}s"
     assert all((b.dst_text or "").startswith("中文译文-") for b in p_en.blocks)
+
+
+def test_fix080_unigb_ucs2_cid_widths_and_decode() -> None:
+    import pikepdf
+
+    from fidelpdf.passes.pass2_parser import _parse_font_info
+
+    cid_font = pikepdf.Dictionary(
+        Type=pikepdf.Name("/Font"),
+        Subtype=pikepdf.Name("/CIDFontType0"),
+        BaseFont=pikepdf.Name("/STSong-Light"),
+        DW=1000,
+        W=pikepdf.Array(
+            [
+                1,
+                pikepdf.Array([207]),  # CID 1 -> space (0x20)
+                18,
+                26,
+                462,  # CID 18..26 -> '1'..'9'
+                68,
+                pikepdf.Array([427, 529, 415]),  # CID 68..70 -> 'c','d','e'
+                86,
+                pikepdf.Array([517]),  # CID 86 -> 'u'
+            ]
+        ),
+    )
+    type0 = pikepdf.Dictionary(
+        Type=pikepdf.Name("/Font"),
+        Subtype=pikepdf.Name("/Type0"),
+        BaseFont=pikepdf.Name("/STSong-Light"),
+        Encoding=pikepdf.Name("/UniGB-UCS2-H"),
+        DescendantFonts=pikepdf.Array([cid_font]),
+    )
+    info = _parse_font_info("/F2", type0)
+    assert info.is_unicode_cjk_cmap is True
+    assert info.bytes_per_char == 2
+    assert info.get_width_raw(ord(" ")) == 207.0
+    assert info.get_width_raw(ord("1")) == 462.0
+    assert info.get_width_raw(ord("u")) == 517.0
+    assert info.get_width_raw(ord("c")) == 427.0
+    assert info.get_width_raw(ord("厨")) == 1000.0
+    assert info.decode_code(ord("厨")) == "厨"
+    assert info.decode_code(ord("u")) == "u"

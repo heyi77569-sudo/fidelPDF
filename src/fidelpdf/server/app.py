@@ -197,7 +197,7 @@ class SplitBlockRequest(BaseModel):
     model: Optional[str] = None
 
 
-_PARSE_CACHE_VERSION = "v18"
+_PARSE_CACHE_VERSION = "v19"
 
 
 def _compute_parse_key(
