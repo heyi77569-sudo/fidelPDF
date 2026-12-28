@@ -121,8 +121,46 @@ def is_already_target_language(
     text = _KEEP_ANY_RE.sub(" ", src_text or "").strip()
     if not text:
         return False
-    src_base = (src_lang or "").split("-")[0].strip().lower()
-    tgt_base = (target_lang or "").split("-")[0].strip().lower()
+    src_code = (src_lang or "").strip().lower()
+    tgt_code = (target_lang or "").strip().lower()
+    src_base = src_code.split("-")[0]
+    tgt_base = tgt_code.split("-")[0]
+    # Exact same-language passthrough (e.g. zh->zh, en->en, ja->ja, de->de), while still
+    # permitting explicit Simplified<->Traditional Chinese (zh vs zh-tw/zh-hant) conversion
+    # and translating genuine foreign prose paragraphs embedded inside a same-language PDF.
+    _zh_trad = ("zh-tw", "zh-hk", "zh-mo", "zh-hant")
+    if (
+        src_base
+        and tgt_base
+        and src_base != "auto"
+        and src_base == tgt_base
+        and not (tgt_base == "zh" and (src_code in _zh_trad) != (tgt_code in _zh_trad))
+    ):
+        lower_latin_cnt = sum(1 for w in _LATIN_WORD_RE.findall(text) if len(w) >= 3 and w[0].islower())
+        if tgt_base == "zh":
+            return (
+                bool(_CJK_RE.search(text))
+                and not _OTHER_NON_CJK_SCRIPT_RE.search(text)
+                and lower_latin_cnt < 3
+            )
+        if tgt_base == "ja":
+            return (
+                bool(_KANA_RE.search(text) or _CJK_RE.search(text))
+                and not _HANGUL_RE.search(text)
+                and not _CYRILLIC_RE.search(text)
+                and not _ARABIC_RE.search(text)
+                and lower_latin_cnt < 3
+            )
+        if tgt_base == "ko":
+            return (
+                bool(_HANGUL_RE.search(text))
+                and not _KANA_RE.search(text)
+                and not _CYRILLIC_RE.search(text)
+                and lower_latin_cnt < 3
+            )
+        if tgt_base in _TARGET_SCRIPT_PATTERNS:
+            return bool(_TARGET_SCRIPT_PATTERNS[tgt_base].search(text)) and lower_latin_cnt < 3
+        return not _NON_LATIN_SCRIPT_RE.search(text) and bool(_LATIN_WORD_RE.search(text))
     if tgt_base == "en" and src_base in _NON_LATIN_LANG_BASES:
         return (
             not _NON_LATIN_SCRIPT_RE.search(text)
@@ -3127,8 +3165,9 @@ async def run_pass6_translate(
             _fallback_batch(batch)
             return
 
-        for b in batch:
-            _pi, _pg, b_bud, b_buck, has_sp, blk_g_hash, exact_key, ckey = blk_meta[b.id]
+        evaluated: list[list[Any]] = []
+        retry_indices: list[int] = []
+        for idx, b in enumerate(batch):
             cand = res_map.get(b.id)
             ok, norm, reason = (
                 validate_translation_detail(
@@ -3142,48 +3181,80 @@ async def run_pass6_translate(
                 if cand is not None
                 else (False, "", "missing block ID in JSON output")
             )
+            evaluated.append([b, cand, ok, norm, reason])
             if not ok:
-                for _ in range(2):
-                    try:
-                        run_stats.llm_retries += 1
-                        retry_sys = _build_retry_system_prompt(
-                            tgt_name,
-                            b.id,
-                            b.src_text,
-                            has_tags=has_sp,
-                            bud=b_bud,
-                            glossary=ir.doc_meta.glossary,
-                            cand=cand,
-                            reason=reason,
-                            target_lang=ir.doc_meta.target_lang,
-                            preset=preset,
-                            doc_summary=doc_summary,
-                            do_not_translate=dnt_terms,
-                            block_role=block_roles.get(b.id),
+                retry_indices.append(idx)
+
+        async def _retry_one(ev_idx: int) -> None:
+            nonlocal circuit_open, consecutive_transport_errors
+            b_obj, cand_cur, _ok_cur, norm_cur, reason_cur = evaluated[ev_idx]
+            _pi, _pg, b_bud, _b_buck, has_sp, _blk_g_hash, _exact_key, _ckey = blk_meta[b_obj.id]
+            for _ in range(2):
+                if circuit_open:
+                    break
+                try:
+                    run_stats.llm_retries += 1
+                    retry_sys = _build_retry_system_prompt(
+                        tgt_name,
+                        b_obj.id,
+                        b_obj.src_text,
+                        has_tags=has_sp,
+                        bud=b_bud,
+                        glossary=ir.doc_meta.glossary,
+                        cand=cand_cur,
+                        reason=reason_cur,
+                        target_lang=ir.doc_meta.target_lang,
+                        preset=preset,
+                        doc_summary=doc_summary,
+                        do_not_translate=dnt_terms,
+                        block_role=block_roles.get(b_obj.id),
+                    )
+                    async with sem:
+                        r_raw = await _call_stage_with_backoff(
+                            provider,
+                            "translate_retry",
+                            retry_sys,
+                            json.dumps({b_obj.id: span_src.get(b_obj.id, b_obj.src_text)}, ensure_ascii=False),
+                            retries=2,
                         )
-                        async with sem:
-                            r_raw = await _call_stage_with_backoff(
-                                provider,
-                                "translate_retry",
-                                retry_sys,
-                                json.dumps({b.id: span_src.get(b.id, b.src_text)}, ensure_ascii=False),
-                                retries=2,
-                            )
-                        r_map = _extract_json_object(r_raw)
-                        r_cand = r_map.get(b.id, "")
-                        ok, norm, reason = validate_translation_detail(
-                            b.src_text,
-                            strip_inline_span_tags(r_cand)[0],
-                            b.protected_tokens,
-                            glossary=ir.doc_meta.glossary,
-                            target_lang=val_lang,
-                            do_not_translate=dnt_terms,
-                        )
-                        if ok and norm:
-                            cand = r_cand
+                    r_map = _extract_json_object(r_raw)
+                    r_cand = r_map.get(b_obj.id, "")
+                    ok_new, norm_new, reason_new = validate_translation_detail(
+                        b_obj.src_text,
+                        strip_inline_span_tags(r_cand)[0],
+                        b_obj.protected_tokens,
+                        glossary=ir.doc_meta.glossary,
+                        target_lang=val_lang,
+                        do_not_translate=dnt_terms,
+                    )
+                    evaluated[ev_idx][2] = ok_new
+                    evaluated[ev_idx][3] = norm_new
+                    evaluated[ev_idx][4] = reason_new
+                    reason_cur = reason_new
+                    if ok_new and norm_new:
+                        evaluated[ev_idx][1] = r_cand
+                        break
+                    if norm_new:
+                        cand_cur = r_cand
+                        evaluated[ev_idx][1] = r_cand
+                except Exception as exc:
+                    run_stats.last_error = _summarize_llm_error(exc)
+                    if _is_fatal_provider_error(exc):
+                        circuit_open = True
+                        run_stats.circuit_broken = True
+                        break
+                    if _is_transport_error(exc):
+                        consecutive_transport_errors += 1
+                        if consecutive_transport_errors >= _CIRCUIT_ERROR_THRESHOLD:
+                            circuit_open = True
+                            run_stats.circuit_broken = True
                             break
-                    except Exception:
-                        pass
+
+        if retry_indices and not circuit_open:
+            await asyncio.gather(*(_retry_one(i) for i in retry_indices))
+
+        for b, cand, ok, norm, reason in evaluated:
+            _pi, _pg, b_bud, b_buck, has_sp, blk_g_hash, exact_key, ckey = blk_meta[b.id]
             has_all_keeps = all(k in norm for k in re.findall(r"\{\{KEEP_\d+\}\}", b.src_text))
             soft_numeric_ok = (
                 not ok

@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Globe } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Globe, LogIn } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
 import { LOCALES, LOCALE_META, localePath, type Locale } from "@/lib/i18n";
 import type { SiteMessages } from "@/messages";
@@ -13,6 +14,7 @@ interface SiteHeaderProps {
 }
 
 export function SiteHeader({ locale, messages, currentSubPath = "/" }: SiteHeaderProps) {
+  const router = useRouter();
   return (
     <header className="sticky top-0 z-40 border-b border-black/[0.08] bg-white/80 backdrop-blur-xl">
       <div className="mx-auto flex h-14 max-w-[1180px] items-center justify-between gap-4 px-6">
@@ -32,7 +34,20 @@ export function SiteHeader({ locale, messages, currentSubPath = "/" }: SiteHeade
           </Link>
         </nav>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="Language"
+            value={locale}
+            onChange={(e) => router.push(localePath(e.target.value as Locale, currentSubPath))}
+            className="h-8 rounded-full border border-black/10 bg-[#f5f5f7] px-2 text-[11.5px] font-semibold text-[#1d1d1f] sm:hidden"
+          >
+            {LOCALES.map((loc) => (
+              <option key={loc} value={loc}>
+                {LOCALE_META[loc].native}
+              </option>
+            ))}
+          </select>
+
           <div className="hidden items-center gap-1 rounded-full border border-black/10 bg-[#f5f5f7] px-2 py-1 text-[11.5px] font-medium text-[#1d1d1f] sm:flex">
             <Globe className="h-3.5 w-3.5 text-[#6e6e73]" />
             {LOCALES.map((loc) => (
@@ -48,6 +63,13 @@ export function SiteHeader({ locale, messages, currentSubPath = "/" }: SiteHeade
             ))}
           </div>
 
+          <Link
+            href={`${localePath(locale, "/app")}?signin=1`}
+            aria-label={messages.nav.signIn}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-black/10 text-[#1d1d1f] hover:bg-black/5 sm:hidden"
+          >
+            <LogIn className="h-3.5 w-3.5" />
+          </Link>
           <Link
             href={`${localePath(locale, "/app")}?signin=1`}
             className="hidden rounded-full px-3.5 py-1.5 text-[13px] font-medium text-[#1d1d1f] transition hover:bg-black/5 sm:inline-flex"

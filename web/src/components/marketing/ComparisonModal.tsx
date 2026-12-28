@@ -18,6 +18,8 @@ interface ComparisonModalProps {
   index: number | null;
   beforeLabel: string;
   afterLabel: string;
+  splitLabel?: string;
+  sliderLabel?: string;
   onChangeIndex: (nextIdx: number) => void;
   onClose: () => void;
 }
@@ -27,6 +29,8 @@ export function ComparisonModal({
   index,
   beforeLabel,
   afterLabel,
+  splitLabel = "Split",
+  sliderLabel = "Slider",
   onChangeIndex,
   onClose,
 }: ComparisonModalProps) {
@@ -99,7 +103,7 @@ export function ComparisonModal({
                     mode === m ? "bg-white text-[#1d1d1f] shadow-xs" : "text-[#6e6e73]"
                   }`}
                 >
-                  {m === "split" ? "Split" : "Slider"}
+                  {m === "split" ? splitLabel : sliderLabel}
                 </button>
               ))}
             </div>

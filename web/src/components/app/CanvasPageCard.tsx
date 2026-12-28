@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Lock, RefreshCw } from "lucide-react";
 import type { BlockIR, PageIR, PageMetaItem } from "@/lib/workbenchTypes";
 import type { SiteMessages } from "@/messages";
@@ -16,11 +16,13 @@ interface CanvasPageCardProps {
   showBoxes: boolean;
   peekingOriginal: boolean;
   isTranslating: boolean;
+  translatingLabel: string;
   selectedBlockId: string | null;
   lockedPaywall: boolean;
   messages: SiteMessages;
   onSelectBlock: (block: BlockIR, pageIndex: number) => void;
   onMoveResizeBlock: (blockId: string, nextBbox: number[]) => void;
+  onDragFinished?: () => void;
   onUnlockPaywall: () => void;
   onRetranslatePage?: (pageIndex: number) => void;
 }
@@ -36,21 +38,29 @@ export function CanvasPageCard({
   showBoxes,
   peekingOriginal,
   isTranslating,
+  translatingLabel,
   selectedBlockId,
   lockedPaywall,
   messages,
   onSelectBlock,
   onMoveResizeBlock,
+  onDragFinished,
   onUnlockPaywall,
   onRetranslatePage,
 }: CanvasPageCardProps) {
   const [dragState, setDragState] = useState<{ id: string; bbox: number[] } | null>(null);
+  const [imgRetry, setImgRetry] = useState(0);
   const wPx = Math.round(meta.width * scale);
   const hPx = Math.round(meta.height * scale);
   const imgScale = scale > 1.35 ? 2 : 1.5;
 
   const variant = side === "left" || peekingOriginal ? "source" : "translated";
-  const imgUrl = `/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${meta.page_index}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${imgScale}&t=${imageStamp}`;
+  const baseImgUrl = `/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${meta.page_index}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${imgScale}&t=${imageStamp}`;
+  const imgUrl = imgRetry > 0 ? `${baseImgUrl}&r=${imgRetry}` : baseImgUrl;
+
+  useEffect(() => {
+    setImgRetry(0);
+  }, [baseImgUrl]);
 
   const startPointer = (e: React.PointerEvent, b: BlockIR, mode: "move" | "se") => {
     if (side !== "right" || b.locked || b.erased || e.button !== 0) return;
@@ -85,7 +95,10 @@ export function CanvasPageCard({
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       setDragState(null);
-      if (moved) onMoveResizeBlock(b.id, latest);
+      if (moved) {
+        onDragFinished?.();
+        onMoveResizeBlock(b.id, latest);
+      }
     };
 
     window.addEventListener("pointermove", onMove);
@@ -118,7 +131,13 @@ export function CanvasPageCard({
       <img
         src={imgUrl}
         alt={`Page ${meta.page_index + 1}`}
+        loading={meta.page_index < 3 ? "eager" : "lazy"}
         draggable={false}
+        onError={() => {
+          if (imgRetry < 2) {
+            window.setTimeout(() => setImgRetry((n) => (n < 2 ? n + 1 : n)), 900 * (imgRetry + 1));
+          }
+        }}
         className={`block h-full w-full rounded-md object-contain select-none ${lockedPaywall ? "blur-md opacity-45" : ""}`}
       />
 
@@ -171,7 +190,7 @@ export function CanvasPageCard({
       {side === "right" && isTranslating && !lockedPaywall && (
         <div className="absolute inset-0 z-20 flex items-center justify-center rounded-md bg-white/70 backdrop-blur-[2px]">
           <span className="rounded-full border border-[#0071e3]/20 bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[#0071e3] shadow">
-            P{meta.page_index + 1} · Translating…
+            {translatingLabel}
           </span>
         </div>
       )}

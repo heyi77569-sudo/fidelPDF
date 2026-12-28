@@ -3,8 +3,11 @@
 import Link from "next/link";
 import { useState } from "react";
 import { ComparisonModal, type CompareCaseItem } from "@/components/marketing/ComparisonModal";
+import { getConsoleCopy } from "@/lib/consoleCopy";
+import type { Locale } from "@/lib/i18n";
 
 interface MacHeroStageProps {
+  locale?: Locale;
   item: CompareCaseItem;
   allItems: CompareCaseItem[];
   beforeLabel: string;
@@ -13,6 +16,7 @@ interface MacHeroStageProps {
 }
 
 export function MacHeroStage({
+  locale = "en",
   item,
   allItems,
   beforeLabel,
@@ -20,6 +24,7 @@ export function MacHeroStage({
   stageBtnLabel,
 }: MacHeroStageProps) {
   const [modalIdx, setModalIdx] = useState<number | null>(null);
+  const c = getConsoleCopy(locale);
 
   return (
     <>
@@ -66,6 +71,8 @@ export function MacHeroStage({
         index={modalIdx}
         beforeLabel={beforeLabel}
         afterLabel={afterLabel}
+        splitLabel={c.splitView}
+        sliderLabel={c.sliderView}
         onChangeIndex={setModalIdx}
         onClose={() => setModalIdx(null)}
       />
@@ -74,6 +81,7 @@ export function MacHeroStage({
 }
 
 interface MacSplitGalleryProps {
+  locale?: Locale;
   items: CompareCaseItem[];
   beforeLabel: string;
   afterLabel: string;
@@ -81,12 +89,14 @@ interface MacSplitGalleryProps {
 }
 
 export function MacSplitGallery({
+  locale = "en",
   items,
   beforeLabel,
   afterLabel,
   viewPageLabel,
 }: MacSplitGalleryProps) {
   const [modalIdx, setModalIdx] = useState<number | null>(null);
+  const c = getConsoleCopy(locale);
 
   return (
     <>
@@ -141,6 +151,8 @@ export function MacSplitGallery({
         index={modalIdx}
         beforeLabel={beforeLabel}
         afterLabel={afterLabel}
+        splitLabel={c.splitView}
+        sliderLabel={c.sliderView}
         onChangeIndex={setModalIdx}
         onClose={() => setModalIdx(null)}
       />

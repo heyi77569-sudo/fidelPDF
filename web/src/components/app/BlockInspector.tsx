@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Eraser, Lock, Pipette, RotateCcw, Sparkles, Unlock, X } from "lucide-react";
+import { getConsoleCopy } from "@/lib/consoleCopy";
+import type { Locale } from "@/lib/i18n";
 import type { BlockIR } from "@/lib/workbenchTypes";
 import type { SiteMessages } from "@/messages";
 
@@ -18,6 +20,7 @@ function hexToRgb(hex: string): number[] {
 
 interface BlockInspectorProps {
   block: BlockIR | null;
+  locale: Locale;
   messages: SiteMessages;
   busy: boolean;
   onClose: () => void;
@@ -28,6 +31,7 @@ interface BlockInspectorProps {
 
 export function BlockInspector({
   block,
+  locale,
   messages,
   busy,
   onClose,
@@ -45,9 +49,20 @@ export function BlockInspector({
 
   if (!block) return null;
   const wb = messages.workbench;
+  const copy = getConsoleCopy(locale);
   const fitted = Number((block.typeset_result?.fitted_font_size ?? block.style.font_size).toFixed(1));
   const readOnly = Boolean(block.locked || block.erased);
+  const savedText = block.dst_text ?? block.src_text ?? "";
+  const isDirty = !readOnly && text !== savedText;
   const showOrigin = Boolean(block.llm_compressed && block.dst_text_origin && block.dst_text_origin !== block.dst_text);
+
+  const patchWithText = (patch: Record<string, unknown>) => {
+    const payload =
+      isDirty && !("dst_text" in patch) && !("restore_initial" in patch)
+        ? { dst_text: text, ...patch }
+        : patch;
+    return onPatchBlock(block.id, payload);
+  };
 
   return (
     <section className="flex-none border-t border-black/12 bg-white/95 px-5 py-3 shadow-[0_-10px_28px_rgba(0,0,0,0.06)] backdrop-blur-xl">
@@ -85,7 +100,9 @@ export function BlockInspector({
                   }
                 }}
                 rows={2}
-                className="w-full resize-y rounded-lg border border-black/15 bg-white px-2.5 py-1.5 text-[12px] leading-snug text-[#1d1d1f] outline-none focus:border-[#0071e3]"
+                className={`w-full resize-y rounded-lg border bg-white px-2.5 py-1.5 text-[12px] leading-snug text-[#1d1d1f] outline-none focus:border-[#0071e3] ${
+                  isDirty ? "border-amber-500 ring-1 ring-amber-400/35" : "border-black/15"
+                }`}
               />
               <div className="flex items-center justify-between gap-2">
                 {showOrigin ? (
@@ -96,6 +113,8 @@ export function BlockInspector({
                   >
                     {wb.restoreOrigin}
                   </button>
+                ) : isDirty ? (
+                  <span className="text-[11px] font-semibold text-amber-700">{copy.unsavedHint}</span>
                 ) : (
                   <span />
                 )}
@@ -117,7 +136,7 @@ export function BlockInspector({
           <div className="flex flex-wrap items-center gap-1.5">
             <select
               value={block.style.font_family || "sans"}
-              onChange={(e) => onPatchBlock(block.id, { style: { font_family: e.target.value } })}
+              onChange={(e) => patchWithText({ style: { font_family: e.target.value } })}
               className="h-7 rounded-lg border border-black/15 bg-white px-2 text-[11.5px]"
             >
               <option value="sans">Sans</option>
@@ -126,7 +145,7 @@ export function BlockInspector({
             </select>
             <button
               type="button"
-              onClick={() => onPatchBlock(block.id, { style: { font_size: Math.max(4, fitted - 0.5) } })}
+              onClick={() => patchWithText({ style: { font_size: Math.max(4, fitted - 0.5) } })}
               className="h-7 cursor-pointer rounded-lg border border-black/12 bg-[#f5f5f7] px-2 text-[11.5px] font-semibold hover:bg-[#e8e8ed]"
             >
               A−
@@ -134,28 +153,28 @@ export function BlockInspector({
             <span className="min-w-[40px] text-center text-[11.5px] font-semibold tabular-nums">{fitted}pt</span>
             <button
               type="button"
-              onClick={() => onPatchBlock(block.id, { style: { font_size: Math.min(120, fitted + 0.5) } })}
+              onClick={() => patchWithText({ style: { font_size: Math.min(120, fitted + 0.5) } })}
               className="h-7 cursor-pointer rounded-lg border border-black/12 bg-[#f5f5f7] px-2 text-[11.5px] font-semibold hover:bg-[#e8e8ed]"
             >
               A+
             </button>
             <button
               type="button"
-              onClick={() => onPatchBlock(block.id, { style: { is_bold: !block.style.is_bold } })}
+              onClick={() => patchWithText({ style: { is_bold: !block.style.is_bold } })}
               className={`h-7 w-7 cursor-pointer rounded-lg text-[12px] font-bold ${block.style.is_bold ? "bg-[#0071e3] text-white" : "bg-[#f5f5f7]"}`}
             >
               B
             </button>
             <button
               type="button"
-              onClick={() => onPatchBlock(block.id, { style: { is_italic: !block.style.is_italic } })}
+              onClick={() => patchWithText({ style: { is_italic: !block.style.is_italic } })}
               className={`h-7 w-7 cursor-pointer rounded-lg text-[12px] italic ${block.style.is_italic ? "bg-[#0071e3] text-white" : "bg-[#f5f5f7]"}`}
             >
               I
             </button>
             <button
               type="button"
-              onClick={() => onPatchBlock(block.id, { style: { is_underline: !block.style.is_underline } })}
+              onClick={() => patchWithText({ style: { is_underline: !block.style.is_underline } })}
               className={`h-7 w-7 cursor-pointer rounded-lg text-[12px] underline ${block.style.is_underline ? "bg-[#0071e3] text-white" : "bg-[#f5f5f7]"}`}
             >
               U
@@ -167,7 +186,7 @@ export function BlockInspector({
               <button
                 key={al}
                 type="button"
-                onClick={() => onPatchBlock(block.id, { style: { align: al } })}
+                onClick={() => patchWithText({ style: { align: al } })}
                 className={`h-7 cursor-pointer rounded-lg px-2.5 text-[11px] font-medium capitalize ${
                   block.style.align === al ? "bg-[#0071e3] text-white" : "bg-[#f5f5f7] text-[#1d1d1f]"
                 }`}
@@ -178,18 +197,30 @@ export function BlockInspector({
             <input
               type="color"
               value={rgbToHex(block.style.color_rgb)}
-              onChange={(e) => onPatchBlock(block.id, { style: { color_rgb: hexToRgb(e.target.value) } })}
+              onChange={(e) => patchWithText({ style: { color_rgb: hexToRgb(e.target.value) } })}
               title="Text color"
               className="h-7 w-7 cursor-pointer rounded-md border border-black/15"
             />
             <button
               type="button"
-              onClick={() => onSampleBg(block.id)}
+              onClick={async () => {
+                if (isDirty) await onPatchBlock(block.id, { dst_text: text });
+                await onSampleBg(block.id);
+              }}
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-[#f5f5f7] px-2.5 text-[11px] font-semibold hover:bg-[#e8e8ed]"
             >
               <Pipette className="h-3 w-3" />
               {wb.sampleBg}
             </button>
+            {block.style.bg_color_rgb && (
+              <button
+                type="button"
+                onClick={() => patchWithText({ style: { bg_color_rgb: null } })}
+                className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-black/10 bg-white px-2 text-[11px] font-medium text-[#6e6e73] hover:text-[#1d1d1f]"
+              >
+                {copy.clearBg}
+              </button>
+            )}
           </div>
         </div>
 
@@ -201,7 +232,7 @@ export function BlockInspector({
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="AI instruction..."
+                placeholder={copy.aiNotePlaceholder}
                 className="h-7 flex-1 rounded-lg border border-black/15 bg-[#f5f5f7] px-2.5 text-[11.5px] outline-none focus:border-[#0071e3] focus:bg-white"
               />
               <button

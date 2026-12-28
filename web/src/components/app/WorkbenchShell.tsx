@@ -25,6 +25,7 @@ import {
 import { PipelineOverlayCard, StepperTimeline } from "@/components/app/PipelineStepperCard";
 import { ReviewDrawer, ReviewGuideBar } from "@/components/app/ReviewGuideBar";
 import { getOrCreateGuestId, loadUserSession, saveUserSession, type UserSession } from "@/lib/authStore";
+import { getConsoleCopy } from "@/lib/consoleCopy";
 import type { Locale } from "@/lib/i18n";
 import { consumePendingUpload } from "@/lib/pendingFileStore";
 import {
@@ -49,9 +50,12 @@ import type { SiteMessages } from "@/messages";
 
 void (null as unknown as _ST);
 
+const LAST_JOB_KEY = "fidelpdf_next_last_job";
+
 export function WorkbenchShell({ locale, messages }: { locale: Locale; messages: SiteMessages }) {
   const searchParams = useSearchParams();
   const wb = messages.workbench;
+  const copy = useMemo(() => getConsoleCopy(locale), [locale]);
 
   const [activeTab, setActiveTab] = useState<SidebarTab>("translate");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -60,6 +64,8 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const pendingAuthActionRef = useRef<(() => void) | null>(null);
 
   const [dstLang, setDstLang] = useState<string>(locale === "en" ? "zh" : locale);
+  const [activeJobLang, setActiveJobLang] = useState<string>(locale === "en" ? "zh" : locale);
+  const [dragOverWorkspace, setDragOverWorkspace] = useState(false);
   const [preset, setPreset] = useState("general");
   const [pagesSpec, setPagesSpec] = useState("");
   const [translateImages, setTranslateImages] = useState(false);
@@ -96,6 +102,26 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const leftBodyRef = useRef<HTMLDivElement>(null);
   const rightBodyRef = useRef<HTMLDivElement>(null);
   const syncLockRef = useRef<string | null>(null);
+  const pendingReadyPagesRef = useRef<Map<number, IRDocument["pages"][number]>>(new Map());
+  const suppressPaneClickRef = useRef(false);
+  const autoStartOnPickRef = useRef(false);
+
+  const computeFitZoom = useCallback((metas: PageMetaItem[]) => {
+    if (!metas.length) return;
+    const maxW = Math.max(...metas.map((m) => m.width || 595), 300);
+    const paneW = rightBodyRef.current?.clientWidth || leftBodyRef.current?.clientWidth || 620;
+    const fit = Math.max(0.55, Math.min(1.25, Number(((paneW - 44) / maxW).toFixed(2))));
+    setZoom(fit);
+  }, []);
+
+  const rememberLastJob = useCallback((id: string | null, lang: string) => {
+    try {
+      if (!id) localStorage.removeItem(LAST_JOB_KEY);
+      else localStorage.setItem(LAST_JOB_KEY, JSON.stringify({ jobId: id, dstLang: lang }));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
 
   const selectedBlock = useMemo<BlockIR | null>(() => {
     if (!irDoc || !selectedBlockId) return null;
@@ -174,6 +200,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
           return next;
         });
         if (d.page) {
+          pendingReadyPagesRef.current.set(d.page_index, d.page);
           setIrDoc((prev) => {
             if (!prev) return prev;
             const pages = [...prev.pages];
@@ -188,6 +215,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       es.addEventListener("job_completed", async () => {
         es.close();
         esRef.current = null;
+        pendingReadyPagesRef.current.clear();
         setRunning(false);
         setFirstPageReady(true);
         setPopoverOpen(false);
@@ -203,6 +231,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
           if (r.ok) {
             const full = (await r.json()) as IRDocument;
             setIrDoc(full);
+            setDonePages(new Set(full.pages.map((p) => p.page_index)));
             const now = Date.now();
             const stamps: Record<number, number> = {};
             full.pages.forEach((p) => { stamps[p.page_index] = now; });
@@ -211,8 +240,9 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         } catch {
           // ignore
         }
+        rememberLastJob(targetJobId, targetLang);
         setReviewBarVisible(true);
-        setStatusText("Translation complete · Click any block to polish");
+        setStatusText(copy.translationComplete);
         setStatusTone("done");
         refreshHistory();
       });
@@ -227,7 +257,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         setStatusTone("err");
       });
     },
-    [bumpPageStamp, refreshHistory, wb.steps]
+    [bumpPageStamp, copy.translationComplete, refreshHistory, rememberLastJob, wb.steps]
   );
 
   const startJob = useCallback(
@@ -236,7 +266,17 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       const usePreset = opts?.preset || preset;
       const useImg = opts?.translateImages ?? translateImages;
 
+      if (esRef.current) {
+        esRef.current.close();
+        esRef.current = null;
+      }
+      pendingReadyPagesRef.current.clear();
       setPickedFile(file);
+      setJobId(null);
+      setIrDoc(null);
+      setPagesMeta([]);
+      setDstLang(useLang);
+      setActiveJobLang(useLang);
       setActiveTab("translate");
       setSidebarCollapsed(true);
       setSelectedBlockId(null);
@@ -246,7 +286,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       setFirstPageReady(false);
       setDonePages(new Set());
       setSteps(createInitialSteps(false, false));
-      setStatusText("Uploading PDF…");
+      setStatusText(copy.uploadingPdf);
       setStatusTone("live");
 
       const fd = new FormData();
@@ -267,19 +307,25 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
           setStatusTone("err");
           return;
         }
+        const metas: PageMetaItem[] = data.pages_meta || [];
         setJobId(data.job_id);
-        setPagesMeta(data.pages_meta || []);
+        setPagesMeta(metas);
         setFastStart(Boolean(data.fast_start));
         setSteps(createInitialSteps(Boolean(data.fast_start), Boolean(data.reused_base)));
+        computeFitZoom(metas);
+        rememberLastJob(data.job_id, useLang);
         const initStamps: Record<number, number> = {};
         const now = Date.now();
-        (data.pages_meta || []).forEach((m: PageMetaItem) => { initStamps[m.page_index] = now; });
+        metas.forEach((m) => { initStamps[m.page_index] = now; });
         setImgStamps(initStamps);
         subscribeEvents(data.job_id, useLang, data.page_count || 1);
 
         const irRes = await fetch(`/api/v1/jobs/${encodeURIComponent(data.job_id)}/ir?lang=${encodeURIComponent(useLang)}`);
         if (irRes.ok) {
           const initIr = (await irRes.json()) as IRDocument;
+          if (pendingReadyPagesRef.current.size > 0) {
+            initIr.pages = initIr.pages.map((p) => pendingReadyPagesRef.current.get(p.page_index) ?? p);
+          }
           setIrDoc((cur) => cur || initIr);
         }
       } catch (err) {
@@ -288,21 +334,31 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         setStatusTone("err");
       }
     },
-    [dstLang, pagesSpec, preset, subscribeEvents, translateImages]
+    [computeFitZoom, copy.uploadingPdf, dstLang, pagesSpec, preset, rememberLastJob, subscribeEvents, translateImages]
   );
 
   const openJob = useCallback(
     async (targetId: string, lang: string) => {
+      if (esRef.current) {
+        esRef.current.close();
+        esRef.current = null;
+      }
+      pendingReadyPagesRef.current.clear();
       setActiveTab("translate");
       setSidebarCollapsed(true);
       setSelectedBlockId(null);
       setRunning(false);
       setFirstPageReady(true);
       const res = await fetch(`/api/v1/jobs/${encodeURIComponent(targetId)}/ir?lang=${encodeURIComponent(lang)}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        setStatusText(copy.loadJobFailed(targetId));
+        setStatusTone("err");
+        return;
+      }
       const ir = (await res.json()) as IRDocument;
       setJobId(targetId);
       setDstLang(lang);
+      setActiveJobLang(lang);
       setIrDoc(ir);
       const metas: PageMetaItem[] = ir.pages.map((p) => ({
         page_index: p.page_index,
@@ -311,16 +367,18 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         page_type: p.preflight?.page_type,
       }));
       setPagesMeta(metas);
+      computeFitZoom(metas);
+      rememberLastJob(targetId, lang);
       setDonePages(new Set(metas.map((m) => m.page_index)));
       const now = Date.now();
       const stamps: Record<number, number> = {};
       metas.forEach((m) => { stamps[m.page_index] = now; });
       setImgStamps(stamps);
       setReviewBarVisible(true);
-      setStatusText(`Loaded ${targetId} (${metas.length} pages)`);
+      setStatusText(copy.loadedJob(targetId, metas.length));
       setStatusTone("done");
     },
-    []
+    [computeFitZoom, copy, rememberLastJob]
   );
 
   const deleteJob = useCallback(
@@ -331,10 +389,11 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         setIrDoc(null);
         setPagesMeta([]);
         setSelectedBlockId(null);
+        rememberLastJob(null, dstLang);
       }
       refreshHistory();
     },
-    [jobId, refreshHistory]
+    [dstLang, jobId, refreshHistory, rememberLastJob]
   );
 
   const applyUpdatedPages = useCallback(
@@ -364,14 +423,14 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       if (!jobId || !irDoc) return;
       setBusyEdit(true);
       try {
-        let res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(dstLang)}`, {
+        let res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(activeJobLang)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ir_revision: irDoc.ir_revision, blocks: [{ id: blockId, ...patch }] }),
         });
         if (res.status === 409) {
-          const latest = await (await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(dstLang)}`)).json();
-          res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(dstLang)}`, {
+          const latest = await (await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(activeJobLang)}`)).json();
+          res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(activeJobLang)}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ir_revision: latest.ir_revision, blocks: [{ id: blockId, ...patch }] }),
@@ -382,7 +441,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         setBusyEdit(false);
       }
     },
-    [applyUpdatedPages, dstLang, irDoc, jobId]
+    [activeJobLang, applyUpdatedPages, irDoc, jobId]
   );
 
   const retranslateBlock = useCallback(
@@ -393,7 +452,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(blockId)}/retranslate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ lang: dstLang, instruction }),
+          body: JSON.stringify({ lang: activeJobLang, instruction }),
         });
         if (res.ok) {
           const d = await res.json();
@@ -411,31 +470,31 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         setBusyEdit(false);
       }
     },
-    [bumpPageStamp, dstLang, jobId]
+    [activeJobLang, bumpPageStamp, jobId]
   );
 
   const retranslatePage = useCallback(
     async (pageIndex: number) => {
       if (!jobId) return;
       setBusyEdit(true);
-      setStatusText(`Retranslating P${pageIndex + 1}…`);
+      setStatusText(copy.retranslatingPage(pageIndex + 1));
       setStatusTone("live");
       try {
         const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${pageIndex}/retranslate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ lang: dstLang, instruction: "" }),
+          body: JSON.stringify({ lang: activeJobLang, instruction: "" }),
         });
         if (res.ok) {
           applyUpdatedPages(await res.json());
-          setStatusText(`P${pageIndex + 1} retranslated ✓`);
+          setStatusText(copy.retranslatedPage(pageIndex + 1));
           setStatusTone("done");
         }
       } finally {
         setBusyEdit(false);
       }
     },
-    [applyUpdatedPages, dstLang, jobId]
+    [activeJobLang, applyUpdatedPages, copy, jobId]
   );
 
   const sampleBg = useCallback(
@@ -446,14 +505,14 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(blockId)}/sample-bg`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ lang: dstLang, apply: true }),
+          body: JSON.stringify({ lang: activeJobLang, apply: true }),
         });
         if (res.ok) applyUpdatedPages(await res.json());
       } finally {
         setBusyEdit(false);
       }
     },
-    [applyUpdatedPages, dstLang, jobId]
+    [activeJobLang, applyUpdatedPages, jobId]
   );
 
   const doHistoryStep = useCallback(
@@ -461,7 +520,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       if (!jobId) return;
       setBusyEdit(true);
       try {
-        const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/history/${dir}?lang=${encodeURIComponent(dstLang)}`, {
+        const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/history/${dir}?lang=${encodeURIComponent(activeJobLang)}`, {
           method: "POST",
         });
         if (res.ok) applyUpdatedPages(await res.json());
@@ -469,20 +528,20 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         setBusyEdit(false);
       }
     },
-    [applyUpdatedPages, dstLang, jobId]
+    [activeJobLang, applyUpdatedPages, jobId]
   );
 
   const runExportNow = useCallback(async () => {
     if (!jobId) return;
-    setStatusText("Exporting PDF…");
+    setStatusText(copy.exportingPdf);
     setStatusTone("live");
     const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/export`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lang: dstLang, mode: exportMode }),
+      body: JSON.stringify({ lang: activeJobLang, mode: exportMode }),
     });
     if (!res.ok) {
-      setStatusText("Export failed");
+      setStatusText(copy.exportFailed);
       setStatusTone("err");
       return;
     }
@@ -490,14 +549,14 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
     if (data.download_url) {
       const a = document.createElement("a");
       a.href = data.download_url;
-      a.download = data.filename || `fidelpdf_${dstLang}.pdf`;
+      a.download = data.filename || `fidelpdf_${activeJobLang}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
     }
-    setStatusText(`Exported ${data.filename || "PDF"} ✓`);
+    setStatusText(copy.exportedPdf(data.filename || "PDF"));
     setStatusTone("done");
-  }, [dstLang, exportMode, jobId]);
+  }, [activeJobLang, copy, exportMode, jobId]);
 
   const requestExport = useCallback(() => {
     if (!user) {
@@ -510,30 +569,51 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
     void runExportNow();
   }, [runExportNow, user]);
 
-  const switchLanguageReuseBase = useCallback(async () => {
-    if (!jobId) return;
-    setRunning(true);
-    setFirstPageReady(false);
-    setDonePages(new Set());
-    setSteps(createInitialSteps(false, true));
-    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/translate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dst_lang: dstLang }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setRunning(false);
-      setStatusText(data.detail || "Switch language failed");
-      setStatusTone("err");
-      return;
-    }
-    if (data.cached) {
-      await openJob(jobId, dstLang);
-      return;
-    }
-    subscribeEvents(jobId, dstLang, data.page_count || pagesMeta.length || 1);
-  }, [dstLang, jobId, openJob, pagesMeta.length, subscribeEvents]);
+  const switchLanguageReuseBase = useCallback(
+    async (overrideLang?: string) => {
+      if (!jobId) return;
+      const targetLang = overrideLang || dstLang;
+      if (esRef.current) {
+        esRef.current.close();
+        esRef.current = null;
+      }
+      pendingReadyPagesRef.current.clear();
+      setDstLang(targetLang);
+      setActiveJobLang(targetLang);
+      setSelectedBlockId(null);
+      setRunning(true);
+      setFirstPageReady(false);
+      setDonePages(new Set());
+      setSteps(createInitialSteps(false, true));
+      const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dst_lang: targetLang }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRunning(false);
+        setStatusText(data.detail || copy.switchLangFailed);
+        setStatusTone("err");
+        return;
+      }
+      if (data.cached) {
+        await openJob(jobId, targetLang);
+        return;
+      }
+      rememberLastJob(jobId, targetLang);
+      subscribeEvents(jobId, targetLang, data.page_count || pagesMeta.length || 1);
+      const irRes = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/ir?lang=${encodeURIComponent(targetLang)}`);
+      if (irRes.ok) {
+        const initIr = (await irRes.json()) as IRDocument;
+        if (pendingReadyPagesRef.current.size > 0) {
+          initIr.pages = initIr.pages.map((p) => pendingReadyPagesRef.current.get(p.page_index) ?? p);
+        }
+        setIrDoc(initIr);
+      }
+    },
+    [copy.switchLangFailed, dstLang, jobId, openJob, pagesMeta.length, rememberLastJob, subscribeEvents]
+  );
 
   useEffect(() => {
     getOrCreateGuestId();
@@ -544,7 +624,10 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
     const qPreset = searchParams.get("preset");
     const qImg = searchParams.get("translate_images");
     const qSignIn = searchParams.get("signin");
-    if (qLang) setDstLang(qLang);
+    if (qLang) {
+      setDstLang(qLang);
+      setActiveJobLang(qLang);
+    }
     if (qPreset) setPreset(qPreset);
     if (qImg === "1" || qImg === "true") setTranslateImages(true);
     if (qSignIn === "1" && !loadUserSession()) setAuthModal({ open: true, reason: "signin" });
@@ -552,14 +635,27 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
     const pending = consumePendingUpload();
     if (pending) {
       setDstLang(pending.dstLang);
+      setActiveJobLang(pending.dstLang);
       setPreset(pending.preset);
       setTranslateImages(pending.translateImages);
       void startJob(pending.file, pending);
+    } else {
+      try {
+        const saved = localStorage.getItem(LAST_JOB_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved) as { jobId?: string; dstLang?: string };
+          if (parsed.jobId && parsed.dstLang) {
+            void openJob(parsed.jobId, parsed.dstLang);
+          }
+        }
+      } catch {
+        // ignore invalid storage
+      }
     }
     return () => {
       if (esRef.current) esRef.current.close();
     };
-    // Run once on initial mount for URL presets & pending upload handoff.
+    // Run once on initial mount for URL presets, pending upload handoff, and F5 restore.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -567,6 +663,35 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (irDoc?.history?.can_redo && !busyEdit) void doHistoryStep("redo");
+        } else {
+          if (irDoc?.history?.can_undo && !busyEdit) void doHistoryStep("undo");
+        }
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        if (irDoc?.history?.can_redo && !busyEdit) void doHistoryStep("redo");
+        return;
+      }
+      if (selectedBlock && !selectedBlock.locked && !selectedBlock.erased && !busyEdit && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : 1;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        const cur = selectedBlock.layout_bbox || selectedBlock.src_bbox;
+        const nextBox = [
+          Number(Math.max(0, cur[0] + dx).toFixed(2)),
+          Number(Math.max(0, cur[1] + dy).toFixed(2)),
+          Number(Math.max(cur[0] + dx + 8, cur[2] + dx).toFixed(2)),
+          Number(Math.max(cur[1] + dy + 8, cur[3] + dy).toFixed(2)),
+        ];
+        void patchBlock(selectedBlock.id, { layout_bbox: nextBox });
+        return;
+      }
       if (e.code === "Space") {
         e.preventDefault();
         setPeeking(true);
@@ -584,7 +709,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, []);
+  }, [busyEdit, doHistoryStep, irDoc?.history?.can_redo, irDoc?.history?.can_undo, patchBlock, selectedBlock]);
 
   const syncScroll = (source: "left" | "right") => {
     if (syncLockRef.current && syncLockRef.current !== source) return;
@@ -635,6 +760,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         {activeTab === "history" && (
           <div className="flex-1 overflow-y-auto">
             <HistoryPanel
+              locale={locale}
               jobs={historyJobs}
               activeJobId={jobId}
               messages={messages}
@@ -646,22 +772,22 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         )}
         {activeTab === "glossary" && (
           <div className="flex-1 overflow-y-auto">
-            <GlossaryPanel jobId={jobId} dstLang={dstLang} messages={messages} />
+            <GlossaryPanel locale={locale} jobId={jobId} dstLang={activeJobLang} messages={messages} />
           </div>
         )}
         {activeTab === "billing" && (
           <div className="flex-1 overflow-y-auto">
-            <BillingPanel user={user} onOpenAuth={() => setAuthModal({ open: true, reason: "signin" })} />
+            <BillingPanel locale={locale} user={user} onOpenAuth={() => setAuthModal({ open: true, reason: "signin" })} />
           </div>
         )}
         {activeTab === "usage" && (
           <div className="flex-1 overflow-y-auto">
-            <UsagePanel jobs={historyJobs} />
+            <UsagePanel locale={locale} jobs={historyJobs} />
           </div>
         )}
         {activeTab === "api" && (
           <div className="flex-1 overflow-y-auto">
-            <ApiComingSoonPanel />
+            <ApiComingSoonPanel locale={locale} />
           </div>
         )}
 
@@ -677,12 +803,21 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) setPickedFile(f);
+                    e.target.value = "";
+                    if (!f) return;
+                    setPickedFile(f);
+                    if (autoStartOnPickRef.current) {
+                      autoStartOnPickRef.current = false;
+                      void startJob(f);
+                    }
                   }}
                 />
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => {
+                    autoStartOnPickRef.current = false;
+                    fileInputRef.current?.click();
+                  }}
                   className="inline-flex h-8 max-w-[180px] cursor-pointer items-center gap-1.5 rounded-full border border-black/12 bg-[#f5f5f7] px-3 text-[12px] font-medium hover:border-[#0071e3]"
                 >
                   <FileUp className="h-3.5 w-3.5 shrink-0 text-[#0071e3]" />
@@ -743,12 +878,19 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                   <div className="inline-flex items-center rounded-full border border-black/10 bg-[#f5f5f7] p-0.5">
                     <button
                       type="button"
-                      onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+                      onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
                       className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-white"
                     >
                       <ZoomOut className="h-3.5 w-3.5" />
                     </button>
-                    <span className="px-1.5 text-[11px] font-semibold tabular-nums">{Math.round(zoom * 100)}%</span>
+                    <button
+                      type="button"
+                      onClick={() => computeFitZoom(pagesMeta)}
+                      title={copy.fitZoom}
+                      className="cursor-pointer rounded-full px-1.5 text-[11px] font-semibold tabular-nums hover:bg-white"
+                    >
+                      {Math.round(zoom * 100)}%
+                    </button>
                     <button
                       type="button"
                       onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
@@ -821,8 +963,54 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
               </div>
             </header>
 
+            {(() => {
+              const srcBase = (irDoc?.doc_meta?.source_lang || "").split("-")[0].toLowerCase();
+              const tgtLower = activeJobLang.toLowerCase();
+              const tgtBase = tgtLower.split("-")[0];
+              const isSameLang =
+                Boolean(jobId && !running && srcBase && srcBase !== "auto" && srcBase === tgtBase && tgtLower !== "zh-tw");
+              if (!isSameLang) return null;
+              const altCode = tgtBase === "zh" ? "en" : "zh";
+              const altLabel = WORKBENCH_TARGET_LANGS.find(([c]) => c === altCode)?.[1] || altCode.toUpperCase();
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-50/90 px-4 py-1.5 text-[12px] text-amber-950">
+                  <span>{copy.sameLangBanner(activeJobLang)}</span>
+                  <button
+                    type="button"
+                    onClick={() => void switchLanguageReuseBase(altCode)}
+                    className="cursor-pointer rounded-full bg-[#0071e3] px-3 py-0.5 text-[11.5px] font-semibold text-white hover:bg-[#0077ed]"
+                  >
+                    {copy.quickSwitchBtn(altLabel)}
+                  </button>
+                </div>
+              );
+            })()}
+
             {/* Dual-Pane Live Canvas */}
-            <main className="relative grid min-h-0 flex-1 grid-cols-1 divide-y divide-black/[0.08] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+            <main
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("Files")) {
+                  e.preventDefault();
+                  setDragOverWorkspace(true);
+                }
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                setDragOverWorkspace(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverWorkspace(false);
+                const f = e.dataTransfer.files?.[0];
+                if (f && f.name.toLowerCase().endsWith(".pdf")) void startJob(f);
+              }}
+              className="relative grid min-h-0 flex-1 grid-cols-1 divide-y divide-black/[0.08] lg:grid-cols-2 lg:divide-x lg:divide-y-0"
+            >
+              {dragOverWorkspace && (
+                <div className="pointer-events-none absolute inset-3 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-[#0071e3] bg-white/90 text-[16px] font-bold text-[#0071e3] shadow-xl backdrop-blur-md">
+                  {copy.dropAnywhere}
+                </div>
+              )}
               {/* Left: Original PDF */}
               <section className="flex min-h-0 flex-col">
                 <div className="flex h-8 flex-none items-center gap-2 border-b border-black/[0.06] bg-white/75 px-4 text-[11.5px] font-semibold text-[#6e6e73]">
@@ -850,7 +1038,10 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                       <p className="mt-1 max-w-sm text-[12.5px] text-[#6e6e73]">{wb.dropSub}</p>
                       <button
                         type="button"
-                        onClick={() => fileInputRef.current?.click()}
+                        onClick={() => {
+                          autoStartOnPickRef.current = true;
+                          fileInputRef.current?.click();
+                        }}
                         className="mt-4 h-9 cursor-pointer rounded-full bg-[#0071e3] px-5 text-[12.5px] font-semibold text-white hover:bg-[#0077ed]"
                       >
                         {wb.choosePdf}
@@ -861,7 +1052,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                       <CanvasPageCard
                         key={`L-${m.page_index}`}
                         jobId={jobId}
-                        dstLang={dstLang}
+                        dstLang={activeJobLang}
                         meta={m}
                         page={irDoc?.pages.find((p) => p.page_index === m.page_index)}
                         side="left"
@@ -870,6 +1061,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                         showBoxes={showBoxes}
                         peekingOriginal={false}
                         isTranslating={false}
+                        translatingLabel={copy.translatingPage(m.page_index + 1)}
                         selectedBlockId={selectedBlockId}
                         lockedPaywall={false}
                         messages={messages}
@@ -939,7 +1131,13 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                 <div
                   ref={rightBodyRef}
                   onScroll={() => syncScroll("right")}
-                  onClick={() => setSelectedBlockId(null)}
+                  onClick={() => {
+                    if (suppressPaneClickRef.current) {
+                      suppressPaneClickRef.current = false;
+                      return;
+                    }
+                    setSelectedBlockId(null);
+                  }}
                   className="flex-1 overflow-auto px-4 pb-20 pt-2"
                 >
                   {!jobId ? (
@@ -951,7 +1149,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                       <CanvasPageCard
                         key={`R-${m.page_index}`}
                         jobId={jobId}
-                        dstLang={dstLang}
+                        dstLang={activeJobLang}
                         meta={m}
                         page={irDoc?.pages.find((p) => p.page_index === m.page_index)}
                         side="right"
@@ -960,11 +1158,18 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                         showBoxes={showBoxes}
                         peekingOriginal={peeking}
                         isTranslating={running && !donePages.has(m.page_index)}
+                        translatingLabel={copy.translatingPage(m.page_index + 1)}
                         selectedBlockId={selectedBlockId}
                         lockedPaywall={!user && m.page_index >= 3}
                         messages={messages}
                         onSelectBlock={focusBlock}
                         onMoveResizeBlock={(bid, nextBbox) => void patchBlock(bid, { layout_bbox: nextBbox })}
+                        onDragFinished={() => {
+                          suppressPaneClickRef.current = true;
+                          window.setTimeout(() => {
+                            suppressPaneClickRef.current = false;
+                          }, 250);
+                        }}
                         onUnlockPaywall={() => setAuthModal({ open: true, reason: "unlock" })}
                         onRetranslatePage={(pIdx) => void retranslatePage(pIdx)}
                       />
@@ -979,19 +1184,19 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                       type="button"
                       disabled={!irDoc?.history?.can_undo || busyEdit}
                       onClick={() => void doHistoryStep("undo")}
-                      title="Undo"
+                      title={copy.undo}
                       className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium hover:bg-[#f5f5f7] disabled:opacity-35"
                     >
-                      <Undo2 className="h-3.5 w-3.5" /> Undo
+                      <Undo2 className="h-3.5 w-3.5" /> {copy.undo}
                     </button>
                     <button
                       type="button"
                       disabled={!irDoc?.history?.can_redo || busyEdit}
                       onClick={() => void doHistoryStep("redo")}
-                      title="Redo"
+                      title={copy.redo}
                       className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium hover:bg-[#f5f5f7] disabled:opacity-35"
                     >
-                      <Redo2 className="h-3.5 w-3.5" /> Redo
+                      <Redo2 className="h-3.5 w-3.5" /> {copy.redo}
                     </button>
                     <span className="mx-1 h-4 w-px bg-black/10" />
                     <button
@@ -1003,7 +1208,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                         peeking ? "bg-[#0071e3] text-white" : "hover:bg-[#f5f5f7]"
                       }`}
                     >
-                      <Eye className="h-3.5 w-3.5" /> Space
+                      <Eye className="h-3.5 w-3.5" /> {copy.peekSpace}
                     </button>
                   </div>
                 )}
@@ -1012,6 +1217,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
 
             <BlockInspector
               block={selectedBlock}
+              locale={locale}
               messages={messages}
               busy={busyEdit}
               onClose={() => setSelectedBlockId(null)}

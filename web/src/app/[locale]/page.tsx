@@ -78,6 +78,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
 
             {heroItem && (
               <MacHeroStage
+                locale={locale}
                 item={heroItem}
                 allItems={showcaseItems}
                 beforeLabel={m.seoCommon.beforeLabel}
@@ -99,6 +100,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
             </div>
 
             <MacSplitGallery
+              locale={locale}
               items={showcaseItems}
               beforeLabel={m.seoCommon.beforeLabel}
               afterLabel={m.seoCommon.afterLabel}

@@ -10,12 +10,16 @@ const nextConfig: NextConfig = {
     middlewareClientMaxBodySize: "200mb",
   },
   async rewrites() {
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: `${apiOrigin}/api/v1/:path*`,
-      },
-    ];
+    return {
+      beforeFiles: [],
+      afterFiles: [],
+      fallback: [
+        {
+          source: "/api/v1/:path*",
+          destination: `${apiOrigin}/api/v1/:path*`,
+        },
+      ],
+    };
   },
 };
 

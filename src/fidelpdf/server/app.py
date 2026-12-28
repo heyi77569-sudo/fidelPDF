@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -41,6 +42,7 @@ from fidelpdf.pipeline import (
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _STATIC_INDEX = _STATIC_DIR / "index.html"
+logger = logging.getLogger(__name__)
 
 ENV_WORKSPACE_TTL_HOURS = "FIDELPDF_WORKSPACE_TTL_HOURS"
 _DEFAULT_TTL_HOURS = 24.0
@@ -433,6 +435,7 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
                 live_irs.pop(key, None)
                 await push_event(job_id, dst_lang, "job_completed", {"job_id": job_id, "lang": dst_lang})
             except Exception as exc:
+                logger.exception("Background translate failed for %s (%s)", job_id, dst_lang)
                 live_irs.pop(key, None)
                 await push_event(job_id, dst_lang, "error", {"message": str(exc), "lang": dst_lang})
 
@@ -598,6 +601,7 @@ def create_app(workspace_root: Path | str = Path("./workspace")) -> FastAPI:
                     live_irs.pop(key, None)
                     await push_event(job_id, dst_lang, "job_completed", {"job_id": job_id, "lang": dst_lang})
                 except Exception as exc:
+                    logger.exception("Async fast-start pipeline failed for %s (%s)", job_id, dst_lang)
                     live_irs.pop(key, None)
                     await push_event(job_id, dst_lang, "error", {"message": str(exc), "lang": dst_lang})
 

@@ -119,6 +119,7 @@ export default async function ScenarioSeoPage({
 
             {sampleCases[0] && (
               <MacHeroStage
+                locale={locale}
                 item={sampleCases[0]}
                 allItems={sampleCases}
                 beforeLabel={m.seoCommon.beforeLabel}
@@ -137,6 +138,7 @@ export default async function ScenarioSeoPage({
               <p className="text-[17px] text-[#6e6e73]">{m.seoCommon.dragToCompare}</p>
             </div>
             <MacSplitGallery
+              locale={locale}
               items={sampleCases}
               beforeLabel={m.seoCommon.beforeLabel}
               afterLabel={m.seoCommon.afterLabel}

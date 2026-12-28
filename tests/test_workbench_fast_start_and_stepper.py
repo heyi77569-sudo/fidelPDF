@@ -207,3 +207,75 @@ def test_concurrent_preview_render_and_phase_b_clean_base_replace_no_winerror5(t
         for f in futs:
             f.result()
     assert not errors, f"Concurrent Windows replace errors: {errors}"
+
+
+def test_fix079_same_language_passthrough_and_parallel_retries(monkeypatch, tmp_path: Path) -> None:
+    import asyncio
+    import json
+    import time
+
+    from fidelpdf.ir.schema import BlockIR, DocMeta, IRDocument, PageIR
+    from fidelpdf.passes.pass6_translator import is_already_target_language, run_pass6_translate
+
+    monkeypatch.delenv("FIDELPDF_TM_PATH", raising=False)
+    monkeypatch.setattr("fidelpdf.config.load_dotenv_file", lambda *a, **kw: None)
+
+    assert is_already_target_language("两款石材岛台", "zh", "zh") is True
+    assert is_already_target_language("透光石材 · 参考画面：Yushi Stone，2026 年", "zh", "zh") is True
+    assert is_already_target_language("Please submit all signed copies before Friday.", "zh", "zh") is False
+    assert is_already_target_language("两款石材岛台", "zh", "zh-TW") is False
+    assert is_already_target_language("Hard alloy powder specification", "en", "en") is True
+    assert is_already_target_language("硬质合金工艺简介", "ja", "zh") is False
+    assert is_already_target_language("Bonjour tout le monde", "fr", "en") is False
+
+    # Same-language document should skip pure target blocks with 0 LLM calls.
+    calls: list[str] = []
+
+    class _ZeroOrRetryProvider:
+        model_name = "test-fix079-model"
+
+        async def complete(self, system_prompt: str, user_prompt: str) -> str:
+            if "terminology extractor" in system_prompt.lower():
+                return json.dumps({"doc_summary": "Doc", "glossary": {}})
+            req = json.loads(user_prompt)
+            calls.extend(req.keys())
+            if len(req) > 1:
+                # Force echo validation failure on all 4 blocks to exercise concurrent retries.
+                return json.dumps({k: v for k, v in req.items()}, ensure_ascii=False)
+            await asyncio.sleep(0.15)
+            return json.dumps({k: f"中文译文-{k}" for k in req}, ensure_ascii=False)
+
+    p_same = PageIR(
+        page_index=0,
+        width=600.0,
+        height=800.0,
+        media_box=[0.0, 0.0, 600.0, 800.0],
+        crop_box=[0.0, 0.0, 600.0, 800.0],
+        blocks=[
+            BlockIR(id="p0_b1", src_bbox=[10, 10, 200, 26], layout_bbox=[10, 10, 200, 26], raw_src_text="岛台 01 · 固定式", src_text="岛台 01 · 固定式"),
+            BlockIR(id="p0_b2", src_bbox=[10, 30, 200, 46], layout_bbox=[10, 30, 200, 46], raw_src_text="透光石材 · Yushi Stone", src_text="透光石材 · Yushi Stone"),
+        ],
+    )
+    ir_same = IRDocument(job_id="same_zh", doc_meta=DocMeta(source_lang="zh", target_lang="zh"), pages=[p_same])
+    asyncio.run(run_pass6_translate(ir_same, _ZeroOrRetryProvider(), cache_path=tmp_path / "c1.json", max_concurrency=4))
+    assert calls == []
+    assert p_same.blocks[0].dst_text == "岛台 01 · 固定式"
+
+    # Cross-language batch with 4 failing blocks should retry them concurrently (< 0.45s instead of >= 0.6s).
+    p_en = PageIR(
+        page_index=0,
+        width=600.0,
+        height=800.0,
+        media_box=[0.0, 0.0, 600.0, 800.0],
+        crop_box=[0.0, 0.0, 600.0, 800.0],
+        blocks=[
+            BlockIR(id=f"b{i}", src_bbox=[10, 10 + i * 20, 250, 26 + i * 20], layout_bbox=[10, 10 + i * 20, 250, 26 + i * 20], raw_src_text=f"English sentence number {i} for parallel retry test.", src_text=f"English sentence number {i} for parallel retry test.")
+            for i in range(4)
+        ],
+    )
+    ir_en = IRDocument(job_id="par_retry", doc_meta=DocMeta(source_lang="en", target_lang="zh"), pages=[p_en])
+    t0 = time.monotonic()
+    asyncio.run(run_pass6_translate(ir_en, _ZeroOrRetryProvider(), cache_path=tmp_path / "c2.json", max_concurrency=4))
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.48, f"Expected parallel per-block retries (<0.48s), got {elapsed:.2f}s"
+    assert all((b.dst_text or "").startswith("中文译文-") for b in p_en.blocks)

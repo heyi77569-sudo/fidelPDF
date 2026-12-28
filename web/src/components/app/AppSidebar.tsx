@@ -118,7 +118,7 @@ export function AppSidebar({
 
       {/* Bottom Locale + Account Slot */}
       <div className="border-t border-black/[0.06] p-2 space-y-2">
-        {!collapsed && (
+        {!collapsed ? (
           <div className="flex items-center justify-between rounded-xl bg-[#f5f5f7] p-1 text-[11px]">
             {LOCALES.map((loc) => (
               <Link
@@ -132,6 +132,14 @@ export function AppSidebar({
               </Link>
             ))}
           </div>
+        ) : (
+          <Link
+            href={localePath(LOCALES[(LOCALES.indexOf(locale) + 1) % LOCALES.length], "/app")}
+            title={LOCALE_META[locale].native}
+            className="flex h-8 w-full items-center justify-center rounded-xl bg-[#f5f5f7] text-[10.5px] font-bold uppercase text-[#6e6e73] transition hover:text-[#0071e3]"
+          >
+            {locale}
+          </Link>
         )}
 
         {user ? (
