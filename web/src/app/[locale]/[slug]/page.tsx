@@ -1,18 +1,26 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { InstantUploadCard } from "@/components/marketing/InstantUploadCard";
 import { MacHeroStage, MacSplitGallery } from "@/components/marketing/MacShowcase";
 import { QuickUploadAction } from "@/components/marketing/QuickUploadAction";
+import { TrustStrip, VsComparisonSection, WorkflowStepsSection } from "@/components/marketing/SeoCroSections";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
-import { ALL_SCENARIOS, getScenarioBySlug } from "@/content/seo";
+import {
+  extractLangPair,
+  getPublishedScenarioBySlug,
+  getPublishedScenarios,
+} from "@/lib/contentStore";
 import { LOCALES, buildAlternates, localePath, normalizeLocale } from "@/lib/i18n";
+import { getMarketingCroCopy } from "@/lib/marketingCopy";
 import { getMessages } from "@/messages";
 
 export function generateStaticParams() {
   const out: { locale: string; slug: string }[] = [];
+  const scenarios = getPublishedScenarios();
   for (const locale of LOCALES) {
-    for (const sc of ALL_SCENARIOS) out.push({ locale, slug: sc.slug });
+    for (const sc of scenarios) out.push({ locale, slug: sc.slug });
   }
   return out;
 }
@@ -24,7 +32,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const p = await params;
   const locale = normalizeLocale(p.locale);
-  const sc = getScenarioBySlug(p.slug);
+  const sc = getPublishedScenarioBySlug(p.slug);
   if (!sc) return {};
   const copy = sc.copy[locale];
   return {
@@ -47,21 +55,28 @@ export default async function ScenarioSeoPage({
 }) {
   const p = await params;
   const locale = normalizeLocale(p.locale);
-  const sc = getScenarioBySlug(p.slug);
+  const sc = getPublishedScenarioBySlug(p.slug);
   if (!sc) notFound();
 
   const m = getMessages(locale);
+  const cro = getMarketingCroCopy(locale);
   const copy = sc.copy[locale];
-  const others = ALL_SCENARIOS.filter((item) => item.slug !== sc.slug);
+  const others = getPublishedScenarios().filter((item) => item.slug !== sc.slug);
 
-  const sampleCases = sc.samples.map((s) => ({
-    id: s.id,
-    title: s.label[locale] || s.label.en,
-    badge: copy.badge,
-    subtitle: copy.subheadline,
-    srcImg: s.srcImg,
-    dstImg: s.dstImg,
-  }));
+  const sampleCases = sc.samples.map((s) => {
+    const lbl = s.label[locale] || s.label.en;
+    return {
+      id: s.id,
+      title: lbl,
+      badge: copy.badge,
+      subtitle: copy.subheadline,
+      langPair: extractLangPair(lbl),
+      srcImg: s.srcImg,
+      dstImg: s.dstImg,
+    };
+  });
+
+  const mergedFaqs = [...copy.faqs, ...cro.universalFaqs];
 
   const jsonLd = [
     {
@@ -75,7 +90,7 @@ export default async function ScenarioSeoPage({
     {
       "@context": "https://schema.org",
       "@type": "FAQPage",
-      mainEntity: copy.faqs.map((f) => ({
+      mainEntity: mergedFaqs.map((f) => ({
         "@type": "Question",
         name: f.q,
         acceptedAnswer: { "@type": "Answer", text: f.a },
@@ -89,7 +104,7 @@ export default async function ScenarioSeoPage({
       <SiteHeader locale={locale} messages={m} currentSubPath={`/${sc.slug}`} />
 
       <main>
-        {/* Apple Mac Hero */}
+        {/* Apple Mac Hero with 1-Click Scenario Upload */}
         <section className="bg-gradient-to-b from-white to-[#f5f5f7] pb-16 pt-14 text-center sm:pt-20">
           <div className="mx-auto max-w-[1180px] px-6">
             <div className="mb-3 text-[13px] font-semibold tracking-[0.02em] text-[#0071e3]">
@@ -102,7 +117,7 @@ export default async function ScenarioSeoPage({
               {copy.subheadline}
             </p>
 
-            <div className="mb-4">
+            <div className="mb-3.5">
               <QuickUploadAction
                 locale={locale}
                 messages={m}
@@ -113,9 +128,10 @@ export default async function ScenarioSeoPage({
                 defaultDstLang={sc.defaultTargetLang[locale]}
                 defaultTranslateImages={sc.translateImagesDefault}
                 sourceSlug={sc.slug}
+                enableWindowDrop
               />
             </div>
-            <div className="mb-11 text-[13px] text-[#6e6e73]">{m.seoCommon.uploadCta}</div>
+            <div className="mb-10 text-[13px] text-[#6e6e73]">{m.seoCommon.uploadCta}</div>
 
             {sampleCases[0] && (
               <MacHeroStage
@@ -124,11 +140,12 @@ export default async function ScenarioSeoPage({
                 allItems={sampleCases}
                 beforeLabel={m.seoCommon.beforeLabel}
                 afterLabel={m.seoCommon.afterLabel}
-                stageBtnLabel={m.seoCommon.dragToCompare}
               />
             )}
           </div>
         </section>
+
+        <TrustStrip locale={locale} />
 
         {/* Real Samples Split Gallery */}
         <section id="examples" className="bg-white py-20">
@@ -165,14 +182,17 @@ export default async function ScenarioSeoPage({
           </div>
         </section>
 
-        {/* Accordion FAQ */}
+        <VsComparisonSection locale={locale} />
+        <WorkflowStepsSection locale={locale} />
+
+        {/* Expanded Accordion FAQ (Scenario + Universal CRO) */}
         <section id="faq" className="bg-white py-20">
           <div className="mx-auto max-w-[780px] px-6">
             <h2 className="mb-8 text-center text-[clamp(26px,3.6vw,38px)] font-bold tracking-[-0.03em]">
               {m.seoCommon.faqTitle}
             </h2>
             <div className="flex flex-col gap-3">
-              {copy.faqs.map((item, idx) => (
+              {mergedFaqs.map((item, idx) => (
                 <details
                   key={item.q}
                   open={idx === 0}
@@ -190,8 +210,24 @@ export default async function ScenarioSeoPage({
           </div>
         </section>
 
-        {/* Other Scenarios + Final CTA */}
+        {/* Inline Scenario Dropzone CTA */}
         <section className="bg-[#f5f5f7] py-16">
+          <div className="mx-auto max-w-[720px] px-6">
+            <InstantUploadCard
+              locale={locale}
+              messages={m}
+              defaultPreset={sc.preset}
+              defaultDstLang={sc.defaultTargetLang[locale]}
+              defaultTranslateImages={sc.translateImagesDefault}
+              sourceSlug={sc.slug}
+              headingOverride={m.seoCommon.tryThisScenario}
+              subOverride={m.seoCommon.uploadCta}
+            />
+          </div>
+        </section>
+
+        {/* Other Scenarios Internal Linking */}
+        <section className="bg-white py-16">
           <div className="mx-auto max-w-[1180px] px-6">
             <h2 className="mb-5 text-center text-[20px] font-bold tracking-tight">{m.seoCommon.otherScenarios}</h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -199,7 +235,7 @@ export default async function ScenarioSeoPage({
                 <Link
                   key={item.slug}
                   href={localePath(locale, `/${item.slug}`)}
-                  className="rounded-[18px] border border-black/[0.08] bg-white p-4 transition hover:-translate-y-0.5 hover:border-[#0071e3]/40 hover:shadow-md"
+                  className="rounded-[18px] border border-black/[0.08] bg-[#f5f5f7]/70 p-4 transition hover:-translate-y-0.5 hover:border-[#0071e3]/40 hover:bg-white hover:shadow-md"
                 >
                   <div className="text-[11px] font-semibold tracking-wider text-[#0071e3]">{item.copy[locale].badge}</div>
                   <div className="mt-1 text-[14.5px] font-semibold text-[#1d1d1f]">{item.copy[locale].title}</div>

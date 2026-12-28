@@ -135,14 +135,14 @@ export const SCENARIOS: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
-        id: "everdell",
-        srcImg: "/seo/translate-brochure/everdell_zh_src.webp",
-        dstImg: "/seo/translate-brochure/everdell_zh_dst.webp",
+        id: "spirit",
+        srcImg: "/seo/translate-brochure/spirit_zh_src.webp",
+        dstImg: "/seo/translate-brochure/spirit_zh_dst.webp",
         label: {
-          en: "Illustrated Color Brochure Spread (EN → ZH)",
-          zh: "全彩插画画册跨页（英 → 中）",
-          ja: "フルカラーイラスト冊子見開き（英 → 中）",
-          de: "Farbbroschüre mit Illustrationen (EN → ZH)",
+          en: "4-Column Illustrated Manual & Color Brochure (EN → ZH)",
+          zh: "四栏全彩图文手册与海外宣传册（英 → 中）",
+          ja: "4段組みフルカラー図解冊子（英 → 中）",
+          de: "4-spaltige Farbbroschüre mit Icons (EN → ZH)",
         },
       },
       {
@@ -150,10 +150,21 @@ export const SCENARIOS: ScenarioSpec[] = [
         srcImg: "/seo/translate-brochure/coral_zh_src.webp",
         dstImg: "/seo/translate-brochure/coral_zh_dst.webp",
         label: {
-          en: "Figma/InDesign Brand Guidelines (EN → ZH)",
-          zh: "品牌视觉规范画册（英 → 中）",
-          ja: "ブランドガイドライン冊子（英 → 中）",
-          de: "Markenrichtlinien-Broschüre (EN → ZH)",
+          en: "Google Coral Brand Guidelines (EN → ZH)",
+          zh: "Google Coral 品牌视觉规范画册（英 → 中）",
+          ja: "Google Coral ブランドガイドライン（英 → 中）",
+          de: "Google Coral Markenrichtlinien (EN → ZH)",
+        },
+      },
+      {
+        id: "everdell_p2",
+        srcImg: "/seo/translate-brochure/everdell_zh_p2_src.webp",
+        dstImg: "/seo/translate-brochure/everdell_zh_p2_dst.webp",
+        label: {
+          en: "Illustrated Editorial Spread & Watercolor Artwork (EN → ZH)",
+          zh: "水彩插画跨页宣传画册（英 → 中）",
+          ja: "イラスト見開きパンフレット（英 → 中）",
+          de: "Illustrierte Editorial-Broschüre (EN → ZH)",
         },
       },
     ],

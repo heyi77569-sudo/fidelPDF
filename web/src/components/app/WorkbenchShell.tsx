@@ -815,7 +815,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                 <button
                   type="button"
                   onClick={() => {
-                    autoStartOnPickRef.current = false;
+                    autoStartOnPickRef.current = true;
                     fileInputRef.current?.click();
                   }}
                   className="inline-flex h-8 max-w-[180px] cursor-pointer items-center gap-1.5 rounded-full border border-black/12 bg-[#f5f5f7] px-3 text-[12px] font-medium hover:border-[#0071e3]"

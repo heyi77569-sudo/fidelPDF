@@ -1,12 +1,12 @@
 import type { MetadataRoute } from "next";
-import { ALL_SCENARIOS } from "@/content/seo";
+import { getPublishedScenarios } from "@/lib/contentStore";
 import { DEFAULT_LOCALE, LOCALES, LOCALE_META, absoluteUrl } from "@/lib/i18n";
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
   const entries: MetadataRoute.Sitemap = [];
 
-  const paths = ["/", ...ALL_SCENARIOS.map((s) => `/${s.slug}`)];
+  const paths = ["/", ...getPublishedScenarios().map((s) => `/${s.slug}`)];
 
   for (const subPath of paths) {
     const languages: Record<string, string> = {};

@@ -2,65 +2,156 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { Maximize2, MoveHorizontal } from "lucide-react";
 import { ComparisonModal, type CompareCaseItem } from "@/components/marketing/ComparisonModal";
 import { getConsoleCopy } from "@/lib/consoleCopy";
 import type { Locale } from "@/lib/i18n";
+import { getMarketingCroCopy } from "@/lib/marketingCopy";
+
+export interface HeroStageTab {
+  id: string;
+  label: string;
+  item: CompareCaseItem;
+}
 
 interface MacHeroStageProps {
   locale?: Locale;
   item: CompareCaseItem;
+  tabs?: HeroStageTab[];
   allItems: CompareCaseItem[];
   beforeLabel: string;
   afterLabel: string;
-  stageBtnLabel: string;
+  stageBtnLabel?: string;
 }
 
 export function MacHeroStage({
   locale = "en",
   item,
+  tabs,
   allItems,
   beforeLabel,
   afterLabel,
-  stageBtnLabel,
 }: MacHeroStageProps) {
+  const [activeTabId, setActiveTabId] = useState(tabs?.[0]?.id || item.id);
+  const [splitPct, setSplitPct] = useState(50);
   const [modalIdx, setModalIdx] = useState<number | null>(null);
   const c = getConsoleCopy(locale);
+  const cro = getMarketingCroCopy(locale);
+
+  const activeItem = tabs?.find((t) => t.id === activeTabId)?.item || item;
+  const openModalForActive = () => {
+    const found = allItems.findIndex((x) => x.id === activeItem.id);
+    setModalIdx(found >= 0 ? found : 0);
+  };
 
   return (
     <>
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setModalIdx(0)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setModalIdx(0);
-          }
-        }}
-        className="group relative mx-auto max-w-[1080px] cursor-pointer overflow-hidden rounded-[24px] border border-black/[0.08] bg-white text-left shadow-[0_24px_64px_rgba(0,0,0,0.08)]"
-      >
-        <div className="grid grid-cols-2 border-b border-black/[0.08] bg-[#fafafa] text-[12.5px] font-medium text-[#6e6e73]">
-          <span className="flex items-center gap-2 border-r border-black/[0.08] px-4 py-2.5">
-            <i className="h-[7px] w-[7px] rounded-full bg-[#86868b]" />
-            <span className="truncate">{beforeLabel} · {item.title}</span>
-          </span>
-          <span className="flex items-center gap-2 px-4 py-2.5">
-            <i className="h-[7px] w-[7px] rounded-full bg-[#0071e3]" />
-            <span className="truncate">{afterLabel}</span>
-          </span>
+      {tabs && tabs.length > 1 && (
+        <div className="mb-5 flex flex-wrap items-center justify-center gap-2" role="tablist">
+          {tabs.map((tab) => {
+            const active = tab.id === activeTabId;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setActiveTabId(tab.id);
+                  setSplitPct(50);
+                }}
+                className={`cursor-pointer rounded-full px-4 py-1.5 text-[13.5px] font-semibold transition ${
+                  active
+                    ? "bg-[#1d1d1f] text-white shadow-sm"
+                    : "border border-black/10 bg-white text-[#6e6e73] hover:border-black/25 hover:text-[#1d1d1f]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="relative mx-auto max-w-[1060px] overflow-hidden rounded-[24px] border border-black/[0.08] bg-white text-left shadow-[0_24px_64px_rgba(0,0,0,0.08)]">
+        {/* Top Stage Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#fafafa] px-4 py-2.5 text-[12.5px]">
+          <div className="flex min-w-0 items-center gap-2 text-[#6e6e73]">
+            <i className="h-[7px] w-[7px] shrink-0 rounded-full bg-[#86868b]" />
+            <span className="truncate font-medium">
+              {beforeLabel} · {activeItem.title}
+            </span>
+            {activeItem.langPair && (
+              <span className="hidden rounded-full bg-[#e8e8ed] px-2 py-0.5 text-[11px] font-semibold text-[#1d1d1f] sm:inline">
+                {activeItem.langPair}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="hidden items-center gap-1.5 font-medium text-[#0071e3] md:inline-flex">
+              <i className="h-[7px] w-[7px] rounded-full bg-[#0071e3]" />
+              {afterLabel}
+            </span>
+            <button
+              type="button"
+              onClick={openModalForActive}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-black/12 bg-white px-3 py-1 text-[12px] font-semibold text-[#1d1d1f] transition hover:border-[#0071e3] hover:text-[#0071e3]"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              {cro.fullscreenBtn}
+            </button>
+          </div>
         </div>
 
-        <div className="relative grid max-h-[460px] grid-cols-2 overflow-hidden bg-white">
-          <div className="border-r border-black/[0.14]">
-            <img src={item.srcImg} alt={`${item.title} ${beforeLabel}`} className="block h-auto w-full" />
+        {/* Interactive Inline Curtain Slider */}
+        <div className="relative max-h-[560px] overflow-hidden bg-white select-none">
+          <img
+            src={activeItem.dstImg}
+            alt={`${activeItem.title} ${afterLabel}`}
+            draggable={false}
+            className="block h-auto w-full"
+          />
+          <div
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+            style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+          >
+            <img
+              src={activeItem.srcImg}
+              alt={`${activeItem.title} ${beforeLabel}`}
+              draggable={false}
+              className="block h-auto w-full"
+            />
           </div>
-          <div>
-            <img src={item.dstImg} alt={`${item.title} ${afterLabel}`} className="block h-auto w-full" />
+
+          <span className="pointer-events-none absolute left-3 top-3 rounded-full border border-black/10 bg-white/90 px-3 py-1 text-[11.5px] font-semibold text-[#1d1d1f] shadow-xs backdrop-blur-md">
+            {beforeLabel}
+          </span>
+          <span className="pointer-events-none absolute right-3 top-3 rounded-full border border-[#0071e3]/20 bg-white/90 px-3 py-1 text-[11.5px] font-semibold text-[#0071e3] shadow-xs backdrop-blur-md">
+            {afterLabel}
+          </span>
+
+          <div
+            className="pointer-events-none absolute inset-y-0 w-0.5 bg-[#0071e3] shadow-[0_0_12px_rgba(0,113,227,0.45)]"
+            style={{ left: `${splitPct}%` }}
+          >
+            <div className="absolute left-1/2 top-1/2 flex h-10 w-10 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-[#0071e3] text-white shadow-lg">
+              <MoveHorizontal className="h-4 w-4" />
+            </div>
           </div>
-          <div className="absolute inset-x-0 bottom-0 flex h-[148px] items-end justify-center bg-gradient-to-b from-white/0 via-white/90 to-white pb-6">
-            <span className="rounded-full bg-[#1d1d1f]/90 px-5 py-2.5 text-[13.5px] font-medium text-white shadow-[0_8px_24px_rgba(0,0,0,0.18)] transition group-hover:-translate-y-0.5 group-hover:bg-[#0071e3]">
-              {stageBtnLabel}
+
+          <input
+            type="range"
+            min={5}
+            max={95}
+            value={splitPct}
+            aria-label={cro.inlineHint}
+            onChange={(e) => setSplitPct(Number(e.target.value))}
+            className="absolute inset-0 z-10 h-full w-full cursor-ew-resize opacity-0"
+          />
+
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-24 items-end justify-center bg-gradient-to-b from-white/0 via-white/80 to-white pb-4">
+            <span className="rounded-full bg-[#1d1d1f]/85 px-4 py-1.5 text-[12px] font-medium text-white shadow-md backdrop-blur-md">
+              {cro.inlineHint}
             </span>
           </div>
         </div>
@@ -80,9 +171,15 @@ export function MacHeroStage({
   );
 }
 
+export interface GalleryCategoryTab {
+  id: string;
+  label: string;
+}
+
 interface MacSplitGalleryProps {
   locale?: Locale;
   items: CompareCaseItem[];
+  categories?: GalleryCategoryTab[];
   beforeLabel: string;
   afterLabel: string;
   viewPageLabel?: string;
@@ -91,59 +188,112 @@ interface MacSplitGalleryProps {
 export function MacSplitGallery({
   locale = "en",
   items,
+  categories,
   beforeLabel,
   afterLabel,
   viewPageLabel,
 }: MacSplitGalleryProps) {
+  const [activeCategory, setActiveCategory] = useState("all");
   const [modalIdx, setModalIdx] = useState<number | null>(null);
   const c = getConsoleCopy(locale);
 
+  const visibleItems =
+    activeCategory === "all" ? items : items.filter((item) => item.category === activeCategory);
+
   return (
     <>
-      <div className="grid grid-cols-1 gap-[22px] sm:grid-cols-2 lg:grid-cols-3">
-        {items.map((c, idx) => (
-          <article
-            key={c.id}
-            onClick={() => setModalIdx(idx)}
-            className="group flex cursor-pointer flex-col overflow-hidden rounded-[18px] border border-black/[0.08] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.04)] transition duration-200 hover:-translate-y-1 hover:border-[#0071e3]/35 hover:shadow-[0_16px_40px_rgba(0,0,0,0.09)]"
-          >
-            <div className="relative grid aspect-[16/10] grid-cols-2 overflow-hidden border-b border-black/[0.08] bg-white">
-              <div className="overflow-hidden border-r border-black/[0.14]">
-                <img src={c.srcImg} alt={`${c.title} ${beforeLabel}`} loading="lazy" className="block h-full w-full object-cover object-top" />
-              </div>
-              <div className="overflow-hidden">
-                <img src={c.dstImg} alt={`${c.title} ${afterLabel}`} loading="lazy" className="block h-full w-full object-cover object-top" />
-              </div>
-              <span className="absolute left-2 top-2 rounded-md border border-black/[0.08] bg-white/88 px-2 py-0.5 text-[10.5px] font-semibold text-[#1d1d1f] backdrop-blur-md">
-                {beforeLabel}
-              </span>
-              <span className="absolute right-2 top-2 rounded-md border border-black/[0.08] bg-white/88 px-2 py-0.5 text-[10.5px] font-semibold text-[#0071e3] backdrop-blur-md">
-                {afterLabel}
-              </span>
-            </div>
+      {categories && categories.length > 1 && (
+        <div className="mb-9 flex flex-wrap items-center justify-center gap-2" role="tablist">
+          {categories.map((cat) => {
+            const count =
+              cat.id === "all" ? items.length : items.filter((it) => it.category === cat.id).length;
+            if (cat.id !== "all" && count === 0) return null;
+            const active = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveCategory(cat.id)}
+                className={`cursor-pointer rounded-full px-4 py-1.5 text-[13.5px] font-semibold transition ${
+                  active
+                    ? "bg-[#1d1d1f] text-white shadow-xs"
+                    : "border border-black/12 bg-white text-[#1d1d1f] hover:border-black/35"
+                }`}
+              >
+                {cat.label}
+                <span className={`ml-1.5 text-[11.5px] ${active ? "text-white/70" : "text-[#86868b]"}`}>
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-            <div className="flex flex-1 flex-col gap-2 p-5">
-              <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                <span className="rounded-full bg-[#f5f5f7] px-2.5 py-0.5 font-semibold text-[#1d1d1f]">
-                  {c.badge}
+      <div className="grid grid-cols-1 gap-[22px] sm:grid-cols-2 lg:grid-cols-3">
+        {visibleItems.map((card) => {
+          const globalIdx = items.findIndex((x) => x.id === card.id);
+          return (
+            <article
+              key={card.id}
+              onClick={() => setModalIdx(globalIdx >= 0 ? globalIdx : 0)}
+              className="group flex cursor-pointer flex-col overflow-hidden rounded-[18px] border border-black/[0.08] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.04)] transition duration-200 hover:-translate-y-1 hover:border-[#0071e3]/35 hover:shadow-[0_16px_40px_rgba(0,0,0,0.09)]"
+            >
+              <div className="relative grid aspect-[16/10] grid-cols-2 overflow-hidden border-b border-black/[0.08] bg-white">
+                <div className="overflow-hidden border-r border-black/[0.14]">
+                  <img
+                    src={card.srcImg}
+                    alt={`${card.title} ${beforeLabel}`}
+                    loading="lazy"
+                    className="block h-full w-full object-cover object-top"
+                  />
+                </div>
+                <div className="overflow-hidden">
+                  <img
+                    src={card.dstImg}
+                    alt={`${card.title} ${afterLabel}`}
+                    loading="lazy"
+                    className="block h-full w-full object-cover object-top"
+                  />
+                </div>
+                <span className="absolute left-2 top-2 rounded-md border border-black/[0.08] bg-white/88 px-2 py-0.5 text-[10.5px] font-semibold text-[#1d1d1f] backdrop-blur-md">
+                  {beforeLabel}
+                </span>
+                <span className="absolute right-2 top-2 rounded-md border border-black/[0.08] bg-white/88 px-2 py-0.5 text-[10.5px] font-semibold text-[#0071e3] backdrop-blur-md">
+                  {afterLabel}
                 </span>
               </div>
-              <h3 className="text-[16.5px] font-semibold tracking-[-0.015em] text-[#1d1d1f]">{c.title}</h3>
-              {c.subtitle && <p className="flex-1 text-[13.5px] leading-relaxed text-[#6e6e73] line-clamp-3">{c.subtitle}</p>}
-              {c.href && viewPageLabel && (
-                <div className="pt-1">
-                  <Link
-                    href={c.href}
-                    onClick={(e) => e.stopPropagation()}
-                    className="text-[13px] font-medium text-[#0071e3] hover:underline"
-                  >
-                    {viewPageLabel}
-                  </Link>
+
+              <div className="flex flex-1 flex-col gap-2 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <span className="rounded-full bg-[#f5f5f7] px-2.5 py-0.5 font-semibold text-[#1d1d1f]">
+                    {card.badge}
+                  </span>
+                  {card.langPair && (
+                    <span className="font-semibold text-[#6e6e73]">{card.langPair}</span>
+                  )}
                 </div>
-              )}
-            </div>
-          </article>
-        ))}
+                <h3 className="text-[16.5px] font-semibold tracking-[-0.015em] text-[#1d1d1f]">{card.title}</h3>
+                {card.subtitle && (
+                  <p className="flex-1 text-[13.5px] leading-relaxed text-[#6e6e73] line-clamp-3">{card.subtitle}</p>
+                )}
+                {card.href && viewPageLabel && (
+                  <div className="pt-1">
+                    <Link
+                      href={card.href}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-[13px] font-medium text-[#0071e3] hover:underline"
+                    >
+                      {viewPageLabel}
+                    </Link>
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </div>
 
       <ComparisonModal

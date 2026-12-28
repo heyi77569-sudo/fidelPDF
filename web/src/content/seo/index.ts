@@ -6,7 +6,9 @@ import { SCENARIOS_PART5 } from "./scenarios_part5";
 import { SCENARIOS_PART6 } from "./scenarios_part6";
 import { SCENARIOS_PART7 } from "./scenarios_part7";
 
-export const ALL_SCENARIOS: ScenarioSpec[] = [
+export type ScenarioCategory = "all" | "brochure" | "manual" | "finance" | "certificate" | "legal_med";
+
+const RAW_SCENARIOS: ScenarioSpec[] = [
   ...SCENARIOS,
   ...SCENARIOS_PART2,
   ...SCENARIOS_PART3,
@@ -14,6 +16,42 @@ export const ALL_SCENARIOS: ScenarioSpec[] = [
   ...SCENARIOS_PART5,
   ...SCENARIOS_PART6,
   ...SCENARIOS_PART7,
+];
+
+const PRIORITY_SLUGS = [
+  "translate-brochure",
+  "translate-technical-manual",
+  "translate-bank-statement-pdf",
+  "translate-diploma",
+  "translate-legal-document",
+  "translate-medical-record",
+  "translate-sds",
+  "translate-research-paper",
+] as const;
+
+export const HERO_FEATURED_SLUGS = [
+  "translate-brochure",
+  "translate-technical-manual",
+  "translate-bank-statement-pdf",
+  "translate-diploma",
+] as const;
+
+export const SCENARIO_CATEGORY_MAP: Record<string, Exclude<ScenarioCategory, "all">> = {
+  "translate-brochure": "brochure",
+  "translate-technical-manual": "manual",
+  "translate-sds": "manual",
+  "translate-bank-statement-pdf": "finance",
+  "translate-diploma": "certificate",
+  "translate-research-paper": "certificate",
+  "translate-legal-document": "legal_med",
+  "translate-medical-record": "legal_med",
+};
+
+export const ALL_SCENARIOS: ScenarioSpec[] = [
+  ...PRIORITY_SLUGS.map((slug) => RAW_SCENARIOS.find((s) => s.slug === slug)).filter(
+    (s): s is ScenarioSpec => Boolean(s)
+  ),
+  ...RAW_SCENARIOS.filter((s) => !(PRIORITY_SLUGS as readonly string[]).includes(s.slug)),
 ];
 
 export function getScenarioBySlug(slug: string): ScenarioSpec | undefined {

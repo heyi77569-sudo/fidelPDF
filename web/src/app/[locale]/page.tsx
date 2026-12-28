@@ -1,10 +1,18 @@
 import type { Metadata } from "next";
-import { MacHeroStage, MacSplitGallery } from "@/components/marketing/MacShowcase";
+import { MacHeroStage, MacSplitGallery, type GalleryCategoryTab, type HeroStageTab } from "@/components/marketing/MacShowcase";
 import { QuickUploadAction } from "@/components/marketing/QuickUploadAction";
+import { TrustStrip, VsComparisonSection, WorkflowStepsSection } from "@/components/marketing/SeoCroSections";
 import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
-import { ALL_SCENARIOS } from "@/content/seo";
+import type { ScenarioCategory } from "@/content/seo";
+import {
+  extractLangPair,
+  getHeroFeaturedScenarios,
+  getPublishedScenarios,
+  getScenarioCategory,
+} from "@/lib/contentStore";
 import { buildAlternates, localePath, normalizeLocale } from "@/lib/i18n";
+import { getMarketingCroCopy } from "@/lib/marketingCopy";
 import { getMessages } from "@/messages";
 
 export async function generateMetadata({
@@ -24,22 +32,49 @@ export async function generateMetadata({
 export default async function HomePage({ params }: { params: Promise<{ locale: string }> }) {
   const locale = normalizeLocale((await params).locale);
   const m = getMessages(locale);
+  const cro = getMarketingCroCopy(locale);
 
-  const showcaseItems = ALL_SCENARIOS.map((sc) => ({
-    id: sc.slug,
-    title: sc.copy[locale].title,
-    badge: sc.copy[locale].badge,
-    subtitle: sc.copy[locale].subheadline,
-    srcImg: sc.samples[0]?.srcImg || "",
-    dstImg: sc.samples[0]?.dstImg || "",
-    href: localePath(locale, `/${sc.slug}`),
+  const scenarios = getPublishedScenarios();
+  const showcaseItems = scenarios.map((sc) => {
+    const sample = sc.samples[0];
+    const sampleLabel = sample?.label[locale] || sample?.label.en || sc.copy[locale].title;
+    return {
+      id: sc.slug,
+      title: sc.copy[locale].title,
+      badge: sc.copy[locale].badge,
+      subtitle: sc.copy[locale].subheadline,
+      category: getScenarioCategory(sc.slug),
+      langPair: extractLangPair(sampleLabel),
+      srcImg: sample?.srcImg || "",
+      dstImg: sample?.dstImg || "",
+      href: localePath(locale, `/${sc.slug}`),
+    };
+  });
+
+  const featuredScenarios = getHeroFeaturedScenarios();
+  const heroTabs: HeroStageTab[] = [];
+  for (const sc of featuredScenarios) {
+    const found = showcaseItems.find((it) => it.id === sc.slug);
+    if (found) {
+      heroTabs.push({
+        id: sc.slug,
+        label: cro.heroTabs[sc.slug] || sc.copy[locale].title,
+        item: found,
+      });
+    }
+  }
+
+  const categoryOrder: ScenarioCategory[] = ["all", "brochure", "manual", "finance", "certificate", "legal_med"];
+  const galleryCategories: GalleryCategoryTab[] = categoryOrder.map((id) => ({
+    id,
+    label: cro.galleryFilters[id],
   }));
 
-  const heroItem = showcaseItems[0];
+  const mergedFaqs = [...m.home.faqs, cro.universalFaqs[0], cro.universalFaqs[1]];
   const faqJsonLd = {
     "@context": "https://schema.org",
     "@type": "FAQPage",
-    mainEntity: m.home.faqs.map((f) => ({
+    mainEntity: mergedFaqs.map((f) => ({
       "@type": "Question",
       name: f.q,
       acceptedAnswer: { "@type": "Answer", text: f.a },
@@ -52,47 +87,50 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
       <SiteHeader locale={locale} messages={m} currentSubPath="/" />
 
       <main>
-        {/* Apple Mac Style Hero */}
-        <section className="bg-gradient-to-b from-white to-[#f5f5f7] pb-16 pt-16 text-center sm:pt-20">
+        {/* Apple Mac Style Hero with 1-Click Direct Upload & 4-Scenario Switcher */}
+        <section className="bg-gradient-to-b from-white to-[#f5f5f7] pb-16 pt-14 text-center sm:pt-20">
           <div className="mx-auto max-w-[1180px] px-6">
             <div className="mb-3.5 text-[13px] font-semibold tracking-[0.02em] text-[#0071e3]">
               FidelPDF · {m.brandTagline}
             </div>
-            <h1 className="mx-auto mb-4.5 max-w-[860px] text-[clamp(36px,5.2vw,58px)] font-bold leading-[1.08] tracking-[-0.035em] text-[#1d1d1f]">
+            <h1 className="mx-auto mb-4.5 max-w-[880px] text-[clamp(36px,5.2vw,58px)] font-bold leading-[1.08] tracking-[-0.035em] text-[#1d1d1f]">
               {m.home.title}
             </h1>
-            <p className="mx-auto mb-7 max-w-[680px] text-[clamp(17px,1.9vw,21px)] font-normal leading-[1.48] text-[#6e6e73]">
+            <p className="mx-auto mb-7 max-w-[700px] text-[clamp(17px,1.9vw,21px)] font-normal leading-[1.48] text-[#6e6e73]">
               {m.home.subtitle}
             </p>
 
-            <div className="mb-4">
+            <div className="mb-3.5">
               <QuickUploadAction
                 locale={locale}
                 messages={m}
                 primaryLabel={m.home.startFreeBtn}
-                secondaryLabel={m.home.scenariosTitle.split("·")[0].trim()}
+                secondaryLabel={m.home.sampleBtn}
                 secondaryHref="#scenarios"
+                enableWindowDrop
               />
             </div>
-            <div className="mb-11 text-[13px] text-[#6e6e73]">{m.home.uploadSub}</div>
+            <div className="mb-9 text-[13px] text-[#6e6e73]">{m.home.uploadSub}</div>
 
-            {heroItem && (
+            {heroTabs[0] && (
               <MacHeroStage
                 locale={locale}
-                item={heroItem}
+                item={heroTabs[0].item}
+                tabs={heroTabs}
                 allItems={showcaseItems}
                 beforeLabel={m.seoCommon.beforeLabel}
                 afterLabel={m.seoCommon.afterLabel}
-                stageBtnLabel={m.seoCommon.dragToCompare}
               />
             )}
           </div>
         </section>
 
-        {/* Pure White Showcase Gallery (8 Real Scenarios with 50/50 Split Thumbs) */}
+        <TrustStrip locale={locale} />
+
+        {/* Filterable Showcase Gallery (8 Real Scenarios by Category) */}
         <section id="scenarios" className="bg-white py-20 sm:py-24">
           <div className="mx-auto max-w-[1180px] px-6">
-            <div className="mx-auto mb-11 max-w-[720px] text-center">
+            <div className="mx-auto mb-10 max-w-[720px] text-center">
               <h2 className="mb-3 text-[clamp(28px,4vw,44px)] font-bold leading-[1.12] tracking-[-0.03em]">
                 {m.home.scenariosTitle}
               </h2>
@@ -102,6 +140,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
             <MacSplitGallery
               locale={locale}
               items={showcaseItems}
+              categories={galleryCategories}
               beforeLabel={m.seoCommon.beforeLabel}
               afterLabel={m.seoCommon.afterLabel}
               viewPageLabel={m.home.viewCase}
@@ -141,6 +180,9 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           </div>
         </section>
 
+        <VsComparisonSection locale={locale} />
+        <WorkflowStepsSection locale={locale} />
+
         {/* Accordion FAQ */}
         <section id="faq" className="bg-white py-20">
           <div className="mx-auto max-w-[780px] px-6">
@@ -148,7 +190,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
               {m.home.faqTitle}
             </h2>
             <div className="flex flex-col gap-3">
-              {m.home.faqs.map((item, idx) => (
+              {mergedFaqs.map((item, idx) => (
                 <details
                   key={item.q}
                   open={idx === 0}
@@ -166,11 +208,13 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           </div>
         </section>
 
-        {/* Final Apple CTA */}
+        {/* Bottom CTA */}
         <section className="bg-[#f5f5f7] py-20 text-center">
           <div className="mx-auto max-w-[720px] px-6">
-            <h2 className="mb-3 text-[clamp(28px,4vw,42px)] font-bold tracking-[-0.03em]">{m.home.ctaTitle}</h2>
-            <p className="mb-7 text-[18px] text-[#6e6e73]">{m.home.ctaSub}</p>
+            <h2 className="mb-3 text-[clamp(28px,3.8vw,40px)] font-bold tracking-[-0.03em] text-[#1d1d1f]">
+              {m.home.ctaTitle}
+            </h2>
+            <p className="mb-7 text-[17px] text-[#6e6e73]">{m.home.ctaSub}</p>
             <QuickUploadAction locale={locale} messages={m} primaryLabel={m.home.startFreeBtn} />
           </div>
         </section>

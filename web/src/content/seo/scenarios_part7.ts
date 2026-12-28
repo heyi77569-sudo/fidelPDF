@@ -8,25 +8,25 @@ export const SCENARIOS_PART7: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
-        id: "nanlite",
-        srcImg: "/seo/translate-technical-manual/nanlite_zh_src.webp",
-        dstImg: "/seo/translate-technical-manual/nanlite_zh_dst.webp",
-        label: {
-          en: "Hardware User Manual with Diagrams & Spec Tables (EN → ZH)",
-          zh: "硬件产品说明书 + 爆炸图标注与参数表（英 → 中）",
-          ja: "ハードウェア取扱説明書・図解と仕様表（英 → 中）",
-          de: "Technisches Handbuch mit Explosionszeichnungen (EN → ZH)",
-        },
-      },
-      {
         id: "apc",
         srcImg: "/seo/translate-technical-manual/apc_zh_src.webp",
         dstImg: "/seo/translate-technical-manual/apc_zh_dst.webp",
         label: {
-          en: "Industrial Equipment Installation Guide (EN → ZH)",
-          zh: "工业设备安装运维手册（英 → 中）",
-          ja: "産業機器設置マニュアル（英 → 中）",
-          de: "Industrie-Installationshandbuch (EN → ZH)",
+          en: "Schneider APC Engineering CAD Drawing & Title Block (EN → ZH)",
+          zh: "施耐德 APC 工程 CAD 图纸与技术注释表（英 → 中）",
+          ja: "Schneider APC 産業 CAD 図面・仕様表（英 → 中）",
+          de: "Schneider APC Technische CAD-Zeichnung (EN → ZH)",
+        },
+      },
+      {
+        id: "nanlite",
+        srcImg: "/seo/translate-technical-manual/nanlite_zh_src.webp",
+        dstImg: "/seo/translate-technical-manual/nanlite_zh_dst.webp",
+        label: {
+          en: "Hardware User Manual & Photometric Spec Table (EN → ZH)",
+          zh: "硬件操作手册与光学参数规格表（英 → 中）",
+          ja: "ハードウェア取扱説明書・仕様表（英 → 中）",
+          de: "Technisches Handbuch mit Spezifikationstabelle (EN → ZH)",
         },
       },
     ],

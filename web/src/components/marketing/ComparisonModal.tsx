@@ -8,6 +8,8 @@ export interface CompareCaseItem {
   title: string;
   badge: string;
   subtitle?: string;
+  category?: string;
+  langPair?: string;
   srcImg: string;
   dstImg: string;
   href?: string;

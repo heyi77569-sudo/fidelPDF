@@ -8,14 +8,25 @@ export const SCENARIOS_PART2: ScenarioSpec[] = [
     translateImagesDefault: false,
     samples: [
       {
-        id: "syracuse",
-        srcImg: "/seo/translate-diploma/syracuse_zh_src.webp",
-        dstImg: "/seo/translate-diploma/syracuse_zh_dst.webp",
+        id: "derby",
+        srcImg: "/seo/translate-diploma/derby_fr_src.webp",
+        dstImg: "/seo/translate-diploma/derby_fr_dst.webp",
         label: {
-          en: "Syracuse Official Transcript with Security Watermark (EN → ZH)",
-          zh: "美国雪城大学官方成绩单 + 防伪水印保护（英 → 中）",
-          ja: "シラキュース大学公式成績証明書・透かし保護（英 → 中）",
-          de: "Offizielles Universitätszeugnis mit Wasserzeichen (EN → ZH)",
+          en: "UK University Honours Degree · Crest & Gold Seal (EN → FR)",
+          zh: "英国大学荣誉学位证书 · 校徽与压印金章（英 → 法）",
+          ja: "英国大学学位記・紋章＆エンボス印章（英 → 仏）",
+          de: "Britische Abschlussurkunde · Wappen & Siegel (EN → FR)",
+        },
+      },
+      {
+        id: "syracuse",
+        srcImg: "/seo/translate-diploma/syracuse_es_src.webp",
+        dstImg: "/seo/translate-diploma/syracuse_es_dst.webp",
+        label: {
+          en: "Syracuse Parchment Transcript · Security Watermark (EN → ES)",
+          zh: "美国雪城大学官方成绩单 · 防伪斜水印保护（英 → 西）",
+          ja: "シラキュース大学公式成績証明書・透かし保護（英 → 西）",
+          de: "Offizielles Parchment-Zeugnis mit Wasserzeichen (EN → ES)",
         },
       },
       {
@@ -23,10 +34,10 @@ export const SCENARIOS_PART2: ScenarioSpec[] = [
         srcImg: "/seo/translate-diploma/shandong_en_src.webp",
         dstImg: "/seo/translate-diploma/shandong_en_dst.webp",
         label: {
-          en: "University Diploma & Transcript with Red Seal (ZH → EN)",
-          zh: "国内高校学历/成绩单 + 红色公章保护（中 → 英）",
-          ja: "大学卒業証明書・成績表（中 → 英）",
-          de: "Hochschuldiplom mit rotem Siegel (ZH → EN)",
+          en: "University Academic Transcript · Dense Grade Table (ZH → EN)",
+          zh: "国内高校中英文成绩单 · 窄列高密课表（中 → 英）",
+          ja: "大学成績証明書・高密度単位表（中 → 英）",
+          de: "Hochschul-Notenspiegel mit schmalen Spalten (ZH → EN)",
         },
       },
     ],
