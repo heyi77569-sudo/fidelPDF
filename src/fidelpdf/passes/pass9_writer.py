@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import decimal
+import io
 import math
 import os
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -18,6 +20,7 @@ from fidelpdf.geometry import visual_dimensions, visual_to_pdf_point, visual_to_
 from fidelpdf.ir.schema import BlockIR, IRDocument, OutlineNode, PageIR
 from fidelpdf.langs import has_ltr_strong, mirror_rtl_punctuation
 from fidelpdf.passes.pass7_typesetter import expand_display_tokens, project_spans_to_expanded, span_font_size_at
+from fidelpdf.pdfium_guard import PDFIUM_LOCK
 
 
 def _hex_gid_bytes(gids: list[int]) -> bytes:
@@ -945,7 +948,15 @@ def render_single_page_pdf(
     tmp_path = out_path.parent / f".{out_path.name}.{uuid.uuid4().hex}.tmp"
     base_path = Path(clean_base_path)
     try:
-        with pikepdf.open(base_path) as src_pdf, pikepdf.new() as single_pdf:
+        # Read small/medium clean_base into memory under PDFIUM_LOCK so Windows never holds an mmap
+        # file lock while background Phase B merges remaining pages into clean_base.pdf.
+        if base_path.stat().st_size <= 64 * 1024 * 1024:
+            with PDFIUM_LOCK:
+                base_buf = io.BytesIO(base_path.read_bytes())
+            src_ctx = pikepdf.open(base_buf)
+        else:
+            src_ctx = pikepdf.open(base_path)
+        with src_ctx as src_pdf, pikepdf.new() as single_pdf:
             single_pdf.pages.append(src_pdf.pages[page_ir.page_index])
             if page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted") and not getattr(page_ir, "page_bypass_original", False):
                 has_unlocked = any((not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None) for b in page_ir.blocks)
@@ -961,7 +972,16 @@ def render_single_page_pdf(
                         )
                     _overlay_page_in_pdf(single_pdf, single_pdf.pages[0], page_ir, font_handles, base_dir=base_path.parent)
             single_pdf.save(tmp_path)
-        os.replace(tmp_path, out_path)
+        for attempt in range(8):
+            try:
+                os.replace(tmp_path, out_path)
+                break
+            except PermissionError:
+                if out_path.is_file():
+                    break
+                if attempt == 7:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     finally:
         if tmp_path.exists():
             try:

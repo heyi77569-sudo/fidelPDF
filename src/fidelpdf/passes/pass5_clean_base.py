@@ -8,6 +8,8 @@ import io
 import logging
 import os
 import re
+import time
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -1115,6 +1117,35 @@ def strip_page_in_pdf(
     return ink_stats
 
 
+_MAX_IN_MEM_PDF_BYTES = 64 * 1024 * 1024
+
+
+def _open_pdf_snapshot(path: Path) -> pikepdf.Pdf:
+    """Open a PDF without retaining a Windows mmap file lock on small/medium files."""
+    if path.stat().st_size <= _MAX_IN_MEM_PDF_BYTES:
+        with PDFIUM_LOCK:
+            raw = path.read_bytes()
+        return pikepdf.open(io.BytesIO(raw))
+    return pikepdf.open(path)
+
+
+def _atomic_replace_pdf(tmp_path: Path, target: Path) -> None:
+    """Replace target with tmp_path safely on Windows, retrying transient reader locks."""
+    last_err: Optional[OSError] = None
+    for attempt in range(20):
+        with PDFIUM_LOCK:
+            try:
+                os.replace(tmp_path, target)
+                return
+            except PermissionError as exc:
+                last_err = exc
+        if attempt == 2:
+            gc.collect()
+        time.sleep(min(0.02 * (attempt + 1), 0.15))
+    if last_err is not None:
+        raise last_err
+
+
 def run_pass5_clean_base(
     source_ref_path: Path | str,
     clean_base_path: Path | str,
@@ -1126,33 +1157,38 @@ def run_pass5_clean_base(
     """Generate clean_base.pdf from source_ref.pdf (or merge into base_pdf_path) using base_locked flags."""
     target = Path(clean_base_path)
     open_src = Path(base_pdf_path) if (base_pdf_path is not None and Path(base_pdf_path).is_file()) else Path(source_ref_path)
-    tmp_path = target.with_name(f"{target.name}.tmp.{os.getpid()}")
-    with pikepdf.open(open_src) as pdf:
-        ref_counts = _count_form_refs(pdf)
-        ocr_pages_done = 0
-        total = len(pages_ir)
-        ink_pages: list[PageIR] = []
-        for idx_i, p_ir in enumerate(pages_ir):
-            ink_stats = strip_page_in_pdf(
-                pdf, p_ir.page_index, p_ir, ref_counts, use_base_locked=True, source_ref_path=source_ref_path
-            )
-            if ink_stats is not None:
-                # Every candidate page is pixel-verified, including ones that dropped nothing: that
-                # is precisely the pre-fix failure mode (TJ surgery deleted invisible operators).
-                p_ir.outlined_ink = _report_from_stats(ink_stats)
-                ink_pages.append(p_ir)
-            if p_ir.preflight.route_channel == "ocr_inpainted":
-                ocr_pages_done += 1
-                # Inpainting allocates a full-page raster per OCR page; force a collection
-                # every 20 such pages so a 500+ page scan job does not grow unbounded.
-                if ocr_pages_done % 20 == 0 and idx_i < total - 1:
-                    gc.collect()
-            if on_progress is not None:
-                on_progress(idx_i + 1, total)
-        pdf.save(tmp_path)
-
-    with PDFIUM_LOCK:
-        os.replace(tmp_path, target)
+    tmp_path = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with _open_pdf_snapshot(open_src) as pdf:
+            ref_counts = _count_form_refs(pdf)
+            ocr_pages_done = 0
+            total = len(pages_ir)
+            ink_pages: list[PageIR] = []
+            for idx_i, p_ir in enumerate(pages_ir):
+                ink_stats = strip_page_in_pdf(
+                    pdf, p_ir.page_index, p_ir, ref_counts, use_base_locked=True, source_ref_path=source_ref_path
+                )
+                if ink_stats is not None:
+                    # Every candidate page is pixel-verified, including ones that dropped nothing: that
+                    # is precisely the pre-fix failure mode (TJ surgery deleted invisible operators).
+                    p_ir.outlined_ink = _report_from_stats(ink_stats)
+                    ink_pages.append(p_ir)
+                if p_ir.preflight.route_channel == "ocr_inpainted":
+                    ocr_pages_done += 1
+                    # Inpainting allocates a full-page raster per OCR page; force a collection
+                    # every 20 such pages so a 500+ page scan job does not grow unbounded.
+                    if ocr_pages_done % 20 == 0 and idx_i < total - 1:
+                        gc.collect()
+                if on_progress is not None:
+                    on_progress(idx_i + 1, total)
+            pdf.save(tmp_path)
+        _atomic_replace_pdf(tmp_path, target)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
     if ink_pages and _outlined_ink_gate_enabled():
         _verify_ink_erasure(source_ref_path, target, ink_pages)
@@ -1248,24 +1284,30 @@ def _raster_fallback_pages(
             prepared[p_ir.page_index] = clean_img
 
     target = Path(target_base_path)
-    tmp_path = target.with_name(f"{target.name}.fb.tmp.{os.getpid()}")
-    with pikepdf.open(target) as pdf:
-        for p_ir in pages_ir:
-            clean_img = prepared[p_ir.page_index]
-            replace_page_with_raster_image(pdf, p_ir.page_index, clean_img, p_ir)
-            # Same normalisation the Parse stage applies to OCR pages: visual coordinates, no rotation.
-            norm_box = [0.0, 0.0, round(float(p_ir.width), 2), round(float(p_ir.height), 2)]
-            p_ir.media_box = list(norm_box)
-            p_ir.crop_box = list(norm_box)
-            p_ir.page_rotation = 0
-            p_ir.preflight.route_channel = "ocr_inpainted"
-            if p_ir.outlined_ink is not None:
-                p_ir.outlined_ink.gate = "fallback_raster"
-                p_ir.outlined_ink.fallback = "raster_inpaint"
-            p_ir.runtime_warnings = [w for w in p_ir.runtime_warnings if w != WARN_OUTLINED_INK_RESIDUAL]
-        pdf.save(tmp_path)
-    with PDFIUM_LOCK:
-        os.replace(tmp_path, target)
+    tmp_path = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.fb.tmp")
+    try:
+        with _open_pdf_snapshot(target) as pdf:
+            for p_ir in pages_ir:
+                clean_img = prepared[p_ir.page_index]
+                replace_page_with_raster_image(pdf, p_ir.page_index, clean_img, p_ir)
+                # Same normalisation the Parse stage applies to OCR pages: visual coordinates, no rotation.
+                norm_box = [0.0, 0.0, round(float(p_ir.width), 2), round(float(p_ir.height), 2)]
+                p_ir.media_box = list(norm_box)
+                p_ir.crop_box = list(norm_box)
+                p_ir.page_rotation = 0
+                p_ir.preflight.route_channel = "ocr_inpainted"
+                if p_ir.outlined_ink is not None:
+                    p_ir.outlined_ink.gate = "fallback_raster"
+                    p_ir.outlined_ink.fallback = "raster_inpaint"
+                p_ir.runtime_warnings = [w for w in p_ir.runtime_warnings if w != WARN_OUTLINED_INK_RESIDUAL]
+            pdf.save(tmp_path)
+        _atomic_replace_pdf(tmp_path, target)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def rebuild_single_page_base(
@@ -1278,13 +1320,23 @@ def rebuild_single_page_base(
     Keeps the outline-ink telemetry honest: stats are recorded, the pixel gate is applied to this
     page only, and the raster fallback runs here too if vector erase cannot clear the block.
     """
-    with pikepdf.open(source_ref_path) as src_pdf, pikepdf.open(target_base_path, allow_overwriting_input=True) as dst_pdf:
-        ref_counts = _count_form_refs(src_pdf)
-        ink_stats = strip_page_in_pdf(
-            src_pdf, page_ir.page_index, page_ir, ref_counts, use_base_locked=False, source_ref_path=source_ref_path
-        )
-        dst_pdf.pages[page_ir.page_index] = src_pdf.pages[page_ir.page_index]
-        dst_pdf.save(target_base_path)
+    target = Path(target_base_path)
+    tmp_path = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.rb.tmp")
+    try:
+        with _open_pdf_snapshot(Path(source_ref_path)) as src_pdf, _open_pdf_snapshot(target) as dst_pdf:
+            ref_counts = _count_form_refs(src_pdf)
+            ink_stats = strip_page_in_pdf(
+                src_pdf, page_ir.page_index, page_ir, ref_counts, use_base_locked=False, source_ref_path=source_ref_path
+            )
+            dst_pdf.pages[page_ir.page_index] = src_pdf.pages[page_ir.page_index]
+            dst_pdf.save(tmp_path)
+        _atomic_replace_pdf(tmp_path, target)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
     if ink_stats is not None:
         page_ir.outlined_ink = _report_from_stats(ink_stats)
         if _outlined_ink_gate_enabled():

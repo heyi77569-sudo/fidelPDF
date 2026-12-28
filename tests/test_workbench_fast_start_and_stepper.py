@@ -160,3 +160,50 @@ def test_workbench_stepper_review_queue_and_i18n_contracts(tmp_path: Path) -> No
         'fd.append("async_parse", "true")',
     ):
         assert marker in html
+
+
+def test_concurrent_preview_render_and_phase_b_clean_base_replace_no_winerror5(tmp_path: Path) -> None:
+    """Concurrent Pass 9 single-page preview renders must never trigger WinError 5 on clean_base replace."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fidelpdf.ir.schema import PageIR, PagePreflight
+    from fidelpdf.passes.pass5_clean_base import run_pass5_clean_base
+    from fidelpdf.passes.pass9_writer import render_single_page_pdf
+
+    src = _make_multipage_pdf(tmp_path / "conc.pdf", 4)
+    cb = tmp_path / "clean_base.pdf"
+    pages = [
+        PageIR(
+            page_index=i,
+            width=595.0,
+            height=842.0,
+            media_box=[0.0, 0.0, 595.0, 842.0],
+            crop_box=[0.0, 0.0, 595.0, 842.0],
+            preflight=PagePreflight(page_type="native", route_channel="native_vector"),
+            blocks=[],
+        )
+        for i in range(4)
+    ]
+    run_pass5_clean_base(src, cb, pages[:2])
+
+    errors: list[Exception] = []
+
+    def _reader_loop() -> None:
+        try:
+            for k in range(12):
+                render_single_page_pdf(cb, pages[0], tmp_path / f"prev_{k % 3}.pdf")
+        except Exception as exc:
+            errors.append(exc)
+
+    def _writer_loop() -> None:
+        try:
+            for _ in range(8):
+                run_pass5_clean_base(src, cb, pages[2:], base_pdf_path=cb)
+        except Exception as exc:
+            errors.append(exc)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futs = [pool.submit(_reader_loop), pool.submit(_reader_loop), pool.submit(_writer_loop)]
+        for f in futs:
+            f.result()
+    assert not errors, f"Concurrent Windows replace errors: {errors}"
