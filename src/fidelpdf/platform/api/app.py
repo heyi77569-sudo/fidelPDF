@@ -22,6 +22,7 @@ from fidelpdf.platform.api.routes_auth import router as auth_router
 from fidelpdf.platform.api.routes_billing import router as billing_router
 from fidelpdf.platform.api.routes_canvas import router as canvas_router
 from fidelpdf.platform.api.routes_jobs import router as jobs_router
+from fidelpdf.platform.api.routes_uploads import router as uploads_router
 from fidelpdf.platform.config import load_platform_settings
 from fidelpdf.platform.container import AppContainer
 from fidelpdf.platform.logging_config import REQUEST_ID_CTX, configure_platform_logging
@@ -146,6 +147,7 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(billing_router)
     app.include_router(jobs_router)
+    app.include_router(uploads_router)
     app.include_router(canvas_router)
     app.include_router(admin_router)
     return app

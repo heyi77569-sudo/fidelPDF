@@ -146,24 +146,8 @@ async def list_jobs(request: Request) -> dict[str, Any]:
     return {"jobs": jobs_out}
 
 
-@router.post("")
-async def create_job(
-    request: Request,
-    response: Response,
-    file: UploadFile = File(...),
-    dst_lang: str = Form("zh"),
-    src_lang: str = Form("auto"),
-    preset: str = Form("general"),
-    translate_images: bool = Form(False),
-    source_slug: Optional[str] = Form(None),
-) -> dict[str, Any]:
-    container = get_container(request)
-    max_bytes = max(1, int(container.settings.max_upload_mb)) * 1024 * 1024
-    claims = get_optional_claims(request)
-    guest_id = parse_guest_id(request)
-    ip_h = client_ip_hash(request)
-
-    # Queue backpressure & per-user active job concurrency admission checks
+async def check_queue_admission(container: Any, claims: Optional[AuthTokenClaims]) -> None:
+    """Enforce global queue backpressure (503) and per-user concurrent job cap (429)."""
     async with container.db.session() as sess:
         active_depth = int(
             (
@@ -202,84 +186,70 @@ async def create_job(
                     code="ERR_CONCURRENT_LIMIT",
                 )
 
-    # Stream upload in 1MB chunks to disk (O(1) RAM even for 200MB-500MB large PDFs)
-    hasher = hashlib.sha256()
-    total_size = 0
-    header_buf = bytearray()
-    tmp_fd, tmp_name = tempfile.mkstemp(prefix="fidel_up_", suffix=".pdf")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(tmp_fd, "wb") as out_fh:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                total_size += len(chunk)
-                if total_size > max_bytes:
-                    raise PlatformError(
-                        f"File exceeds {container.settings.max_upload_mb} MB limit",
-                        status_code=413,
-                        code="ERR_FILE_TOO_LARGE",
-                    )
-                if len(header_buf) < 1024:
-                    header_buf.extend(chunk[: 1024 - len(header_buf)])
-                hasher.update(chunk)
-                out_fh.write(chunk)
-        if total_size < 5 or not bytes(header_buf).lstrip().startswith(b"%PDF-"):
-            raise PlatformError("Invalid PDF file header", status_code=400, code="ERR_INVALID_PDF")
-        file_sha = hasher.hexdigest()
 
-        if claims is None:
-            if guest_id is None:
-                guest_id = new_uuid7()
-                response.set_cookie(GUEST_COOKIE, str(guest_id), httponly=True, samesite="lax", max_age=86400 * 7)
-            await container.rate_limiter.check_guest_preview_limit(
-                guest_id=guest_id,
-                client_ip_hash=ip_h,
-                limit=container.settings.guest_daily_preview_limit,
-            )
-        else:
-            # 24h duplicate unlocked upload dedup (0 extra credit charge!)
-            async with container.db.session() as sess:
-                dup = (
-                    await sess.execute(
-                        text(
-                            """
-                            SELECT id, status, page_count, charged_credits
-                            FROM jobs
-                            WHERE owner_user_id = :uid AND file_sha256 = :sha
-                              AND dst_lang = :dst AND translate_images = :timg
-                              AND unlocked_at IS NOT NULL AND purged_at IS NULL AND expires_at > now()
-                            ORDER BY created_at DESC LIMIT 1
-                            """
-                        ),
-                        {"uid": claims.user_id, "sha": file_sha, "dst": dst_lang, "timg": bool(translate_images)},
-                    )
-                ).mappings().first()
-            if dup is not None:
-                return {
-                    "job_id": str(dup["id"]),
-                    "status": str(dup["status"]),
-                    "deduplicated": True,
-                    "message": "Already unlocked within 24h; redirected with 0 extra credits",
-                }
+async def finalize_pdf_upload(
+    *,
+    container: Any,
+    response: Response,
+    claims: Optional[AuthTokenClaims],
+    guest_id: Optional[uuid.UUID],
+    ip_h: str,
+    tmp_path: Path,
+    filename: str,
+    total_size: int,
+    file_sha: str,
+    dst_lang: str,
+    src_lang: str,
+    preset: str,
+    translate_images: bool,
+    source_slug: Optional[str],
+) -> dict[str, Any]:
+    """Shared finalizer for direct upload & chunked upload completion (rate limit, 24h dedup, page cap, DB + enqueue)."""
+    if claims is None:
+        if guest_id is None:
+            guest_id = new_uuid7()
+            response.set_cookie(GUEST_COOKIE, str(guest_id), httponly=True, samesite="lax", max_age=86400 * 7)
+        await container.rate_limiter.check_guest_preview_limit(
+            guest_id=guest_id,
+            client_ip_hash=ip_h,
+            limit=container.settings.guest_daily_preview_limit,
+        )
+    else:
+        async with container.db.session() as sess:
+            dup = (
+                await sess.execute(
+                    text(
+                        """
+                        SELECT id, status, page_count, charged_credits
+                        FROM jobs
+                        WHERE owner_user_id = :uid AND file_sha256 = :sha
+                          AND dst_lang = :dst AND translate_images = :timg
+                          AND unlocked_at IS NOT NULL AND purged_at IS NULL AND expires_at > now()
+                        ORDER BY created_at DESC LIMIT 1
+                        """
+                    ),
+                    {"uid": claims.user_id, "sha": file_sha, "dst": dst_lang, "timg": bool(translate_images)},
+                )
+            ).mappings().first()
+        if dup is not None:
+            return {
+                "job_id": str(dup["id"]),
+                "status": str(dup["status"]),
+                "deduplicated": True,
+                "message": "Already unlocked within 24h; redirected with 0 extra credits",
+            }
 
-        fast_pages = await asyncio.to_thread(_count_pdf_pages_fast, tmp_path)
-        if fast_pages > container.settings.max_pdf_pages:
-            raise PlatformError(
-                f"PDF has {fast_pages} pages, exceeding the {container.settings.max_pdf_pages}-page limit",
-                status_code=400,
-                code="ERR_TOO_MANY_PAGES",
-            )
+    fast_pages = await asyncio.to_thread(_count_pdf_pages_fast, tmp_path)
+    if fast_pages > container.settings.max_pdf_pages:
+        raise PlatformError(
+            f"PDF has {fast_pages} pages, exceeding the {container.settings.max_pdf_pages}-page limit",
+            status_code=400,
+            code="ERR_TOO_MANY_PAGES",
+        )
 
-        job_id = new_uuid7()
-        ws_rel = f"job_{job_id.hex}"
-        await container.storage.put_file(f"{ws_rel}/upload.pdf", tmp_path, content_type="application/pdf")
-    finally:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+    job_id = new_uuid7()
+    ws_rel = f"job_{job_id.hex}"
+    await container.storage.put_file(f"{ws_rel}/upload.pdf", tmp_path, content_type="application/pdf")
 
     ws_dir = container.settings.workspace_root / ws_rel
     pages_meta = (
@@ -318,7 +288,7 @@ async def create_job(
                     "gid": guest_id if claims is None else None,
                     "iph": ip_h,
                     "slug": source_slug,
-                    "fn": (file.filename or "upload.pdf")[:255],
+                    "fn": (filename or "upload.pdf")[:255],
                     "sha": file_sha,
                     "sz": total_size,
                     "pc": page_count,
@@ -371,6 +341,74 @@ async def create_job(
         "fast_start": page_count > 3,
         "reused_base": False,
     }
+
+
+@router.post("")
+async def create_job(
+    request: Request,
+    response: Response,
+    file: UploadFile = File(...),
+    dst_lang: str = Form("zh"),
+    src_lang: str = Form("auto"),
+    preset: str = Form("general"),
+    translate_images: bool = Form(False),
+    source_slug: Optional[str] = Form(None),
+) -> dict[str, Any]:
+    container = get_container(request)
+    max_bytes = max(1, int(container.settings.max_upload_mb)) * 1024 * 1024
+    claims = get_optional_claims(request)
+    guest_id = parse_guest_id(request)
+    ip_h = client_ip_hash(request)
+
+    await check_queue_admission(container, claims)
+
+    # Stream upload in 1MB chunks to disk (O(1) RAM even for 200MB-500MB large PDFs)
+    hasher = hashlib.sha256()
+    total_size = 0
+    header_buf = bytearray()
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix="fidel_up_", suffix=".pdf")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(tmp_fd, "wb") as out_fh:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > max_bytes:
+                    raise PlatformError(
+                        f"File exceeds {container.settings.max_upload_mb} MB limit",
+                        status_code=413,
+                        code="ERR_FILE_TOO_LARGE",
+                    )
+                if len(header_buf) < 1024:
+                    header_buf.extend(chunk[: 1024 - len(header_buf)])
+                hasher.update(chunk)
+                out_fh.write(chunk)
+        if total_size < 5 or not bytes(header_buf).lstrip().startswith(b"%PDF-"):
+            raise PlatformError("Invalid PDF file header", status_code=400, code="ERR_INVALID_PDF")
+
+        return await finalize_pdf_upload(
+            container=container,
+            response=response,
+            claims=claims,
+            guest_id=guest_id,
+            ip_h=ip_h,
+            tmp_path=tmp_path,
+            filename=file.filename or "upload.pdf",
+            total_size=total_size,
+            file_sha=hasher.hexdigest(),
+            dst_lang=dst_lang,
+            src_lang=src_lang,
+            preset=preset,
+            translate_images=translate_images,
+            source_slug=source_slug,
+        )
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 @router.post("/{job_id}/unlock")

@@ -228,3 +228,103 @@ async def test_webhook_route_dispatches_refund_to_ledger(tmp_path: Path) -> None
         r2 = await client.post("/api/v1/webhooks/payment", content=body, headers={"creem-signature": sig})
     assert r1.status_code == 200 and r1.json()["refunded"] is True and r1.json()["delta_credits"] == -15 and r1.json()["already_processed"] is False
     assert r2.status_code == 200 and r2.json()["refunded"] is True and r2.json()["delta_credits"] == 0 and r2.json()["already_processed"] is True
+
+
+@pytest.mark.asyncio
+async def test_chunked_upload_init_resume_verify_complete_and_orphan_purge(tmp_path: Path) -> None:
+    import hashlib
+    import os
+    import time
+
+    from fidelpdf.platform.api.routes_uploads import purge_stale_upload_sessions
+
+    ctr = _make_stub_container(tmp_path)
+    ctr.settings = load_platform_settings(
+        {
+            "FIDELPDF_WORKSPACE_ROOT": str(tmp_path / "storage"),
+            "JWT_SECRET": "j" * 40,
+            "FIDELPDF_MAX_UPLOAD_MB": "5",
+            "FIDELPDF_UPLOAD_CHUNK_MB": "1",
+        }
+    )
+    app = create_app(container=ctr, start_background=False)  # type: ignore[arg-type]
+    uid1 = new_uuid7()
+    uid2 = new_uuid7()
+    h1 = {"Authorization": f"Bearer {ctr.auth.issue_access_token(user_id=uid1, email='u1@t.com', role='user', token_version=1)}"}
+    h2 = {"Authorization": f"Bearer {ctr.auth.issue_access_token(user_id=uid2, email='u2@t.com', role='user', token_version=1)}"}
+
+    # Build a valid 3-page PDF padded past 150 KB so 64 KB chunks split cleanly into 3 chunks
+    raw_pdf = build_synthetic_pdf_bytes(num_pages=3) + (b"\n%" + b"A" * (140 * 1024))
+    chunk_sz = 64 * 1024
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api.test") as client:
+        # 1) Oversized file rejected immediately at /init (413)
+        r_big = await client.post("/api/v1/uploads/init", json={"filename": "huge.pdf", "file_size": 6 * 1024 * 1024}, headers=h1)
+        assert r_big.status_code == 413 and r_big.json()["code"] == "ERR_FILE_TOO_LARGE"
+
+        # 2) Init valid 3-chunk upload
+        r_init = await client.post(
+            "/api/v1/uploads/init",
+            json={"filename": "manual.pdf", "file_size": len(raw_pdf), "chunk_size": chunk_sz, "dst_lang": "zh"},
+            headers=h1,
+        )
+        assert r_init.status_code == 200
+        up_id = r_init.json()["upload_id"]
+        total_chunks = r_init.json()["total_chunks"]
+        assert total_chunks == 3
+
+        # 3) Another user MUST be blocked with 403
+        assert (await client.get(f"/api/v1/uploads/{up_id}", headers=h2)).status_code == 403
+
+        # 4) Upload chunk 2 (last chunk) out-of-order + test checksum & size validation
+        c2 = raw_pdf[2 * chunk_sz :]
+        bad_sha = await client.put(
+            f"/api/v1/uploads/{up_id}/chunks/2",
+            content=c2,
+            headers={**h1, "X-Chunk-SHA256": "0" * 64},
+        )
+        assert bad_sha.status_code == 400 and bad_sha.json()["code"] == "ERR_CHUNK_CHECKSUM"
+        ok2 = await client.put(
+            f"/api/v1/uploads/{up_id}/chunks/2",
+            content=c2,
+            headers={**h1, "X-Chunk-SHA256": hashlib.sha256(c2).hexdigest()},
+        )
+        assert ok2.status_code == 200
+
+        # 5) Resume status shows chunk [2], and premature complete fails with ERR_MISSING_CHUNKS
+        st = await client.get(f"/api/v1/uploads/{up_id}", headers=h1)
+        assert st.status_code == 200 and st.json()["uploaded_chunks"] == [2]
+        premature = await client.post(f"/api/v1/uploads/{up_id}/complete", headers=h1)
+        assert premature.status_code == 400 and premature.json()["code"] == "ERR_MISSING_CHUNKS"
+
+        # 6) Upload remaining chunks 0 and 1, then complete -> 200 OK + exact PDF preserved + temp cleaned
+        for idx in (0, 1):
+            piece = raw_pdf[idx * chunk_sz : (idx + 1) * chunk_sz]
+            res_c = await client.put(f"/api/v1/uploads/{up_id}/chunks/{idx}", content=piece, headers=h1)
+            assert res_c.status_code == 200
+
+        done = await client.post(f"/api/v1/uploads/{up_id}/complete", headers=h1)
+        assert done.status_code == 200
+        body = done.json()
+        assert body["page_count"] == 3 and body["status"] == "queued"
+        jid_hex = body["job_id"].replace("-", "")
+        stored = await ctr.storage.get_bytes(f"job_{jid_hex}/upload.pdf")
+        assert stored == raw_pdf
+        assert await ctr.storage.exists(f"_uploads/{up_id}/meta.json") is False
+
+    # 7) Orphan upload cleanup removes >2h directories while keeping fresh ones
+    up_root = tmp_path / "storage" / "_uploads"
+    old_dir = up_root / ("a" * 32)
+    new_dir = up_root / ("b" * 32)
+    old_dir.mkdir(parents=True, exist_ok=True)
+    new_dir.mkdir(parents=True, exist_ok=True)
+    old_file = old_dir / "chunk_00000.part"
+    old_file.write_bytes(b"stale")
+    now = time.time()
+    os.utime(old_file, (now - 3 * 3600, now - 3 * 3600))
+    os.utime(old_dir, (now - 3 * 3600, now - 3 * 3600))
+    (new_dir / "chunk_00000.part").write_bytes(b"fresh")
+
+    removed = purge_stale_upload_sessions(tmp_path / "storage", max_age_hours=2.0, now_ts=now)
+    assert removed == 1
+    assert old_dir.exists() is False and new_dir.exists() is True

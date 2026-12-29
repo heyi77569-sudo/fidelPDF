@@ -9,6 +9,7 @@ import os
 import signal
 from typing import Any, Sequence
 
+from fidelpdf.platform.api.routes_uploads import purge_stale_upload_sessions
 from fidelpdf.platform.config import load_platform_settings
 from fidelpdf.platform.container import AppContainer
 from fidelpdf.platform.logging_config import configure_platform_logging, purge_old_logs
@@ -104,6 +105,12 @@ async def _maintenance_loop(container: AppContainer, runner: WorkerRunner) -> No
                 bloat = await _purge_db_bloat(container, container.settings.db_retention_days)
                 if any(bloat.values()):
                     logger.info("DB retention cleanup: %s", bloat)
+                stale_uploads = purge_stale_upload_sessions(
+                    container.settings.workspace_root,
+                    max_age_hours=container.settings.upload_session_ttl_hours,
+                )
+                if stale_uploads:
+                    logger.info("Orphan upload cleanup removed %d stale session(s)", stale_uploads)
                 if container.settings.log_dir:
                     removed_logs = purge_old_logs(
                         container.settings.log_dir,

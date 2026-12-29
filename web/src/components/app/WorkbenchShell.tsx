@@ -27,6 +27,7 @@ import {
   signOutServerSession,
   type UserSession,
 } from "@/lib/authStore";
+import { uploadPdfAdaptive } from "@/lib/chunkedUpload";
 import { getConsoleCopy } from "@/lib/consoleCopy";
 import type { Locale } from "@/lib/i18n";
 import { consumePendingUpload } from "@/lib/pendingFileStore";
@@ -109,6 +110,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const rightBodyRef = useRef<HTMLDivElement>(null);
   const syncLockRef = useRef<string | null>(null);
   const pendingReadyPagesRef = useRef<Map<number, IRDocument["pages"][number]>>(new Map());
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const suppressPaneClickRef = useRef(false);
 
   const computeFitZoom = useCallback((metas: PageMetaItem[]) => {
@@ -283,6 +285,11 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         esRef.current.close();
         esRef.current = null;
       }
+      if (uploadAbortRef.current) {
+        uploadAbortRef.current.abort();
+      }
+      const abortCtrl = new AbortController();
+      uploadAbortRef.current = abortCtrl;
       pendingReadyPagesRef.current.clear();
       setPickedFile(file);
       setJobId(null);
@@ -302,30 +309,25 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       setStatusText(copy.uploadingPdf);
       setStatusTone("live");
 
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("dst_lang", useLang);
-      fd.append("preset", usePreset);
-      if (pagesSpec.trim()) fd.append("pages", pagesSpec.trim());
-      fd.append("translate_images", useImg ? "true" : "false");
-      fd.append("async_parse", "true");
-      fd.append("fast_first_pages", "3");
-
       try {
-        const res = await fetch("/api/v1/jobs", { method: "POST", body: fd });
-        const rawText = await res.text();
-        let data: Record<string, any> = {};
-        try {
-          data = rawText ? JSON.parse(rawText) : {};
-        } catch {
-          data = { message: rawText || `HTTP ${res.status}` };
-        }
-        if (!res.ok) {
-          setRunning(false);
-          setStatusText(data.message || data.detail || `HTTP ${res.status}`);
-          setStatusTone("err");
-          return;
-        }
+        const data = (await uploadPdfAdaptive(file, {
+          dstLang: useLang,
+          preset: usePreset,
+          translateImages: useImg,
+          pagesSpec,
+          signal: abortCtrl.signal,
+          onProgress: (p) => {
+            if (p.totalChunks > 1) {
+              setStatusText(
+                p.phase === "merging"
+                  ? locale === "zh"
+                    ? "合并分片并校验 PDF…"
+                    : "Assembling chunks & validating PDF…"
+                  : `${copy.uploadingPdf} ${p.percent}% (${p.uploadedChunks}/${p.totalChunks})`
+              );
+            }
+          },
+        })) as Record<string, any>;
         const metas: PageMetaItem[] = data.pages_meta || [];
         setJobId(data.job_id);
         setPagesMeta(metas);
@@ -348,12 +350,13 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
           setIrDoc((cur) => cur || initIr);
         }
       } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
         setRunning(false);
-        setStatusText(String(err));
+        setStatusText(err instanceof Error ? err.message : String(err));
         setStatusTone("err");
       }
     },
-    [computeFitZoom, copy.uploadingPdf, dstLang, pagesSpec, preset, rememberLastJob, subscribeEvents, translateImages]
+    [computeFitZoom, copy.uploadingPdf, dstLang, locale, pagesSpec, preset, rememberLastJob, subscribeEvents, translateImages]
   );
 
   const openJob = useCallback(

@@ -70,6 +70,8 @@ class PlatformSettings(BaseModel):
     guest_daily_preview_limit: int = 3
     user_max_concurrent_jobs: int = 2
     max_upload_mb: int = 100
+    upload_chunk_mb: int = 5
+    upload_session_ttl_hours: int = 2
     max_pdf_pages: int = 500
     otp_cooldown_seconds: int = 60
     otp_ip_hourly_limit: int = 10
@@ -169,6 +171,8 @@ def load_platform_settings(environ: Mapping[str, str] | None = None) -> Platform
         log_retention_days=max(1, int(env.get("FIDELPDF_LOG_RETENTION_DAYS") or 14)),
         log_max_total_mb=max(10, int(env.get("FIDELPDF_LOG_MAX_TOTAL_MB") or 1024)),
         max_upload_mb=max(1, int(env.get("FIDELPDF_MAX_UPLOAD_MB") or 100)),
+        upload_chunk_mb=max(1, min(20, int(env.get("FIDELPDF_UPLOAD_CHUNK_MB") or 5))),
+        upload_session_ttl_hours=max(1, int(env.get("FIDELPDF_UPLOAD_SESSION_TTL_HOURS") or 2)),
         max_pdf_pages=max(1, int(env.get("FIDELPDF_MAX_PDF_PAGES") or 500)),
         max_queue_depth=max(1, int(env.get("FIDELPDF_MAX_QUEUE_DEPTH") or 50)),
         user_max_concurrent_jobs=max(1, int(env.get("FIDELPDF_USER_MAX_CONCURRENT_JOBS") or 2)),
