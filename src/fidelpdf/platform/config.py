@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import socket
 from pathlib import Path
-from typing import Literal, Mapping
+from typing import Literal, Mapping, Optional
 
 from pydantic import BaseModel, Field
 
@@ -69,6 +69,14 @@ class PlatformSettings(BaseModel):
     max_queue_depth: int = 50
     guest_daily_preview_limit: int = 3
     user_max_concurrent_jobs: int = 2
+
+    # Production logging (time + size slicing, gzip archiving, scheduled retention)
+    log_dir: Optional[Path] = Field(default_factory=lambda: Path("./logs"))
+    log_level: str = "INFO"
+    log_format: Literal["json", "text"] = "json"
+    log_max_bytes_mb: int = 50
+    log_retention_days: int = 14
+    log_max_total_mb: int = 1024
 
     @property
     def storage_kind(self) -> Literal["local", "s3"]:
@@ -142,4 +150,10 @@ def load_platform_settings(environ: Mapping[str, str] | None = None) -> Platform
         payment_api_key=(env.get("PAYMENT_API_KEY") or "").strip(),
         payment_webhook_secret=(env.get("PAYMENT_WEBHOOK_SECRET") or "").strip(),
         worker_host_name=(env.get("WORKER_HOST_NAME") or socket.gethostname()).strip(),
+        log_dir=Path(env["FIDELPDF_LOG_DIR"].strip()) if env.get("FIDELPDF_LOG_DIR", "").strip() else Path("./logs"),
+        log_level=(env.get("FIDELPDF_LOG_LEVEL") or "INFO").strip().upper(),
+        log_format="text" if (env.get("FIDELPDF_LOG_FORMAT") or "json").strip().lower() == "text" else "json",
+        log_max_bytes_mb=max(1, int(env.get("FIDELPDF_LOG_MAX_MB") or 50)),
+        log_retention_days=max(1, int(env.get("FIDELPDF_LOG_RETENTION_DAYS") or 14)),
+        log_max_total_mb=max(10, int(env.get("FIDELPDF_LOG_MAX_TOTAL_MB") or 1024)),
     )

@@ -12,6 +12,7 @@ build/
 node_modules/
 .next/
 workspace/
+logs/
 .pytest_cache/
 .run/
 corpus/*.pdf

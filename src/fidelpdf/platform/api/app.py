@@ -7,7 +7,10 @@ so Caddy drains cleanly during single-VPS zero-downtime rolling upgrades.
 from __future__ import annotations
 
 import contextlib
+import logging
 import signal
+import time
+import uuid
 from typing import Any, Optional
 
 from fastapi import FastAPI, Request
@@ -21,7 +24,10 @@ from fidelpdf.platform.api.routes_canvas import router as canvas_router
 from fidelpdf.platform.api.routes_jobs import router as jobs_router
 from fidelpdf.platform.config import load_platform_settings
 from fidelpdf.platform.container import AppContainer
+from fidelpdf.platform.logging_config import REQUEST_ID_CTX, configure_platform_logging
 from fidelpdf.platform.protocols import PlatformError
+
+_ACCESS_LOGGER = logging.getLogger("fidelpdf.platform.access")
 
 
 def create_app(
@@ -35,6 +41,15 @@ def create_app(
     async def lifespan(app: FastAPI):
         if app.state.container is None:
             settings = load_platform_settings()
+            configure_platform_logging(
+                service="api",
+                log_dir=settings.log_dir,
+                level=settings.log_level,
+                log_format=settings.log_format,
+                max_bytes_mb=settings.log_max_bytes_mb,
+                retention_days=settings.log_retention_days,
+                max_total_mb=settings.log_max_total_mb,
+            )
             app.state.container = AppContainer.from_settings(settings)
 
         def _mark_draining(*_args: Any) -> None:
@@ -60,6 +75,32 @@ def create_app(
     app = FastAPI(title="FidelPDF Commercial API", version="1.0.0", lifespan=lifespan)
     app.state.container = container
     app.state.draining = False
+
+    @app.middleware("http")
+    async def request_id_and_access_log(request: Request, call_next: Any):
+        req_id = (request.headers.get("x-request-id") or uuid.uuid4().hex)[:64]
+        tok = REQUEST_ID_CTX.set(req_id)
+        t0 = time.perf_counter()
+        try:
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = req_id
+            dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            _ACCESS_LOGGER.info(
+                "%s %s -> %d (%.1fms)",
+                request.method,
+                request.url.path,
+                response.status_code,
+                dur_ms,
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status_code": response.status_code,
+                    "duration_ms": dur_ms,
+                },
+            )
+            return response
+        finally:
+            REQUEST_ID_CTX.reset(tok)
 
     @app.exception_handler(PlatformError)
     async def handle_platform_error(_request: Request, exc: PlatformError) -> JSONResponse:

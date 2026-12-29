@@ -11,6 +11,7 @@ from typing import Sequence
 
 from fidelpdf.platform.config import load_platform_settings
 from fidelpdf.platform.container import AppContainer
+from fidelpdf.platform.logging_config import configure_platform_logging, purge_old_logs
 from fidelpdf.platform.worker.runner import WorkerRunner
 from fidelpdf.platform.worker.shredder import purge_expired_jobs
 
@@ -43,6 +44,14 @@ async def _maintenance_loop(container: AppContainer, runner: WorkerRunner) -> No
                 )
                 if purged:
                     logger.info("24h shredder purged %d expired job(s)", len(purged))
+                if container.settings.log_dir:
+                    removed_logs = purge_old_logs(
+                        container.settings.log_dir,
+                        retention_days=container.settings.log_retention_days,
+                        max_total_bytes=container.settings.log_max_total_mb * 1024 * 1024,
+                    )
+                    if removed_logs:
+                        logger.info("Log retention purged %d archive(s)", len(removed_logs))
         except Exception as exc:
             logger.exception("Maintenance loop error: %s", exc)
         tick += 1
@@ -52,6 +61,15 @@ async def _maintenance_loop(container: AppContainer, runner: WorkerRunner) -> No
 async def _run(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     settings = load_platform_settings()
+    configure_platform_logging(
+        service="worker",
+        log_dir=settings.log_dir,
+        level=settings.log_level,
+        log_format=settings.log_format,
+        max_bytes_mb=settings.log_max_bytes_mb,
+        retention_days=settings.log_retention_days,
+        max_total_mb=settings.log_max_total_mb,
+    )
     container = AppContainer.from_settings(settings, require_secrets=False)
     queues = [q.strip() for q in args.queues.split(",") if q.strip()]
     caps = [c.strip() for c in args.caps.split(",") if c.strip()]
@@ -102,5 +120,4 @@ async def _run(argv: Sequence[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
     asyncio.run(_run())

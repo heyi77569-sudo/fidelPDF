@@ -31,6 +31,8 @@ services:
     environment:
       OMP_NUM_THREADS: "2"
       ORT_NUM_THREADS: "2"
+    volumes:
+      - logs_data:/data/logs
     healthcheck:
       test:
         - CMD-SHELL
@@ -68,6 +70,7 @@ services:
       FIDELPDF_VISION_ENDPOINT: "http://vision-svc:8001"
     volumes:
       - workspaces_data:/data/workspaces
+      - logs_data:/data/logs
     depends_on:
       vision-svc:
         condition: service_healthy
@@ -100,6 +103,7 @@ services:
       FIDELPDF_VISION_ENDPOINT: "http://vision-svc:8001"
     volumes:
       - workspaces_data:/data/workspaces
+      - logs_data:/data/logs
     depends_on:
       vision-svc:
         condition: service_healthy
@@ -111,3 +115,4 @@ services:
 # Declared here too so remote worker nodes run standalone without missing volume errors
 volumes:
   workspaces_data: {}
+  logs_data: {}

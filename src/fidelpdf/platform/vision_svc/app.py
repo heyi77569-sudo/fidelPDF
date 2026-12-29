@@ -116,6 +116,22 @@ def create_vision_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(vision_app: FastAPI):
+        from fidelpdf.platform.config import load_platform_settings
+        from fidelpdf.platform.logging_config import configure_platform_logging
+
+        try:
+            st = load_platform_settings()
+            configure_platform_logging(
+                service="vision",
+                log_dir=st.log_dir,
+                level=st.log_level,
+                log_format=st.log_format,
+                max_bytes_mb=st.log_max_bytes_mb,
+                retention_days=st.log_retention_days,
+                max_total_mb=st.log_max_total_mb,
+            )
+        except Exception:
+            pass
         try:
             yield
         finally:

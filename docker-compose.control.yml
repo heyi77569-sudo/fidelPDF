@@ -70,6 +70,7 @@ services:
       FIDELPDF_VISION_LAYOUT: "0"
     volumes:
       - workspaces_data:/data/workspaces
+      - logs_data:/data/logs
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,3 +115,4 @@ volumes:
   caddy_config: {}
   pg_data: {}
   workspaces_data: {}
+  logs_data: {}

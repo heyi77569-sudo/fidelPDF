@@ -13,6 +13,7 @@ from typing import Any, Callable, Coroutine, Optional, Sequence
 
 from fidelpdf.platform.adapters.pg_queue import LocalLeaseWatchdog
 from fidelpdf.platform.adapters.storage import run_artifact_key
+from fidelpdf.platform.logging_config import JOB_ID_CTX
 from fidelpdf.platform.protocols import ClaimedTask, EventBus, LeaseLostError, StorageBackend
 from fidelpdf.platform.services.watermark import stamp_preview_watermark
 
@@ -240,6 +241,7 @@ class WorkerRunner:
         return "preview_ready" if task.task_type == "preview_3p" else "ready"
 
     async def _execute_claimed_task(self, task: ClaimedTask) -> None:
+        job_tok = JOB_ID_CTX.set(str(task.job_id))
         pool = self._ensure_pool()
         handler = self._custom_handler or self._default_task_handler
         work_task = asyncio.create_task(handler(task, pool))
@@ -298,6 +300,7 @@ class WorkerRunner:
                 pass
         finally:
             await watchdog.stop()
+            JOB_ID_CTX.reset(job_tok)
 
     async def poll_and_spawn_once(self) -> bool:
         """Attempt to claim one task if capacity allows and not draining."""
