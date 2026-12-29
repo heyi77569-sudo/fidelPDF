@@ -126,6 +126,18 @@ CREATE TABLE refresh_tokens (
 );
 CREATE INDEX idx_refresh_user ON refresh_tokens(user_id) WHERE revoked_at IS NULL;
 
+-- 2.5 邮箱 6 位一次性验证码表（10 分钟有效，最多试错 5 次防爆破，用完即置 consumed_at）
+CREATE TABLE email_otp_codes (
+    id              BIGSERIAL PRIMARY KEY,
+    email           CITEXT NOT NULL,
+    code_hash       CHAR(64) NOT NULL,
+    attempts        SMALLINT NOT NULL DEFAULT 0 CHECK (attempts <= 5),
+    expires_at      TIMESTAMPTZ NOT NULL,
+    consumed_at     TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_otp_email_active ON email_otp_codes(email, created_at DESC) WHERE consumed_at IS NULL;
+
 -- 3. MoR 支付订单表（防 Webhook 重复回调）
 CREATE TABLE payment_orders (
     id                UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
@@ -199,12 +211,13 @@ CREATE INDEX idx_jobs_expire ON jobs(expires_at) WHERE purged_at IS NULL;
 ```
 
 ```sql
--- 6. 页级路由与计费明细表（精确核算每页 0 / 1 / 2 点与失败退点）
+-- 6. 页级路由、解锁与计费明细表（精确核算每页 0 / 1 / 2 点、自选页码解锁与失败退点）
 CREATE TABLE job_pages (
     job_id          UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     page_index      INTEGER NOT NULL,
     route_channel   VARCHAR(24) NOT NULL,              -- native_vector | ocr_inpainted | bypass_clean | bypass_visual
     credit_cost     SMALLINT NOT NULL CHECK (credit_cost IN (0, 1, 2)),
+    unlocked        BOOLEAN NOT NULL DEFAULT FALSE,    -- 支持自选页码范围解锁与增量补解（仅扣未解锁页）
     status          VARCHAR(20) NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending','previewed','translated','failed')),
     qa_metrics      JSONB,                             -- min_font_scale, overflow_blocks, ghost_chars
@@ -284,21 +297,26 @@ CREATE TABLE worker_heartbeats (
 
 ## 四、高并发核心事务规范（绝不超卖、不重入、不僵死）
 
-### 4.1 扣点解锁防超卖（悲观行锁 + `idempotency_key`）
-同一用户即使多标签页同时并发狂点「解锁导出」，数据库事务保证**至多成功扣减 1 次**：
+### 4.1 扣点解锁防超卖（悲观行锁 + `idempotency_key` + 自选页码增量解锁）
+同一用户即使多标签页同时并发狂点「解锁导出」，数据库事务保证**对同一页至多扣减 1 次**：
 ```sql
 BEGIN;
--- 1) 幂等短路：若该任务目标语种已扣点直接返回
-SELECT id FROM credit_ledger WHERE idempotency_key = 'unlock:' || $job_id || ':' || $dst_lang;
--- 2) 锁定用户行，校验余额（并发请求在此排队等待）
+-- 1) 幂等短路：按 (job_id, dst_lang, canonical_page_range) 防重复扣点
+SELECT id FROM credit_ledger WHERE idempotency_key = $idem_key;
+-- 2) 锁定用户行与目标未解锁页，仅统计尚未解锁页的点数合计（支持增量补解）
 SELECT credits_balance FROM users WHERE id = $user_id FOR UPDATE;
--- 余额 < required_credits -> ROLLBACK 并返 HTTP 402
--- 3) 扣减余额 + 写不可变流水 + 解锁任务 + 写入 full_job 队列（同事务原子提交）
+SELECT COALESCE(SUM(credit_cost), 0) INTO $cost FROM job_pages
+  WHERE job_id = $job_id AND page_index = ANY($selected_pages) AND unlocked = FALSE FOR UPDATE;
+-- 余额 < $cost -> ROLLBACK 并返 HTTP 402
+-- 3) 扣减余额 + 写不可变流水 + 标记目标页 unlocked=TRUE + 写入 full_job 队列（同事务原子提交）
 UPDATE users SET credits_balance = credits_balance - $cost, updated_at = now() WHERE id = $user_id
   RETURNING credits_balance INTO $new_balance;
 INSERT INTO credit_ledger(user_id, delta, balance_after, tx_type, idempotency_key, ref_job_id)
-  VALUES ($user_id, -$cost, $new_balance, 'unlock_deduct', 'unlock:' || $job_id || ':' || $dst_lang, $job_id);
-UPDATE jobs SET unlocked_at = now(), charged_credits = $cost, status = 'translating' WHERE id = $job_id;
+  VALUES ($user_id, -$cost, $new_balance, 'unlock_deduct', $idem_key, $job_id);
+UPDATE job_pages SET unlocked = TRUE, updated_at = now()
+  WHERE job_id = $job_id AND page_index = ANY($selected_pages) AND unlocked = FALSE;
+UPDATE jobs SET unlocked_at = COALESCE(unlocked_at, now()),
+  charged_credits = charged_credits + $cost, status = 'translating' WHERE id = $job_id;
 INSERT INTO task_queue(queue_name, job_id, task_type, priority, payload)
   VALUES ('full_job', $job_id, 'translate_full', 10, $payload);
 COMMIT;
@@ -338,9 +356,9 @@ RETURNING t.*;   -- 返回的 t.attempts 即本次执行的唯一单调递增 fe
 
 | 分组 | 新增 / 改造接口 | 核心职责 |
 | :--- | :--- | :--- |
-| **认证与认领** | `POST /api/v1/auth/magic-link` · `GET /api/v1/auth/google/callback` · `POST /api/v1/auth/refresh` · `GET /api/v1/auth/me` · `POST /api/v1/auth/logout` | 无状态 Access JWT Cookie + Refresh 静默续签；登录成功自动认领同 `guest_id` 下所有未归属任务 |
-| **点数与支付** | `GET /api/v1/billing/summary` · `POST /api/v1/billing/checkout` · `POST /api/v1/webhooks/payment` | 查余额/流水、创建 MoR 收银台订单、Webhook 幂等入账 |
-| **任务商业改造** | `POST /api/v1/jobs`（改入 `fast_preview` 队列）· `POST /api/v1/jobs/{id}/unlock` · `GET /api/v1/jobs/{id}/pages/{p}/image`（未解锁强制叠印防截屏水印）· `POST /api/v1/jobs/{id}/export`（未解锁返 `402`） | 补齐水印防白嫖、原子扣点解锁、失败页自动退点与 `DELETE` 物理粉碎 |
+| **认证与认领** | `POST /api/v1/auth/otp/send` · `POST /api/v1/auth/otp/verify` · `GET /api/v1/auth/google/callback` · `POST /api/v1/auth/refresh` · `GET /api/v1/auth/me` · `POST /api/v1/auth/logout` | Google OAuth + 邮箱 6 位验证码；无状态 Access JWT Cookie + Refresh 静默续签；登录自动认领同 `guest_id` 任务 |
+| **点数与支付** | `GET /api/v1/billing/summary` · `POST /api/v1/billing/checkout` · `POST /api/v1/webhooks/payment` | 查余额/流水、创建 **Creem** 收银台订单、Webhook 幂等入账 |
+| **任务商业改造** | `POST /api/v1/jobs`（入 `fast_preview` + 24h 同 `sha256` 查重）· `POST /api/v1/jobs/{id}/unlock`（支持 `page_range`）· `GET /api/v1/jobs/{id}/pages/{p}/image`（未解锁页强制水印）· `POST /api/v1/jobs/{id}/export`（仅导出 `unlocked=TRUE` 页，无解锁页返 `402`） | 补齐水印防白嫖、自选页码原子扣点、失败页自动退点与 `DELETE` 物理粉碎 |
 | **运维后台** | `GET/POST /api/v1/admin/orders` · `POST /api/v1/admin/users/{id}/credits` · `GET /api/v1/admin/funnel` | 仅 `role='admin'` 可调，全量写 `audit_logs` |
 
 ---
@@ -355,7 +373,7 @@ RETURNING t.*;   -- 返回的 t.attempts 即本次执行的唯一单调递增 fe
 | 2 | **`VisionProvider`**<br>`ocr_page / detect_layout / inpaint_mask` | `HttpVisionProvider`（同机 `vision-svc`）<br>`LocalVisionProvider`（开发/单测直调） | 独立 GPU 推理集群（CUDA ONNX / Triton / 高精度云 OCR） |
 | 3 | **`TaskQueueBackend`**<br>`enqueue / claim_next / heartbeat / ack / nack / reap_expired` | `PostgresQueueBackend`（`SKIP LOCKED` + 4 层 Fencing） | PgBouncer 集群 / Redis Streams / SQS |
 | 4 | **`EventBus`**<br>`publish(job_id, ev) / subscribe(job_id, last_seq)` | `PostgresEventBus`（`job_events` + 单连接 `LISTEN` 广播） | Redis Pub/Sub / NATS / Kafka |
-| 5 | **`PaymentGateway`**<br>`create_checkout / verify_webhook / parse_event / refund` | `CreemGateway`（或 LemonSqueezy / Paddle） | 多通道路由：Stripe / 支付宝 / 微信支付（按地区币种自动选） |
+| 5 | **`PaymentGateway`**<br>`create_checkout / verify_webhook / parse_event / refund` | **`CreemGateway`**（V1.0 锁定主通道） | 多通道路由：Paddle / LemonSqueezy / Stripe / 支付宝 / 微信 |
 | 6 | **`AuthProvider`**<br>`verify_access_jwt / issue_tokens / revoke / oauth_login` | `JwtAuthProvider`（Access JWT + PG `refresh_tokens`） | 微信扫码 / GitHub OAuth / 企业 SSO / **B 端商用 API Key** |
 | 7 | **`RateLimiter`**<br>`check_and_consume(scope_key, limit, window_s)` | `PostgresRateLimiter`（查 PG 统计，多 API 一致） | `RedisRateLimiter`（高 QPS 内存滑动窗口） |
 | 8 | **`TranslatorProvider`** *(现网已有)*<br>`translate_batch / shorten_text` | `OpenAICompatibleProvider` / `MockTranslatorProvider` | 多模型分级路由（标准 vs 专业 3× 模型、主备网关自动故障转移） |
