@@ -52,7 +52,7 @@ services:
 
   api:
     build: { context: ., dockerfile: deploy/Dockerfile.backend }
-    command: ["uvicorn", "fidelpdf.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--timeout-graceful-shutdown", "30"]
+    command: ["uvicorn", "fidelpdf.platform.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--timeout-graceful-shutdown", "30"]
     env_file: [.env.prod]
     environment: { FIDELPDF_VISION_OCR: "0", FIDELPDF_VISION_LAYOUT: "0" } # 严禁加载 ONNX
     volumes: ["workspaces_data:/data/workspaces"]
@@ -91,7 +91,7 @@ x-logging: &default-logging
 services:
   vision-svc:                                       # 整机仅载 1 份 ONNX 模型，后期可单独迁至 GPU 机
     build: { context: ., dockerfile: deploy/Dockerfile.vision }
-    command: ["uvicorn", "fidelpdf.vision.service:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1", "--timeout-graceful-shutdown", "15"]
+    command: ["uvicorn", "fidelpdf.platform.vision_svc.app:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1", "--timeout-graceful-shutdown", "15"]
     env_file: [.env.prod]
     environment: { OMP_NUM_THREADS: "2", ORT_NUM_THREADS: "2" }
     healthcheck: { test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=2)\""], interval: 5s, timeout: 3s, retries: 10 }
@@ -102,7 +102,7 @@ services:
 
   worker-fast:
     build: { context: ., dockerfile: deploy/Dockerfile.backend }
-    command: ["python", "-m", "fidelpdf.worker", "--queues", "fast_preview", "--caps", "cpu_fast", "--async-jobs", "12", "--cpu-procs", "2", "--max-tasks", "50"]
+    command: ["python", "-m", "fidelpdf.platform.worker", "--queues", "fast_preview", "--caps", "cpu_fast", "--async-jobs", "12", "--cpu-procs", "2", "--max-tasks", "50"]
     env_file: [.env.prod]
     environment: { FIDELPDF_VISION_ENDPOINT: "http://vision-svc:8001" }
     volumes: ["workspaces_data:/data/workspaces"]   # cluster 模式下仅作本地 /tmp NVMe 暂存
@@ -113,7 +113,7 @@ services:
 
   worker-heavy:
     build: { context: ., dockerfile: deploy/Dockerfile.backend }
-    command: ["python", "-m", "fidelpdf.worker", "--queues", "full_job,export", "--caps", "cpu_fast,cpu_heavy", "--async-jobs", "16", "--cpu-procs", "2", "--max-tasks", "25"]
+    command: ["python", "-m", "fidelpdf.platform.worker", "--queues", "full_job,export", "--caps", "cpu_fast,cpu_heavy", "--async-jobs", "16", "--cpu-procs", "2", "--max-tasks", "25"]
     env_file: [.env.prod]
     environment: { FIDELPDF_VISION_ENDPOINT: "http://vision-svc:8001" }
     volumes: ["workspaces_data:/data/workspaces"]

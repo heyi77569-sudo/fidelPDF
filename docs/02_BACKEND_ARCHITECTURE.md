@@ -363,9 +363,30 @@ RETURNING t.*;   -- 返回的 t.attempts 即本次执行的唯一单调递增 fe
 
 ---
 
-## 六、全栈可扩展接口边界（Protocol 抽象与统一装配约束）
+## 六、最小核心引擎隔离与全栈可扩展接口（Protocol 抽象）
 
-为保证后期从 `standalone → cluster`、从单支付通道到多通道、从 PDF 到 V1.5 多格式全程**零重构**，所有基础设施与外部依赖均须封装为 Python `typing.Protocol`，并由唯一装配工厂 `src/fidelpdf/runtime/container.py` 在启动时根据 `FIDELPDF_DEPLOY_MODE` 注入：
+### 6.1 最小核心引擎零污染边界（严格单向依赖：`platform` → `core`）
+- **最小核心引擎层**（`src/fidelpdf/{cli,pipeline,fast_start,canvas_ops,errors}.py` + `passes/` + `layout/` + `fonts/` + `ir/` + `vision/` + 本地调试台 `server/app.py`）：
+  - **严禁引入任何 SaaS 依赖**（不 import `sqlalchemy`、`asyncpg`、`pyjwt`、`boto3`、Creem SDK 等）；
+  - 保持现有全部 CLI 命令（`fidelpdf inspect / translate / render / qa / serve`）、参数、错误类型（`FidelPDFError`）与 `407` 单测 / `28` Golden 门禁 **100% 原样独立运行**（`pip install -e ".[dev,vision]"` 零 Docker/PG 即可跑完翻译任务）；
+  - 未来可直接作为零 AGPL 商业 SDK / 企业私有化核心包单独交付。
+- **商业化平台层**（新增 `src/fidelpdf/platform/`，依赖收口于可选扩展 `pip install -e ".[saas]"`）：
+  ```text
+  src/fidelpdf/platform/
+  ├── config.py        # 全局唯一开关 FIDELPDF_DEPLOY_MODE=standalone|cluster + fail-fast 校验
+  ├── protocols.py     # 下表 10 个全栈 Protocol 抽象接口
+  ├── container.py     # AppContainer 单点装配工厂
+  ├── db/              # SQLAlchemy 2.0 async + Alembic 11 表迁移 + RFC 9562 UUIDv7
+  ├── adapters/        # Local/S3 Storage、PG Queue/EventBus/RateLimiter、Creem、JWT、Resend、HttpVision
+  ├── services/        # 账本原子扣点、自选页码解锁、游客认领、防白嫖水印渲染、24h 粉碎
+  ├── api/             # 生产商业 FastAPI 入口（鉴权/账本/任务/Webhook/Admin/Healthz）
+  ├── worker/          # 薄调度壳：PG 抢单 + Fencing → 拉文件 → 调用最小核心引擎 → 回传产物
+  └── vision_svc/      # 独立 ONNX 推理微服务入口（复用核心 vision/ 模块 + 高优队列）
+  ```
+- **Worker 独立性**：核心翻译引擎本身无感知调用来源（CLI、本地 `serve`、或集群 `platform/worker` 均通过同一核心接口驱动翻译）；`platform/worker` 仅负责队列调度、存储同步与状态上报，不改写核心翻译语义。
+
+### 6.2 全栈 10 个可扩展接口边界（Protocol 清单）
+所有基础设施与外部依赖均封装为 Python `typing.Protocol`，由唯一装配工厂 `src/fidelpdf/platform/container.py` 在启动时根据 `FIDELPDF_DEPLOY_MODE` 注入：
 
 | # | 抽象接口 (`Protocol`) | V1.0 优先实现（`standalone` 默认） | 后期零改动扩展目标（`cluster` / 增长期 / V1.5） |
 | :-: | :--- | :--- | :--- |
