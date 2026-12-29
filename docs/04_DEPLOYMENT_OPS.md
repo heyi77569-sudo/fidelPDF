@@ -27,29 +27,41 @@
 
 ### 2.1 控制面：`docker-compose.control.yml`（Caddy / Web / API / PostgreSQL）
 ```yaml
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "3" }      # 防容器日志无限膨胀打爆磁盘
+
 services:
   caddy:
     image: caddy:2-alpine
     ports: ["80:80", "443:443"]
     volumes: ["./deploy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data"]
     depends_on: [web, api]
+    logging: *default-logging
     restart: unless-stopped
 
   web:
     build: ./web
     env_file: [.env.prod]
     environment: { INTERNAL_API_BASE: "http://api:8000" }
+    healthcheck: { test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/robots.txt >/dev/null"], interval: 5s, timeout: 3s, retries: 5 }
+    stop_grace_period: 20s
     mem_limit: 512m
+    logging: *default-logging
     restart: unless-stopped
 
   api:
     build: { context: ., dockerfile: deploy/Dockerfile.backend }
-    command: ["uvicorn", "fidelpdf.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+    command: ["uvicorn", "fidelpdf.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--timeout-graceful-shutdown", "30"]
     env_file: [.env.prod]
     environment: { FIDELPDF_VISION_OCR: "0", FIDELPDF_VISION_LAYOUT: "0" } # 严禁加载 ONNX
     volumes: ["workspaces_data:/data/workspaces"]
     depends_on: { postgres: { condition: service_healthy } }
+    # /api/v1/healthz 深度探活：PG 连通 + LISTEN 监听存活 + StorageBackend 可写；收 SIGTERM 立即返 503 供 Caddy 摘流
+    healthcheck: { test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/healthz', timeout=2)\""], interval: 5s, timeout: 3s, retries: 5 }
+    stop_grace_period: 35s
     mem_limit: 1g
+    logging: *default-logging
     restart: unless-stopped
 
   postgres:
@@ -64,6 +76,7 @@ services:
       timeout: 3s
       retries: 10
     mem_limit: 1536m
+    logging: *default-logging
     restart: unless-stopped
 
 volumes: { caddy_data: {}, pg_data: {}, workspaces_data: {} }
@@ -71,13 +84,20 @@ volumes: { caddy_data: {}, pg_data: {}, workspaces_data: {} }
 
 ### 2.2 独立算力层：`docker-compose.worker.yml`（含共享 `vision-svc` + 轻量 Async/CPU Worker）
 ```yaml
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "50m", max-file: "3" }
+
 services:
   vision-svc:                                       # 整机仅载 1 份 ONNX 模型，后期可单独迁至 GPU 机
     build: { context: ., dockerfile: deploy/Dockerfile.vision }
-    command: ["uvicorn", "fidelpdf.vision.service:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+    command: ["uvicorn", "fidelpdf.vision.service:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1", "--timeout-graceful-shutdown", "15"]
     env_file: [.env.prod]
     environment: { OMP_NUM_THREADS: "2", ORT_NUM_THREADS: "2" }
+    healthcheck: { test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=2)\""], interval: 5s, timeout: 3s, retries: 10 }
+    stop_grace_period: 20s
     mem_limit: 1536m
+    logging: *default-logging
     restart: unless-stopped
 
   worker-fast:
@@ -88,6 +108,7 @@ services:
     volumes: ["workspaces_data:/data/workspaces"]   # cluster 模式下仅作本地 /tmp NVMe 暂存
     stop_grace_period: 65s                          # 配合 SIGTERM 优雅完结当前页
     mem_limit: 1g
+    logging: *default-logging
     restart: unless-stopped
 
   worker-heavy:
@@ -98,25 +119,41 @@ services:
     volumes: ["workspaces_data:/data/workspaces"]
     stop_grace_period: 65s
     mem_limit: 1536m
+    logging: *default-logging
     restart: unless-stopped
+
+# 同时在 worker.yml 声明，保证远程机单独运行 docker compose -f docker-compose.worker.yml up -d 不报缺卷
+volumes: { workspaces_data: {} }
 ```
 *(注：当扩展至 **> 3 台 Worker 机** 时，在 `docker-compose.control.yml` 中加 1 个 `edoburu/pgbouncer` 容器承接 Worker 短事务查询，API 的单连接 `PG LISTEN` 仍直连 PG 5432。)*
 
-### Caddy 反向代理关键配置（SSE 零缓冲 + 100 MB 上传上限）
+### Caddy 反向代理关键配置（SSE 零缓冲 + 主动摘流零 502）
 ```caddyfile
 fidelpdf.com {
     request_body { max_size 110MB }
 
     handle /api/v1/jobs/*/events {
         reverse_proxy api:8000 {
-            flush_interval -1           # 强制关闭 SSE 响应缓冲，保证 < 0.5s 首包推送
+            flush_interval -1           # 关闭 SSE 缓冲，保证 < 0.5s 首包推送
+            health_uri /api/v1/healthz
+            health_interval 2s
+            lb_try_duration 3s          # 滚动切流瞬间自动重试到健康新容器
         }
     }
     handle /api/v1/* {
-        reverse_proxy api:8000
+        reverse_proxy api:8000 {
+            health_uri /api/v1/healthz
+            health_interval 2s
+            lb_try_duration 3s
+            lb_policy uri_hash          # 多 api 节点时同一 job_id 粘性命中热缓存
+        }
     }
     handle {
-        reverse_proxy web:3000
+        reverse_proxy web:3000 {
+            health_uri /robots.txt
+            health_interval 2s
+            lb_try_duration 3s
+        }
     }
 }
 ```
@@ -174,22 +211,32 @@ PAYMENT_WEBHOOK_SECRET=...
 
 ## 四、发布、回滚、备份与日常运维 SOP
 
-### 4.1 标准化上线与热回滚流程
-```bash
-# 1. 拉取代码并构建新镜像（不停现有服务；单机同时传双 Compose，远程机仅传 worker）
-git pull --ff-only
-docker compose -f docker-compose.control.yml -f docker-compose.worker.yml build
+### 4.1 单机零停机（用户无感）滚动升级与回滚 SOP
+> 基于单台 4C8G/8C16G 富余内存，不加服务器、不上 K8s，通过 `scripts/deploy_rolling.sh` 逐服务执行 **「先扩新 → 探活进池 → SIGTERM 摘流停旧」**，常规发版**绝不重启 `postgres`、`caddy` 与 `vision-svc`**。
 
-# 2. 先执行向后兼容的数据库迁移（Alembic 严格采用 Expand-Contract 策略）
-docker compose -f docker-compose.control.yml run --rm api alembic upgrade head
+1. **数据库兼容铁律（Expand-Contract 两步法）**：滚动窗口内新旧代码会并存 ~30 秒，本次发版迁移**只允许增量扩展**（`ADD COLUMN` 可空/默认值、建新表/索引），严禁同版 `DROP / RENAME` 旧代码在读列；清理旧列放下一版。
+2. **滚动切流顺序（`scripts/deploy_rolling.sh` 标准步骤）**：
+   ```bash
+   # 1. 拉代码并在后台构建新镜像（完全不影响线上流量）
+   git pull --ff-only
+   docker compose -f docker-compose.control.yml -f docker-compose.worker.yml build web api worker-fast worker-heavy
 
-# 3. 滚动拉起新容器并探活（Worker 收到 SIGTERM 自动优雅完结当前页再切换）
-docker compose -f docker-compose.control.yml -f docker-compose.worker.yml up -d
-curl -fsS https://fidelpdf.com/api/v1/healthz
+   # 2. 先跑向后兼容数据库迁移
+   docker compose -f docker-compose.control.yml run --rm api alembic upgrade head
 
-# 4. 紧急回滚（回切旧 Git Commit 镜像并重建，严禁回滚已入账账本数据）
-git checkout <prev_tag> && docker compose -f docker-compose.control.yml -f docker-compose.worker.yml up -d --build
-```
+   # 3. 逐个滚动升级 api -> web -> worker-fast -> worker-heavy（以 api 为例）：
+   #    a) 记录旧容器 ID；b) --scale api=2 --no-recreate --no-deps 拉起新容器；
+   #    c) 轮询新容器 /api/v1/healthz == 200（Caddy 自动纳流）；
+   #    d) 向旧容器发 SIGTERM（/healthz 立刻返 503 摘流；活跃 SSE 发 retry:1000 1s 无感重连新容器补拉；在途上传 30s 内完成）；
+   #    e) 等待旧容器退出并 docker rm，随后 --scale api=1 恢复稳态。
+   ./scripts/deploy_rolling.sh api web worker-fast worker-heavy
+
+   # 4. 仅变更 Caddyfile 时热重载（零断连）；仅升级 ONNX 模型时再单独滚切 vision-svc
+   docker compose -f docker-compose.control.yml exec caddy caddy reload --config /etc/caddy/Caddyfile
+
+   # 5. 紧急回滚（切回上个 Tag 重新滚切，严禁回滚已入账账本数据）
+   git checkout <prev_tag> && ./scripts/deploy_rolling.sh api web worker-fast worker-heavy
+   ```
 
 ### 4.2 数据库备份与 24h 物理粉碎
 - **PostgreSQL 每日定时冷备（宿主机 Cron，每日 03:00 UTC）**：
