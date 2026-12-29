@@ -5,20 +5,32 @@
 
 ---
 
-## 一、生产系统总体架构（Docker Compose 单机起步 · 横向可扩展）
+## 一、全局唯一部署开关与总体架构（`standalone` 单机优先 · `cluster` 零重构切换）
+
+### 1.1 全局唯一模式开关：`FIDELPDF_DEPLOY_MODE`
+全仓**禁止散落多套独立部署开关**，统一由配置文件中**唯一的** `FIDELPDF_DEPLOY_MODE`（默认 `standalone`）在启动工厂中自动装配基础设施适配器，并对缺失依赖执行启动期 `fail-fast` 强校验（业务代码内严禁出现 `if mode == ...` 分支）：
+
+| 能力维度 | `FIDELPDF_DEPLOY_MODE=standalone`（**前期优先 · 默认**） | `FIDELPDF_DEPLOY_MODE=cluster`（多 API / 多机 Worker） |
+| :--- | :--- | :--- |
+| **部署形态** | 单台 4C8G/8C16G Docker Compose 全包，开箱上线 | 多 `api` 节点 + N 台无状态 Worker 机 + 独立 `vision-svc`（可挂 GPU） |
+| **文件存储 (`StorageBackend`)** | 自动装配 **`LocalStorage`**（共享 NVMe 卷，零 S3/R2 成本） | 自动装配 **`S3Storage`**（R2/S3/MinIO；缺失 `S3_BUCKET` 启动直接报错） |
+| **上传/下载与活画布** | `api` 本地直传/直下；画布前端叠层预览 | 5 分钟 **Presigned URL** 直传/直下 + `api` 本地 NVMe LRU 缓存 + `job_id` 粘性路由 |
+| **视觉推理 (`vision-svc`)** | 默认走同机单份 `vision-svc` 省 70% 内存（本地开发/单测未配端点时回退进程内直调） | 强制走外部 `vision-svc`（缺失 `FIDELPDF_VISION_ENDPOINT` 拒启，严禁 Worker 自载 ONNX） |
+| **认证/队列/SSE/防脑裂** | **两模式 100% 共享同一套实现**：无状态 JWT、PG 游客限流、PG `SKIP LOCKED` + 4 层 Fencing、不可变 `runs/{token}/`、单连接 `PG LISTEN` 广播 | 完全一致（确保 `standalone -> cluster` 零行为分叉） |
+
+### 1.2 生产总体架构图
 
 ```mermaid
 flowchart TD
-    U["用户浏览器 / SEO访客"] --> C["Caddy 反向代理（HTTPS/TLS · SSE零缓冲 · 限流）"]
+    U["用户浏览器 / SEO访客"] --> C["Caddy 反向代理（HTTPS/TLS · SSE零缓冲 · job_id粘性）"]
     C -->|"/" / "/zh" / "/de" / "/ja" / "/app"| W["Next.js 15 容器 (web:3000)<br/>SSG/ISR 40+ SEO页 & 活画布前端"]
-    C -->|"/api/v1/*"| A["FastAPI 容器 (api:8000 · 2 workers)<br/>仅处理鉴权/账本/上传/画布微调/SSE<br/>严禁加载 ONNX 重模型"]
+    C -->|"/api/v1/*"| A["FastAPI 容器 (api:8000 · 2 独立进程)<br/>无状态JWT/账本/SSE广播/读缓存<br/>零ONNX · 热路径零PDFium渲染"]
     A <--> PG[("PostgreSQL 16<br/>业务表 + 原子账本 + SKIP LOCKED队列<br/>+ LISTEN/NOTIFY 事件总线")]
-    A <--> VOL[("Shared NVMe Volume<br/>/data/workspaces/job_*<br/>24h TTL 物理粉碎")]
-    PG <-->|"fast_preview 优先队列"| WF["Worker-Fast 进程池 (2 进程)<br/>专跑 Pass0-1 分诊 + 前3页水印快启"]
-    PG <-->|"full_job 队列"| WH["Worker-Heavy 进程池 (2~4 进程)<br/>专跑全文 OCR/LaMa/翻译/矢量导出"]
-    WF <--> VOL
-    WH <--> VOL
-    WH -->|"外部 API (带全局 Semaphore)"| LLM["OpenAI-Compatible LLM 网关"]
+    A <--> STO[("StorageBackend<br/>standalone: 本地NVMe卷<br/>cluster: Cloudflare R2 / S3")]
+    PG <-->|"fast_preview / full_job"| WK["Worker 调度容器（Async I/O + 固定 CPU ProcessPool）<br/>单进程可挂 20+ 并发等LLM · 子进程0锁跑PDFium<br/>翻完顺手预渲染水印/无水印预览PNG"]
+    WK <--> STO
+    WK -->|"/ocr /layout /inpaint"| VS["vision-svc 容器（共享唯一1份 ONNX 模型）<br/>RapidOCR + PP-DocLayoutV3 + 可选LaMa<br/>后期可单独换 GPU 机喂饱 N 台 CPU Worker"]
+    WK -->|"async httpx (带全局 Semaphore)"| LLM["OpenAI-Compatible LLM 网关"]
     A <-->|"Checkout & Webhook"| PAY["MoR 支付网关 (Creem/Paddle/LS)"]
 ```
 
@@ -35,9 +47,9 @@ flowchart TD
 
 | 隔离层 | 具体实现机制 | 参数基线（以 4 vCPU / 8 GB VPS 为例） |
 | :--- | :--- | :--- |
-| **1. 进程角色物理拆分** | `api` 容器设置 `FIDELPDF_VISION_OCR=0` / `FIDELPDF_VISION_LAYOUT=0`，**永不加载 ONNX 模型**（常驻内存 `< 300 MB`）；所有解析/OCR/翻译/整本导出全部入 PG 队列，由独立 `worker` 容器执行。 | `api`: 2 uvicorn workers<br>`worker-fast`: 2 独立进程<br>`worker-heavy`: 2 独立进程（8C16G 可扩至 4 进程） |
-| **2. 快慢双车道队列** | 任务队列分 `fast_preview`（Pass0-1 分诊 + 前 3 页带水印快启，最高优先级）与 `full_job`（付费解锁后的剩余页翻译与整本导出），确保 100 页大文件绝不阻塞新用户首屏体验。 | `worker-fast` 仅消费 `fast_preview`；<br>`worker-heavy` 优先消费 `full_job`，空闲时可兜底 `fast_preview` |
-| **3. 内存与线程天花板** | 每个 Worker 子进程独立持有一个 `PDFIUM_LOCK` 互不阻塞；强制限制 ONNX/OpenCV 线程数防止线程爆炸；每完成 `25` 个重任务自动优雅重启子进程回收内存碎片（`max_tasks_per_child=25`）。 | `OMP_NUM_THREADS=2`<br>`ORT_NUM_THREADS=2`<br>容器硬限 `mem_limit: 2.5g` / worker 服务 |
+| **1. 进程角色物理拆分 + 视觉模型单份共享** | ① `api`（2 独立 OS 进程）永不加载 ONNX，常驻 `< 350 MB`；<br>② 重视觉推理（`RapidOCR` + `PP-DocLayoutV3` + `LaMa`）抽离至独立 **`vision-svc`** 容器，整机只驻留 **1 份模型（~500 MB）**，省 70% 内存且可独立切 GPU；<br>③ Worker 瘦身至 `< 120 MB`/子进程，翻完每页顺手预渲染水印/无水印预览 PNG，使 `api` 热路径基本不碰 `PDFIUM_LOCK`。 | `api`: 2 独立 uvicorn 进程<br>`vision-svc`: 1 份 ONNX 共享服务<br>`worker-fast` + `worker-heavy`: 纯轻量 CPU 池 |
+| **2. 快慢双车道 + Async/CPU 解耦（并发 ×10）** | ① 队列分 `fast_preview`（前 3 页快启）与 `full_job`（全文导出），防大扫描件堵死新访客；<br>② **Worker 内部两段解耦**：主调度协程可同时持有 **10～30 个在途任务**挂起等 LLM HTTP（占 90% 耗时、0 CPU）；仅 Pass 0/1/2/5/9 借用固定 `ProcessPoolExecutor`（单线程 PDFium，0 锁竞争），用完 0.5s 立刻归还给下个文档！ | 4C8G 矢量文档可扛 **20～50** 并发在途任务；<br>扫描件瓶颈仅取决于 `vision-svc` CPU/GPU 核数 |
+| **3. 内存与线程天花板** | CPU 子进程池每完成 `25～50` 次重任务自动优雅回收防内存碎片；`vision-svc` 统一收敛 `ORT_NUM_THREADS`，杜绝多进程抢核抖动；活画布拖拽微调在前端静图上叠 DOM/SVG 层 `0ms` 无锁预览。 | `vision-svc`: `ORT_NUM_THREADS=2`, `mem_limit: 1.5g`<br>Worker 子进程池: `max_workers=2`（8C16G 扩至 4） |
 | **4. 准入限流与背压** | ① 游客 `guest_id` / `client_ip_hash` 每 24h 最多 **3 次**免费前 3 页预览（**强制查 PG `jobs` 表计数，严禁放进程内存，确保多 `api` 一致**）；<br>② 单登录用户最多 **2 个**并发 `running` 重任务；<br>③ 队列积压 `> 50` 个任务时新提交返回 `HTTP 503 + Retry-After`；<br>④ 单个 Worker 内 LLM 并发由 `FIDELPDF_MAX_CONCURRENCY=6` 控制，配合指数退避应对上游 `429`。 | 单文件 ≤ `100 MB` / ≤ `300 页`；<br>画布单页渲染与改字重排仍在 `api` 快速路径（`< 150ms`，受单页 PNG 磁盘缓存保护） |
 
 ### 2.3 跨进程 SSE 多路复用推送（单连接 Fan-out Hub，不打爆 PG 连接数）
@@ -48,7 +60,7 @@ flowchart TD
 ### 2.4 多 API 与多机 Worker 水平扩展设计（V1.0 预留零重构抽象）
 为保证从 **Stage A（单机）→ Stage B（1 控制面 + N 台纯 Worker 机）→ Stage C（多 API 多活）** 平滑扩展且业务代码零重写，V1.0 必须固化以下 6 项约束：
 1. **无状态 JWT 鉴权（热路径 0 查库）**：登录签发短期 **Access JWT（15～30 分钟，`HttpOnly + Secure + SameSite=Lax` Cookie，含 `{sub, role, ver}`）** + 长期 **Refresh Token（30 天，哈希存 PG `refresh_tokens`）**；99% 的业务/画布/SSE 请求直接本地验签，改权限或封号通过删 Refresh 记录并递增 `users.token_version` 吊销。
-2. **文件存储抽象（`StorageBackend`）**：引擎与 API 统一走 `StorageBackend`（`put/get/presign/delete_prefix`）。单机用 `LocalStorage`；多 API 或多 Worker 切 `STORAGE_BACKEND=s3`（推荐 **Cloudflare R2** 零下行流量费，或 MinIO/S3），大文件上传/下载走 **5 分钟 Presigned URL** 直出不占 API 带宽。
+2. **文件存储抽象（`StorageBackend`）**：由 `FIDELPDF_DEPLOY_MODE` 自动切换（`standalone` → `LocalStorage`，`cluster` → `S3Storage` Cloudflare R2/S3/MinIO），无需单独维护多套开关；`cluster` 下大文件上传/下载自动走 **5 分钟 Presigned URL** 直出不占 API 带宽。
 3. **远程 Worker 本地暂存 + 不可变代际目录**：异地 Worker 抢单后拉到本地 `/tmp/fidel_work/{job_id}` NVMe 跑全套引擎，产物只写入 `runs/{fence_token}/` 不可变路径（绝不覆写同一固定路径，防网络分区脑裂脏覆盖），完成后清空本地盘。
 4. **多 API 活画布 `<150ms` 微调**：`api` 维护本地 NVMe LRU 读穿缓存（首改从 R2 拉 `clean_base.pdf` + `ir.json`）+ `jobs.ir_version` 乐观锁回写 R2；多 `api` 节点时 Caddy/LB 对 `/api/v1/jobs/{job_id}/*` 按 `job_id` 做一致性哈希粘性路由。
 5. **调度粒度与跨页表格边界**：V1.0 严格按**文档（Job）派发给 1 个 Worker 进程**（跨机靠多文档并行，单文档内靠多线程并发调 LLM），完整保护 `_link_cross_page_tables`、`FlowLink` 跨页续段、`prescan_glossary` 与跨页全局字号（前 3 页→剩余页表头衔接由 [fast_start.py](file:///d:/personal-project/fidelPDF/src/fidelpdf/fast_start.py#L158-L174) 的 `_propagate_boundary_table_headers` 处理）；未来若需多机合力 20 秒加速 300 页扫描巨著，采用 **Map-Reduce 拆法**（只把无跨页依赖的 Pass 2 OCR/修图按页切片 Map 出去，Reduce 汇合单节点跑完 `finalize_cross_page_layout` 后再按 `FlowLink` 原子组并发翻译）。
@@ -317,3 +329,27 @@ RETURNING t.*;   -- 返回的 t.attempts 即本次执行的唯一单调递增 fe
 | **点数与支付** | `GET /api/v1/billing/summary` · `POST /api/v1/billing/checkout` · `POST /api/v1/webhooks/payment` | 查余额/流水、创建 MoR 收银台订单、Webhook 幂等入账 |
 | **任务商业改造** | `POST /api/v1/jobs`（改入 `fast_preview` 队列）· `POST /api/v1/jobs/{id}/unlock` · `GET /api/v1/jobs/{id}/pages/{p}/image`（未解锁强制叠印防截屏水印）· `POST /api/v1/jobs/{id}/export`（未解锁返 `402`） | 补齐水印防白嫖、原子扣点解锁、失败页自动退点与 `DELETE` 物理粉碎 |
 | **运维后台** | `GET/POST /api/v1/admin/orders` · `POST /api/v1/admin/users/{id}/credits` · `GET /api/v1/admin/funnel` | 仅 `role='admin'` 可调，全量写 `audit_logs` |
+
+---
+
+## 六、全栈可扩展接口边界（Protocol 抽象与统一装配约束）
+
+为保证后期从 `standalone → cluster`、从单支付通道到多通道、从 PDF 到 V1.5 多格式全程**零重构**，所有基础设施与外部依赖均须封装为 Python `typing.Protocol`，并由唯一装配工厂 `src/fidelpdf/runtime/container.py` 在启动时根据 `FIDELPDF_DEPLOY_MODE` 注入：
+
+| # | 抽象接口 (`Protocol`) | V1.0 优先实现（`standalone` 默认） | 后期零改动扩展目标（`cluster` / 增长期 / V1.5） |
+| :-: | :--- | :--- | :--- |
+| 1 | **`StorageBackend`**<br>`put / get / presign_get / presign_put / delete_prefix` | `LocalStorageBackend`（本地 NVMe 共享卷） | `S3StorageBackend`（Cloudflare R2 / S3 / MinIO / OSS） |
+| 2 | **`VisionProvider`**<br>`ocr_page / detect_layout / inpaint_mask` | `HttpVisionProvider`（同机 `vision-svc`）<br>`LocalVisionProvider`（开发/单测直调） | 独立 GPU 推理集群（CUDA ONNX / Triton / 高精度云 OCR） |
+| 3 | **`TaskQueueBackend`**<br>`enqueue / claim_next / heartbeat / ack / nack / reap_expired` | `PostgresQueueBackend`（`SKIP LOCKED` + 4 层 Fencing） | PgBouncer 集群 / Redis Streams / SQS |
+| 4 | **`EventBus`**<br>`publish(job_id, ev) / subscribe(job_id, last_seq)` | `PostgresEventBus`（`job_events` + 单连接 `LISTEN` 广播） | Redis Pub/Sub / NATS / Kafka |
+| 5 | **`PaymentGateway`**<br>`create_checkout / verify_webhook / parse_event / refund` | `CreemGateway`（或 LemonSqueezy / Paddle） | 多通道路由：Stripe / 支付宝 / 微信支付（按地区币种自动选） |
+| 6 | **`AuthProvider`**<br>`verify_access_jwt / issue_tokens / revoke / oauth_login` | `JwtAuthProvider`（Access JWT + PG `refresh_tokens`） | 微信扫码 / GitHub OAuth / 企业 SSO / **B 端商用 API Key** |
+| 7 | **`RateLimiter`**<br>`check_and_consume(scope_key, limit, window_s)` | `PostgresRateLimiter`（查 PG 统计，多 API 一致） | `RedisRateLimiter`（高 QPS 内存滑动窗口） |
+| 8 | **`TranslatorProvider`** *(现网已有)*<br>`translate_batch / shorten_text` | `OpenAICompatibleProvider` / `MockTranslatorProvider` | 多模型分级路由（标准 vs 专业 3× 模型、主备网关自动故障转移） |
+| 9 | **`DocumentFormatAdapter`** *(V1.5 预留)*<br>`preflight / parse_to_ir / render_preview / write_back` | `PdfFormatAdapter`（封装现有 Pass 0～9） | `PptxAdapter` / `DocxAdapter` / `XlsxAdapter` / `EpubAdapter` |
+| 10 | **`Notifier`**<br>`send_auth_email / send_ops_alert` | `ResendEmailNotifier` + `WebhookAlertNotifier` | AWS SES / Postmark / Slack / PagerDuty |
+
+### 三条架构实现铁律（防止“假抽象”）
+1. **单点装配、禁止散落分支**：只有 `container.py` 读取 `FIDELPDF_DEPLOY_MODE` 决定装配哪套实现；业务 Service 与 API 路由层**只依赖上述 `Protocol`**，严禁直接耦合 `boto3`、具体支付 SDK 或到处写 `if deploy_mode == "cluster"`。
+2. **契约测试护航**：`StorageBackend`、`TaskQueueBackend`、`PaymentGateway` 等核心接口在 `tests/` 编写**参数化契约测试**，未来接入任意新实现（如新对象存储或新支付商）跑通同一套件即保证行为 100% 等价。
+3. **只定接口、不堆死代码**：V1.0 只写清接口协议与当前所需实现（`standalone` 默认套 + `S3Storage`/`HttpVisionProvider` 轻量适配），未启用的远期实现不提前空写。

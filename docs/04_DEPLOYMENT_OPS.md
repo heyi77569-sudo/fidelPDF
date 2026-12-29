@@ -7,15 +7,15 @@
 
 ## 一、服务器规格与镜像构建基线
 
-| 档位 | 部署拓扑（纯 CPU，零 GPU） | 适用阶段 | 推荐算力配比 |
+| 档位 | 全局开关与拓扑 | 适用阶段 | 推荐算力配比 |
 | :--- | :--- | :--- | :--- |
-| **Stage A（单机冷启动）** | **1 台 4C8G / 8C16G**（合跑 `control` + `worker` + `STORAGE_BACKEND=local`） | V1.0 上线 & 14 天验证 | `api`×2、`worker-fast`×2、`worker-heavy`×2 |
-| **Stage B（多机弹性扩展）** | **1 台控制面（4C8G） + N 台纯 Worker 机（8C16G/台）** + Cloudflare R2 | 日翻译 300～3,000+ 文档 | 每新增 1 台 8C16G 机增加 `worker-heavy`×4 |
-| **Stage C（多活高可用）** | 控制面加 **PgBouncer** + 多 `api` 节点（`job_id` 哈希粘性）+ 托管 PG | 规模化高并发 | 消除全链路单点，按队列深度随时扩缩 Worker 机 |
+| **Stage A（单机优先 · 默认）** | `FIDELPDF_DEPLOY_MODE=standalone`<br>1 台 4C8G / 8C16G 合跑 `control` + `worker` + `vision-svc` | V1.0 上线 & 14 天验证 | `api`×2、`vision-svc`×1、Worker Async+CPU 池(2 核) |
+| **Stage B（多机弹性扩展）** | `FIDELPDF_DEPLOY_MODE=cluster`<br>1 控制面 + N 台纯 Worker 机 + 独立 `vision-svc`(可 GPU) + R2 | 日翻译 300～3,000+ 文档 | 每加 1 台 8C16G 机增 4 核 CPU 池，1 台 GPU 喂饱多机 OCR |
+| **Stage C（多活高可用）** | `FIDELPDF_DEPLOY_MODE=cluster`<br>控制面加 **PgBouncer** + 多 `api` 节点（`job_id` 粘性）+ 托管 PG | 规模化高并发 | 消除全链路单点，按队列深度弹性扩缩 |
 
 ### 镜像打包铁律（消除线上冷启动翻车）
 1. **系统字体打入镜像**：Python 镜像 `Dockerfile` 必须预装 `fonts-noto-cjk`、`fonts-noto-core`、`fonts-liberation`、`libgl1`、`libglib2.0-0`，彻底杜绝跨语言导出“豆腐块” `□`。
-2. **ONNX 视觉模型构建期预热**：在 `worker` 镜像 `docker build` 阶段预下载 `RapidOCR`（`PP-OCRv6_det/rec`）与 `PP-DocLayoutV3` ONNX 权重，**严禁线上容器启动时现拉外网模型**。
+2. **ONNX 视觉模型构建期预热**：在 `vision-svc` 镜像 `docker build` 阶段预下载 `RapidOCR`（`PP-OCRv6_det/rec`）与 `PP-DocLayoutV3` ONNX 权重，**严禁线上容器启动时现拉外网模型**；`api` 与轻量 `worker` 进程不载入 ONNX 权重。
 3. **Next.js Standalone 产出**：`web/next.config.*` 启用 `output: "standalone"`，生产镜像仅需 Node 22 Alpine（体积 `< 180 MB`）。
 
 ---
@@ -69,27 +69,35 @@ services:
 volumes: { caddy_data: {}, pg_data: {}, workspaces_data: {} }
 ```
 
-### 2.2 独立无状态 Worker：`docker-compose.worker.yml`（可同机启动，亦可部署到任意台算力机）
+### 2.2 独立算力层：`docker-compose.worker.yml`（含共享 `vision-svc` + 轻量 Async/CPU Worker）
 ```yaml
 services:
-  worker-fast:
-    build: { context: ., dockerfile: deploy/Dockerfile.backend }
-    command: ["python", "-m", "fidelpdf.worker", "--queues", "fast_preview", "--caps", "cpu_fast", "--concurrency", "2", "--max-tasks", "50"]
+  vision-svc:                                       # 整机仅载 1 份 ONNX 模型，后期可单独迁至 GPU 机
+    build: { context: ., dockerfile: deploy/Dockerfile.vision }
+    command: ["uvicorn", "fidelpdf.vision.service:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
     env_file: [.env.prod]
     environment: { OMP_NUM_THREADS: "2", ORT_NUM_THREADS: "2" }
-    volumes: ["workspaces_data:/data/workspaces"]  # S3/R2 模式下仅作本地 /tmp NVMe 缓存
-    stop_grace_period: 65s                         # 配合 SIGTERM 优雅完结当前页
-    mem_limit: 2g
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  worker-fast:
+    build: { context: ., dockerfile: deploy/Dockerfile.backend }
+    command: ["python", "-m", "fidelpdf.worker", "--queues", "fast_preview", "--caps", "cpu_fast", "--async-jobs", "12", "--cpu-procs", "2", "--max-tasks", "50"]
+    env_file: [.env.prod]
+    environment: { FIDELPDF_VISION_ENDPOINT: "http://vision-svc:8001" }
+    volumes: ["workspaces_data:/data/workspaces"]   # cluster 模式下仅作本地 /tmp NVMe 暂存
+    stop_grace_period: 65s                          # 配合 SIGTERM 优雅完结当前页
+    mem_limit: 1g
     restart: unless-stopped
 
   worker-heavy:
     build: { context: ., dockerfile: deploy/Dockerfile.backend }
-    command: ["python", "-m", "fidelpdf.worker", "--queues", "full_job,export", "--caps", "cpu_fast,cpu_heavy", "--concurrency", "2", "--max-tasks", "25"]
+    command: ["python", "-m", "fidelpdf.worker", "--queues", "full_job,export", "--caps", "cpu_fast,cpu_heavy", "--async-jobs", "16", "--cpu-procs", "2", "--max-tasks", "25"]
     env_file: [.env.prod]
-    environment: { OMP_NUM_THREADS: "2", ORT_NUM_THREADS: "2" }
+    environment: { FIDELPDF_VISION_ENDPOINT: "http://vision-svc:8001" }
     volumes: ["workspaces_data:/data/workspaces"]
     stop_grace_period: 65s
-    mem_limit: 2560m
+    mem_limit: 1536m
     restart: unless-stopped
 ```
 *(注：当扩展至 **> 3 台 Worker 机** 时，在 `docker-compose.control.yml` 中加 1 个 `edoburu/pgbouncer` 容器承接 Worker 短事务查询，API 的单连接 `PG LISTEN` 仍直连 PG 5432。)*
@@ -118,20 +126,23 @@ fidelpdf.com {
 ## 三、生产环境变量清单（`.env.prod` 模板 · 严禁提交 Git）
 
 ```dotenv
-# 1. PostgreSQL（多机 Worker 指向 VPC/WireGuard 内网地址，必要时经 PgBouncer）
+# 0. 全局唯一部署模式开关（前期优先 standalone；多机扩展时仅改这一项为 cluster 并填齐 R2 与 vision 地址）
+FIDELPDF_DEPLOY_MODE=standalone        # standalone（默认·单机本地卷）| cluster（多机强制 S3/R2 + 外部 vision-svc）
+
+# 1. PostgreSQL（cluster 模式 Worker 指向 VPC/WireGuard 内网地址，超 3 机经 PgBouncer）
 POSTGRES_USER=fidelpdf
 POSTGRES_PASSWORD=CHANGE_ME_STRONG_SECRET
 POSTGRES_DB=fidelpdf
 DATABASE_URL=postgresql+asyncpg://fidelpdf:CHANGE_ME_STRONG_SECRET@postgres:5432/fidelpdf
 DATABASE_LISTEN_URL=postgresql://fidelpdf:CHANGE_ME_STRONG_SECRET@postgres:5432/fidelpdf
 
-# 1.5 文件存储后端（单机 local / 多机切 s3 接 Cloudflare R2 或 MinIO）
-STORAGE_BACKEND=local                  # local | s3
+# 1.5 集群扩展参数（仅 FIDELPDF_DEPLOY_MODE=cluster 时必填，standalone 自动忽略）
 S3_ENDPOINT_URL=https://<account>.r2.cloudflarestorage.com
 S3_BUCKET=fidelpdf-jobs
 S3_ACCESS_KEY_ID=...
 S3_SECRET_ACCESS_KEY=...
-WORKER_HOST_NAME=node-01               # 区分多机心跳监控节点名
+FIDELPDF_VISION_ENDPOINT=http://vision-svc:8001
+WORKER_HOST_NAME=node-01               # 区分节点心跳监控名
 
 # 2. LLM 网关与引擎调优
 FIDELPDF_BASE_URL=https://api.example.com/v1
