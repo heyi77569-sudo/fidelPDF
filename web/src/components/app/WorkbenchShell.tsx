@@ -2,15 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import {
-  Download,
-  Eye,
-  FileUp,
-  Redo2,
-  Undo2,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { Eye, FileUp, Redo2, Undo2 } from "lucide-react";
 import { AppSidebar } from "@/components/app/AppSidebar";
 import { AuthModal } from "@/components/app/AuthModal";
 import { BlockInspector } from "@/components/app/BlockInspector";
@@ -25,6 +17,8 @@ import {
 import { PipelineOverlayCard, StepperTimeline } from "@/components/app/PipelineStepperCard";
 import { ReviewDrawer, ReviewGuideBar } from "@/components/app/ReviewGuideBar";
 import { UnlockModal } from "@/components/app/UnlockModal";
+import { UploadStageModal } from "@/components/app/UploadStageModal";
+import { WorkbenchToolbar, type ExportMode } from "@/components/app/WorkbenchToolbar";
 import {
   fetchCurrentUserSession,
   getOrCreateGuestId,
@@ -86,6 +80,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const [peeking, setPeeking] = useState(false);
 
   const [pickedFile, setPickedFile] = useState<File | null>(null);
+  const [stagedFile, setStagedFile] = useState<File | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [pagesMeta, setPagesMeta] = useState<PageMetaItem[]>([]);
   const [irDoc, setIrDoc] = useState<IRDocument | null>(null);
@@ -115,7 +110,6 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const syncLockRef = useRef<string | null>(null);
   const pendingReadyPagesRef = useRef<Map<number, IRDocument["pages"][number]>>(new Map());
   const suppressPaneClickRef = useRef(false);
-  const autoStartOnPickRef = useRef(false);
 
   const computeFitZoom = useCallback((metas: PageMetaItem[]) => {
     if (!metas.length) return;
@@ -550,49 +544,57 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
     [activeJobLang, applyUpdatedPages, jobId]
   );
 
-  const runExportNow = useCallback(async () => {
-    if (!jobId) return;
-    setStatusText(copy.exportingPdf);
-    setStatusTone("live");
-    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/export`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lang: activeJobLang, mode: exportMode }),
-    });
-    if (!res.ok) {
-      if (res.status === 402) {
-        setStatusText(locale === "zh" ? "请先解锁页面后再导出无水印 PDF" : "Unlock pages before exporting watermark-free PDF");
-        setStatusTone("idle");
-        setUnlockModalOpen(true);
+  const runExportNow = useCallback(
+    async (overrideMode?: ExportMode) => {
+      if (!jobId) return;
+      const modeToUse = overrideMode || exportMode;
+      setExportMode(modeToUse);
+      setStatusText(copy.exportingPdf);
+      setStatusTone("live");
+      const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/export`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lang: activeJobLang, mode: modeToUse }),
+      });
+      if (!res.ok) {
+        if (res.status === 402) {
+          setStatusText(locale === "zh" ? "请先解锁页面后再导出无水印 PDF" : "Unlock pages before exporting watermark-free PDF");
+          setStatusTone("idle");
+          setUnlockModalOpen(true);
+          return;
+        }
+        setStatusText(copy.exportFailed);
+        setStatusTone("err");
         return;
       }
-      setStatusText(copy.exportFailed);
-      setStatusTone("err");
-      return;
-    }
-    const data = await res.json();
-    if (data.download_url) {
-      const a = document.createElement("a");
-      a.href = data.download_url;
-      a.download = data.filename || `fidelpdf_${activeJobLang}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    }
-    setStatusText(copy.exportedPdf(data.filename || "PDF"));
-    setStatusTone("done");
-  }, [activeJobLang, copy, exportMode, jobId]);
+      const data = await res.json();
+      if (data.download_url) {
+        const a = document.createElement("a");
+        a.href = data.download_url;
+        a.download = data.filename || `fidelpdf_${activeJobLang}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      setStatusText(copy.exportedPdf(data.filename || "PDF"));
+      setStatusTone("done");
+    },
+    [activeJobLang, copy, exportMode, jobId, locale]
+  );
 
-  const requestExport = useCallback(() => {
-    if (!user) {
-      pendingAuthActionRef.current = () => {
-        void runExportNow();
-      };
-      setAuthModal({ open: true, reason: "export" });
-      return;
-    }
-    void runExportNow();
-  }, [runExportNow, user]);
+  const requestExport = useCallback(
+    (mode?: ExportMode) => {
+      if (!user) {
+        pendingAuthActionRef.current = () => {
+          void runExportNow(mode);
+        };
+        setAuthModal({ open: true, reason: "export" });
+        return;
+      }
+      void runExportNow(mode);
+    },
+    [runExportNow, user]
+  );
 
   const switchLanguageReuseBase = useCallback(
     async (overrideLang?: string) => {
@@ -870,175 +872,54 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
 
         {activeTab === "translate" && (
           <>
-            {/* Top Workbench Controls */}
-            <header className="flex-none border-b border-black/[0.08] bg-white/85 backdrop-blur-xl">
-              <div className="flex flex-wrap items-center gap-2 px-4 py-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".pdf,application/pdf"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    if (!f) return;
-                    setPickedFile(f);
-                    if (autoStartOnPickRef.current) {
-                      autoStartOnPickRef.current = false;
-                      void startJob(f);
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    autoStartOnPickRef.current = true;
-                    fileInputRef.current?.click();
-                  }}
-                  className="inline-flex h-8 max-w-[180px] cursor-pointer items-center gap-1.5 rounded-full border border-black/12 bg-[#f5f5f7] px-3 text-[12px] font-medium hover:border-[#0071e3]"
-                >
-                  <FileUp className="h-3.5 w-3.5 shrink-0 text-[#0071e3]" />
-                  <span className="truncate">{pickedFile ? pickedFile.name : wb.choosePdf}</span>
-                </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (!f) return;
+                setStagedFile(f);
+              }}
+            />
 
-                <select
-                  value={dstLang}
-                  onChange={(e) => setDstLang(e.target.value)}
-                  className="h-8 rounded-full border border-black/12 bg-white px-2.5 text-[12px] font-medium"
-                >
-                  {WORKBENCH_TARGET_LANGS.map(([code, name]) => (
-                    <option key={code} value={code}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={preset}
-                  onChange={(e) => setPreset(e.target.value)}
-                  className="h-8 rounded-full border border-black/12 bg-white px-2.5 text-[12px] font-medium"
-                >
-                  {Object.entries(messages.presets).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-
-                <input
-                  value={pagesSpec}
-                  onChange={(e) => setPagesSpec(e.target.value)}
-                  placeholder={wb.pagesPlaceholder}
-                  className="h-8 w-24 rounded-full border border-black/12 bg-white px-2.5 text-[12px]"
-                />
-
-                <button
-                  type="button"
-                  disabled={!pickedFile || running}
-                  onClick={() => pickedFile && void startJob(pickedFile)}
-                  className="h-8 cursor-pointer rounded-full bg-[#0071e3] px-3.5 text-[12px] font-semibold text-white transition hover:bg-[#0077ed] disabled:opacity-45"
-                >
-                  {wb.startBtn}
-                </button>
-
-                {jobId && !running && (
-                  <button
-                    type="button"
-                    onClick={() => void switchLanguageReuseBase()}
-                    className="h-8 cursor-pointer rounded-full border border-black/12 bg-white px-3 text-[12px] font-medium hover:bg-[#f5f5f7]"
-                  >
-                    {wb.switchLangBtn}
-                  </button>
-                )}
-
-                <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                  <div className="inline-flex items-center rounded-full border border-black/10 bg-[#f5f5f7] p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-white"
-                    >
-                      <ZoomOut className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => computeFitZoom(pagesMeta)}
-                      title={copy.fitZoom}
-                      className="cursor-pointer rounded-full px-1.5 text-[11px] font-semibold tabular-nums hover:bg-white"
-                    >
-                      {Math.round(zoom * 100)}%
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-white"
-                    >
-                      <ZoomIn className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  {reviewItems.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setReviewDrawerOpen(true)}
-                      className="h-8 cursor-pointer rounded-full border border-amber-500/35 bg-amber-50 px-3 text-[12px] font-semibold text-amber-800 hover:bg-amber-100"
-                    >
-                      {wb.reviewPrefix}
-                      {pendingReviewCount}
-                    </button>
-                  )}
-
-                  <select
-                    value={exportMode}
-                    onChange={(e) => setExportMode(e.target.value as "mono" | "dual_side" | "dual_alt")}
-                    className="h-8 rounded-full border border-black/12 bg-white px-2.5 text-[12px]"
-                  >
-                    <option value="mono">{wb.exportModes.mono}</option>
-                    <option value="dual_side">{wb.exportModes.dual_side}</option>
-                    <option value="dual_alt">{wb.exportModes.dual_alt}</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    disabled={!jobId || running}
-                    onClick={requestExport}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[#1d1d1f] px-3.5 text-[12px] font-semibold text-white hover:bg-black disabled:opacity-40"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    {wb.exportPdf}
-                  </button>
-                </div>
-              </div>
-
-              {/* Status Strip + Toggles */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] bg-[#fafafa]/90 px-4 py-1 text-[11.5px] text-[#6e6e73]">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      statusTone === "live"
-                        ? "animate-pulse bg-[#0071e3]"
-                        : statusTone === "done"
-                          ? "bg-[#28cd41]"
-                          : statusTone === "err"
-                            ? "bg-red-500"
-                            : "bg-[#c7c7cc]"
-                    }`}
-                  />
-                  <span className={statusTone === "err" ? "font-semibold text-red-600" : ""}>{statusText}</span>
-                  {!user && <span className="hidden rounded-full bg-[#0071e3]/10 px-2 py-0.5 text-[10.5px] font-semibold text-[#0071e3] xl:inline">{wb.guestFreeBanner}</span>}
-                </div>
-                <div className="flex items-center gap-3">
-                  <label className="inline-flex cursor-pointer items-center gap-1">
-                    <input type="checkbox" checked={showBoxes} onChange={(e) => setShowBoxes(e.target.checked)} className="accent-[#0071e3]" />
-                    {wb.showBoxes}
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1">
-                    <input type="checkbox" checked={translateImages} onChange={(e) => setTranslateImages(e.target.checked)} className="accent-[#0071e3]" />
-                    {wb.translateImages}
-                  </label>
-                </div>
-              </div>
-            </header>
+            <WorkbenchToolbar
+              locale={locale}
+              messages={messages}
+              filename={pickedFile?.name || null}
+              jobId={jobId}
+              running={running}
+              dstLang={dstLang}
+              activeJobLang={activeJobLang}
+              preset={preset}
+              zoom={zoom}
+              showBoxes={showBoxes}
+              translateImages={translateImages}
+              pendingReviewCount={reviewItems.length > 0 ? pendingReviewCount : 0}
+              statusText={statusText}
+              statusTone={statusTone}
+              fitZoomLabel={copy.fitZoom}
+              onPickPdf={() => fileInputRef.current?.click()}
+              onChangeDstLang={setDstLang}
+              onSwitchLanguage={(lang) => void switchLanguageReuseBase(lang)}
+              onChangePreset={setPreset}
+              onToggleShowBoxes={setShowBoxes}
+              onToggleTranslateImages={setTranslateImages}
+              onZoomDelta={(d) => setZoom((z) => Math.max(0.5, Math.min(2.0, Number((z + d).toFixed(2)))))}
+              onFitZoom={() => computeFitZoom(pagesMeta)}
+              onOpenReview={() => setReviewDrawerOpen(true)}
+              onOpenUnlock={() => {
+                if (!user) {
+                  pendingAuthActionRef.current = () => setUnlockModalOpen(true);
+                  setAuthModal({ open: true, reason: "unlock" });
+                } else {
+                  setUnlockModalOpen(true);
+                }
+              }}
+              onExport={(mode) => requestExport(mode)}
+            />
 
             {(() => {
               const srcBase = (irDoc?.doc_meta?.source_lang || "").split("-")[0].toLowerCase();
@@ -1088,7 +969,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                 e.preventDefault();
                 setDragOverWorkspace(false);
                 const f = e.dataTransfer.files?.[0];
-                if (f && f.name.toLowerCase().endsWith(".pdf")) void startJob(f);
+                if (f && f.name.toLowerCase().endsWith(".pdf")) setStagedFile(f);
               }}
               className="relative grid min-h-0 flex-1 grid-cols-1 grid-rows-2 divide-y divide-black/[0.08] md:grid-cols-2 md:grid-rows-1 md:divide-x md:divide-y-0"
             >
@@ -1115,7 +996,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                       onDrop={(e) => {
                         e.preventDefault();
                         const f = e.dataTransfer.files?.[0];
-                        if (f && f.name.toLowerCase().endsWith(".pdf")) void startJob(f);
+                        if (f && f.name.toLowerCase().endsWith(".pdf")) setStagedFile(f);
                       }}
                       className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-black/10 bg-white/70 p-8 text-center"
                     >
@@ -1124,10 +1005,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                       <p className="mt-1 max-w-sm text-[12.5px] text-[#6e6e73]">{wb.dropSub}</p>
                       <button
                         type="button"
-                        onClick={() => {
-                          autoStartOnPickRef.current = true;
-                          fileInputRef.current?.click();
-                        }}
+                        onClick={() => fileInputRef.current?.click()}
                         className="mt-4 h-9 cursor-pointer rounded-full bg-[#0071e3] px-5 text-[12.5px] font-semibold text-white hover:bg-[#0077ed]"
                       >
                         {wb.choosePdf}
@@ -1344,6 +1222,23 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
           });
         }}
         onRetranslatePage={(pIdx) => void retranslatePage(pIdx)}
+      />
+
+      <UploadStageModal
+        file={stagedFile}
+        locale={locale}
+        messages={messages}
+        initialDstLang={dstLang}
+        initialPreset={preset}
+        initialTranslateImages={translateImages}
+        onCancel={() => setStagedFile(null)}
+        onConfirm={({ file, dstLang: chosenLang, preset: chosenPreset, translateImages: chosenImg }) => {
+          setStagedFile(null);
+          setDstLang(chosenLang);
+          setPreset(chosenPreset);
+          setTranslateImages(chosenImg);
+          void startJob(file, { dstLang: chosenLang, preset: chosenPreset, translateImages: chosenImg });
+        }}
       />
 
       {jobId && (
