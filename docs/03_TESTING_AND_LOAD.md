@@ -58,6 +58,8 @@ fidelpdf qa sample.pdf --langs zh --provider mock --strict
 | **8. `SIGTERM` 优雅缩容与跨机接管** | 向正在跑任务的 Worker A 发 `SIGTERM`（或 `SIGKILL` 模拟宕机），同时保留 Worker B 在线 | `SIGTERM` 后 Worker A 置 `draining` 完成当前页释放退出；`SIGKILL` 90s 租约到期后由 Worker B 按页断点接管跑通，**0 重复扣点**、已译页不重调 LLM |
 | **9. 网络分区脑裂与 Fencing 护栏** | ① 并发重复提交同文档同类任务；② 模拟 Worker A(`token=1`) 失联超 90s 后 Worker B(`token=2`) 接管并提交 `active_run_token=2`，再放行 Worker A 延迟写库与写 `runs/1/`；③ 另测 JWT 过期静默刷新与 `token_version` 吊销 | ① `uniq_active_task_per_job` 拦下重复入队；② Worker A 触发本地 80s 看门狗自停，强制复活写 DB 返回 0 行抛 `LeaseLostError`，`active_run_token` 仍为 `2` 零文件覆盖；③ 旧 Refresh Token 吊销后必返 `401` |
 | **10. SSE `LISTEN` 强杀断链自愈（必测）** | 保持 2 条活跃 SSE 流期间，在 PG 执行 `SELECT pg_terminate_backend(pid)` 强杀 `api` 唯一 `LISTEN` 连接，同时 Worker 连续写入 5 条 `job_events` | `PostgresEventBus` `≤ 2s` 自动重连并广播 `_CATCHUP` 哨兵；两条在线 SSE 自动从 `job_events` 补齐断链期间全部 5 条事件，**0 丢消息、0 重复、0 乱序** |
+| **11. 部署开关与接口契约测试** | ① `FIDELPDF_DEPLOY_MODE=cluster` 下故意缺省 `S3_BUCKET` 或 `FIDELPDF_VISION_ENDPOINT` 启动；② 对 `LocalStorage`/`S3Storage(MinIO)`、`LocalVision`/`HttpVision(vision-svc)` 跑参数化契约测试 | ① 缺失必填项启动期 `fail-fast` 拒启；② 同一接口的不同实现行为 100% 等价，`vision-svc` 超时能按退避重试不崩溃 |
+| **12. 多 API 游客限流与恶意文件拦截** | ① 同一 `guest_id` / `client_ip_hash` 跨 2 个 `api` 进程 24h 内发起 4 次免费预览；② 上传 `> 100MB`、`> 300页` 或伪造后缀畸形 PDF | ① 第 4 次必返 `HTTP 429`（PG 共享计数一致）；② 恶意/超限文件在入口秒拒 `400/413`，**绝不进入 `task_queue`** |
 
 ---
 
@@ -65,13 +67,13 @@ fidelpdf qa sample.pdf --langs zh --provider mock --strict
 
 > **压测原则**：压测阶段使用**可控延迟 Mock LLM Provider**（模拟 `800ms～2000ms` 网络 RTT，避免烧真实 LLM 费用且可精准复现长连接排队），但 **PDF 解析、RapidOCR、PP-DocLayoutV3、PDFium 渲染、PostgreSQL 队列与扣点全走真实链路**！
 
-### 4.1 四组核心压测场景与生产 SLA 门槛（基线环境：4 vCPU / 8 GB Docker Compose）
+### 4.1 五组核心压测场景与生产 SLA 门槛（基线环境：4 vCPU / 8 GB Docker Compose）
 
 | 场景编号 | 压测负载模型 | 核心观测指标 | 上线强制 SLA 门槛 |
 | :---: | :--- | :--- | :--- |
 | **S1：快启并发峰值** | 20 个并发虚拟用户，持续 5 分钟上传 5～15 页矢量 PDF，建立 SSE 监听前 3 页就绪 | `POST /jobs` 延迟、SSE 首事件延迟、前 3 页就绪时间、HTTP 错误率 | `POST /jobs` P95 `< 300ms`<br>SSE 首事件 P95 `< 500ms`<br>前 3 页就绪 P95 `< 8s`<br>5xx 错误率 `= 0%` |
-| **S2：快慢车道抗阻塞**（关键） | 先打入 **4 个 60 页扫描件**把 `worker-heavy` 跑满，同时并发进 **10 个新访客**上传 5 页文档 | `worker-fast` 是否被重扫描件拖垮、`api` 容器内存与响应延迟 | 新访客前 3 页就绪 P95 `< 10s`<br>`api` 容器 RSS `< 400 MB`<br>零 OOM Kill、零 SSE 断流 |
-| **S3：活画布高频微调** | 30 个并发用户对已解析任务持续发 `PATCH /ir` + `GET /pages/{p}/image` 渲染请求 | 单页重排写入 P95、PNG 缓存命中率、PDFium 锁竞争延迟 | `PATCH /ir` P95 `< 200ms`<br>缓存命中渲染 `< 50ms`<br>无接口超时（`> 3s` 为 `0`） |
+| **S2：快慢车道抗阻塞**（关键） | 先打入 **4 个 60 页扫描件**把 `worker-heavy` 与 `vision-svc` 跑满，同时并发进 **10 个新访客**上传 5 页文档（含扫描件） | `worker-fast` 是否被重扫描件拖垮、`vision-svc` `priority=high` 插队延迟、各容器内存 | 新访客前 3 页就绪 P95 `< 10s`<br>`vision-svc` 高优插队排队 `< 3s`、RSS `< 1.5 GB`<br>`api` RSS `< 400 MB`、零 OOM/断流 |
+| **S3：活画布高频微调** | 30 个并发用户对已解析任务持续发 `PATCH /ir` + `GET /pages/{p}/image` | `PATCH /ir` 乐观锁写入 P95、Worker 预渲染 PNG 缓存命中率、`api` 实时 `PDFIUM_LOCK` 触发率 | `PATCH /ir` P95 `< 150ms`<br>预渲染 PNG 缓存命中 `> 95%`（`< 50ms`）<br>`api` 热路径近似零触发 `PDFIUM_LOCK` |
 | **S4：2 小时混合浸泡** | 持续 2 小时按真实漏斗配比跑（上传 60% / 画布微调 25% / 解锁导出 10% / 删除粉碎 5%） | PG 连接池使用率、Worker RSS 曲线、磁盘临时空间回收 | PG 活跃连接无泄漏；Worker 经 `max_tasks_per_child=25` 回收呈锯齿稳态不爬坡；无孤儿 `.tmp` 文件 |
 | **S5：多机 Worker 弹性扩容与宕机压测** | 1 台控制面 + 2 台独立 Worker 机（接 MinIO/R2）跑 40 并发上传；运行中动态加第 3 台 Worker 机并强杀其中 1 台 | 横向吞吐线性度、跨机 SSE 推送延迟（单连接 `LISTEN`）、宕机任务接管耗时 | 吞吐随 Worker 核数近似线性提升（≥ 1.7×/双倍机）；500 并发 SSE 下 `api` 仅占 2 条 PG `LISTEN` 连接；宕机任务 **≤ 90s** 内由存活机断点接管零丢单零脑裂覆盖 |
 
@@ -102,6 +104,6 @@ fidelpdf qa sample.pdf --langs zh --provider mock --strict
 
 | 触发时机 | 自动执行门禁 | 预计耗时 |
 | :--- | :--- | :---: |
-| **每次 Push / PR** | ① 引擎 `L1`（`pytest -q`）<br>② 商业后端 `L3`（临时 PG 容器跑账本与并发单测）<br>③ 前端 `npm run typecheck && npm run build` | ~3～5 分钟 |
-| **合并主干 / 发版 Tag** | 追加 `L2 Golden 28 样卷门禁` + `L5 Playwright E2E` | ~8～12 分钟 |
+| **每次 Push / PR** | ① 引擎 `L1`（`pytest -q`）<br>② 商业后端 `L3`（临时 PG 容器跑 12 组账本/并发/契约单测）<br>③ 前端 `npm run typecheck && npm run build` | ~3～5 分钟 |
+| **合并主干 / 发版前** | ① GitHub Actions 跑 `L5 Playwright E2E`；<br>② **本地或自托管 Runner（拉私有语料缓存）强跑 `L2 Golden 28 样卷门禁`**，不把大体积业务样卷硬塞进云端公共构建缓存 | ~8～12 分钟 |
 | **大改并发/部署架构前** | 手动触发 `L4 Locust 压测`（在独立压测 VPS 执行，记录基线） | 5～15 分钟（浸泡 2h） |
