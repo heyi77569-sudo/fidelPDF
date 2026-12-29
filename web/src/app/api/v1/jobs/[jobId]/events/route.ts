@@ -13,13 +13,21 @@ export async function GET(
   const search = request.nextUrl.search || "";
   const upstreamUrl = `${API_ORIGIN}/api/v1/jobs/${encodeURIComponent(jobId)}/events${search}`;
 
+  const forwardHeaders: Record<string, string> = {
+    Accept: "text/event-stream",
+    "Accept-Encoding": "identity",
+    "Cache-Control": "no-cache",
+  };
+  const cookie = request.headers.get("cookie");
+  if (cookie) forwardHeaders.Cookie = cookie;
+  const auth = request.headers.get("authorization");
+  if (auth) forwardHeaders.Authorization = auth;
+  const lastEventId = request.headers.get("last-event-id");
+  if (lastEventId) forwardHeaders["Last-Event-ID"] = lastEventId;
+
   const upstream = await fetch(upstreamUrl, {
     method: "GET",
-    headers: {
-      Accept: "text/event-stream",
-      "Accept-Encoding": "identity",
-      "Cache-Control": "no-cache",
-    },
+    headers: forwardHeaders,
     cache: "no-store",
     signal: request.signal,
   });

@@ -57,6 +57,8 @@ class WorkerRunner:
         storage: StorageBackend,
         event_bus: Optional[EventBus] = None,
         task_handler: Optional[TaskHandler] = None,
+        workspace_root: Optional[Path] = None,
+        session_factory: Optional[Any] = None,
         max_async_jobs: int = 12,
         cpu_procs: int = 2,
         max_tasks_per_child: int = 25,
@@ -73,6 +75,8 @@ class WorkerRunner:
         self._storage = storage
         self._event_bus = event_bus
         self._custom_handler = task_handler
+        self._workspace_root = workspace_root
+        self._session_factory = session_factory
         self._max_async_jobs = max(1, int(max_async_jobs))
         self._cpu_procs = max(1, int(cpu_procs))
         self._max_tasks_per_child = max(1, int(max_tasks_per_child))
@@ -112,33 +116,118 @@ class WorkerRunner:
             )
 
     async def _default_task_handler(self, task: ClaimedTask, pool: ProcessPoolExecutor) -> str:
-        """Default production handler: downloads upload.pdf -> runs minimal core engine -> uploads runs/{token}/."""
+        """Runs untouched minimal core translation engine + emits live SSE events via PostgresEventBus."""
+        from sqlalchemy import text as sql_text
+
+        from fidelpdf.fast_start import inspect_source_pages_meta, run_fast_start_job_async
+        from fidelpdf.ir.workspace import JobWorkspace
+        from fidelpdf.passes.pass0_gatekeeper import run_pass0_gatekeeper
+        from fidelpdf.pipeline import FidelPDFEngine, build_provider
+        from fidelpdf.platform.pricing import compute_page_credit_cost
+
+        _ = pool
         ws_rel = str(task.payload.get("workspace_relpath") or f"job_{task.job_id.hex}")
-        src_key = f"{ws_rel}/upload.pdf"
+        dst_lang = str(task.payload.get("dst_lang") or "zh")
+        src_lang = str(task.payload.get("src_lang") or "auto")
+        preset = str(task.payload.get("preset") or "general")
+        translate_images = bool(task.payload.get("translate_images", False))
+
+        ws_dir = (self._workspace_root / ws_rel) if self._workspace_root else Path(tempfile.mkdtemp(prefix="fidel_"))
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        local_pdf = ws_dir / "upload.pdf"
+        if not local_pdf.is_file():
+            await self._storage.download_file(f"{ws_rel}/upload.pdf", local_pdf)
+
+        ws = JobWorkspace(ws_dir)
+        doc_preflight, outlines, page_count = await asyncio.to_thread(run_pass0_gatekeeper, local_pdf, ws)
+        _, skeleton_pages = await asyncio.to_thread(inspect_source_pages_meta, ws.source_ref_path)
+
+        pages_spec: Optional[str] = None
+        if task.task_type == "preview_3p" and page_count > 3:
+            pages_spec = "1-3"
+        elif isinstance(task.payload.get("pages"), list) and task.payload["pages"]:
+            pages_spec = ",".join(str(int(p) + 1) for p in task.payload["pages"])
+
         loop = asyncio.get_running_loop()
+        pending_events: list[asyncio.Future[Any]] = []
 
-        with tempfile.TemporaryDirectory(prefix=f"fidel_{task.job_id.hex[:8]}_") as tmp_str:
-            local_pdf = Path(tmp_str) / "upload.pdf"
-            await self._storage.download_file(src_key, local_pdf)
-            res = await loop.run_in_executor(pool, _default_cpu_preview_sync, str(local_pdf), 3)
+        def _on_event(ev_name: str, ev_data: dict[str, Any]) -> None:
+            if self._event_bus is None:
+                return
+            try:
+                fut = asyncio.run_coroutine_threadsafe(
+                    self._event_bus.publish(task.job_id, ev_name, ev_data), loop
+                )
+                pending_events.append(fut)
+            except Exception:
+                pass
 
-            for p_idx, (clean_png, wm_png) in res["previews"].items():
-                await self._storage.put_bytes(
-                    run_artifact_key(ws_rel, task.fence_token, f"page_{p_idx}_clean.png"),
-                    clean_png,
-                    content_type="image/png",
-                )
-                await self._storage.put_bytes(
-                    run_artifact_key(ws_rel, task.fence_token, f"page_{p_idx}_wm.png"),
-                    wm_png,
-                    content_type="image/png",
-                )
-                if self._event_bus is not None:
-                    await self._event_bus.publish(
-                        task.job_id,
-                        "page_preview_ready",
-                        {"page_index": p_idx, "fence_token": task.fence_token},
+        try:
+            provider = build_provider(provider_name="openai", target_lang=dst_lang)
+        except Exception:
+            logger.warning("No LLM API key in env; falling back to mock provider for job %s", task.job_id)
+            provider = build_provider(provider_name="mock", target_lang=dst_lang)
+
+        engine = FidelPDFEngine()
+        ir_doc = await run_fast_start_job_async(
+            engine,
+            ws,
+            job_id=str(task.job_id),
+            src_lang=src_lang,
+            dst_lang=dst_lang,
+            preset=preset,
+            pages_spec=pages_spec,
+            provider=provider,
+            doc_preflight=doc_preflight,
+            outlines=outlines,
+            skeleton_pages=skeleton_pages,
+            translate_images=translate_images,
+            reused_base=ws.base_ir_path.is_file() and ws.shared_clean_base_path.is_file(),
+            fast_first_pages=3,
+            on_event=_on_event,
+        )
+
+        if self._session_factory is not None:
+            total_est = 0
+            async with self._session_factory() as sess:
+                async with sess.begin():
+                    for p in ir_doc.pages:
+                        ch = str(p.preflight.route_channel)
+                        has_tx = any(not b.locked for b in p.blocks)
+                        cost = compute_page_credit_cost(
+                            ch, has_translatable_blocks=has_tx, translate_images=translate_images
+                        )
+                        total_est += cost
+                        await sess.execute(
+                            sql_text(
+                                """
+                                INSERT INTO job_pages (job_id, page_index, route_channel, credit_cost, status)
+                                VALUES (:jid, :pidx, :ch, :cost, 'translated')
+                                ON CONFLICT (job_id, page_index) DO UPDATE SET
+                                    route_channel = EXCLUDED.route_channel,
+                                    credit_cost = EXCLUDED.credit_cost,
+                                    status = 'translated',
+                                    updated_at = now()
+                                """
+                            ),
+                            {"jid": task.job_id, "pidx": int(p.page_index), "ch": ch, "cost": cost},
+                        )
+                    await sess.execute(
+                        sql_text("UPDATE jobs SET page_count = :pc, estimated_credits = :ec, updated_at = now() WHERE id = :jid"),
+                        {"jid": task.job_id, "pc": len(ir_doc.pages), "ec": total_est},
                     )
+
+        for fut in pending_events:
+            try:
+                await asyncio.wrap_future(fut)
+            except Exception:
+                pass
+        if self._event_bus is not None:
+            await self._event_bus.publish(
+                task.job_id,
+                "job_completed",
+                {"job_id": str(task.job_id), "dst_lang": dst_lang, "page_count": len(ir_doc.pages)},
+            )
         return "preview_ready" if task.task_type == "preview_3p" else "ready"
 
     async def _execute_claimed_task(self, task: ClaimedTask) -> None:
@@ -185,6 +274,11 @@ class WorkerRunner:
                 raise
         except Exception as exc:
             logger.exception("Task %s failed: %s", task.id, exc)
+            if self._event_bus is not None:
+                try:
+                    await self._event_bus.publish(task.job_id, "error", {"message": str(exc)[:500]})
+                except Exception:
+                    pass
             try:
                 await self._queue.nack(task, error=str(exc), requeue_delay_seconds=5, count_attempt=True)
             except LeaseLostError:

@@ -24,13 +24,13 @@ test("Option B pricing SKUs and deficit auto-highlight thresholds match SSOT", (
     [
       ["pack_starter_15", 15, 499],
       ["pack_pro_80", 80, 1499],
-      ["pack_volume_350", 350, 4900],
+      ["pack_studio_350", 350, 4900],
     ]
   );
   assert.equal(recommendSkuForDeficit(15, 0), "pack_starter_15");
   assert.equal(recommendSkuForDeficit(16, 0), "pack_pro_80");
   assert.equal(recommendSkuForDeficit(80, 0), "pack_pro_80");
-  assert.equal(recommendSkuForDeficit(81, 0), "pack_volume_350");
+  assert.equal(recommendSkuForDeficit(81, 0), "pack_studio_350");
   assert.equal(recommendSkuForDeficit(25, 15), "pack_starter_15");
 });
 

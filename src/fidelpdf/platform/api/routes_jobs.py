@@ -8,13 +8,14 @@ import json
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sse_starlette.sse import EventSourceResponse
 
-from fidelpdf.pipeline import parse_page_range
+from fidelpdf.ir.workspace import JobWorkspace
+from fidelpdf.pipeline import FidelPDFEngine, parse_page_range
 from fidelpdf.platform.adapters.storage import run_artifact_key
 from fidelpdf.platform.api.deps import (
     GUEST_COOKIE,
@@ -27,10 +28,12 @@ from fidelpdf.platform.api.deps import (
 from fidelpdf.platform.ids import new_uuid7
 from fidelpdf.platform.pricing import recommend_sku_for_deficit
 from fidelpdf.platform.protocols import AuthTokenClaims, InsufficientCreditsError, PlatformError
+from fidelpdf.platform.services.preview_render import preinspect_local_pdf, render_live_page_png
 from fidelpdf.platform.services.watermark import stamp_preview_watermark
 from fidelpdf.platform.worker.shredder import shred_job_artifacts
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
+_EXPORT_ENGINE = FidelPDFEngine()
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB hard cap (01_PRODUCT_DESIGN.md §2.3)
 
@@ -40,7 +43,9 @@ class UnlockRequest(BaseModel):
 
 
 class ExportRequest(BaseModel):
+    lang: Optional[str] = None
     mode: str = "mono"
+    slice_only: bool = False
 
 
 def _parse_job_uuid(job_id: str) -> uuid.UUID:
@@ -112,7 +117,16 @@ async def list_jobs(request: Request) -> dict[str, Any]:
                     {"gid": guest_id},
                 )
             ).mappings().all()
-    return {"jobs": [dict(r) for r in rows]}
+    jobs_out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["job_id"] = str(item["id"])
+        item["src_lang"] = item.get("src_lang") or "auto"
+        item["langs"] = [str(item["dst_lang"])] if item.get("dst_lang") else []
+        created = item.get("created_at")
+        item["updated_at"] = created.timestamp() if hasattr(created, "timestamp") else 0.0
+        jobs_out.append(item)
+    return {"jobs": jobs_out}
 
 
 @router.post("")
@@ -177,6 +191,18 @@ async def create_job(
     ws_rel = f"job_{job_id.hex}"
     await container.storage.put_bytes(f"{ws_rel}/upload.pdf", raw, content_type="application/pdf")
 
+    ws_dir = container.settings.workspace_root / ws_rel
+    pages_meta = (
+        await asyncio.to_thread(
+            preinspect_local_pdf, ws_dir, dst_lang=dst_lang, src_lang=src_lang, preset=preset
+        )
+        if ws_dir.is_dir()
+        else []
+    )
+    page_count = len(pages_meta)
+    default_cost = 2 if translate_images else 1
+    est_credits = page_count * default_cost
+
     async with container.db.session() as sess:
         async with sess.begin():
             await sess.execute(
@@ -184,9 +210,9 @@ async def create_job(
                     """
                     INSERT INTO jobs
                         (id, owner_user_id, guest_id, client_ip_hash, source_slug, filename,
-                         file_sha256, file_size_bytes, src_lang, dst_lang, preset,
+                         file_sha256, file_size_bytes, page_count, estimated_credits, src_lang, dst_lang, preset,
                          translate_images, workspace_relpath)
-                    VALUES (:id, :uid, :gid, :iph, :slug, :fn, :sha, :sz, :src, :dst, :pr, :timg, :ws)
+                    VALUES (:id, :uid, :gid, :iph, :slug, :fn, :sha, :sz, :pc, :ec, :src, :dst, :pr, :timg, :ws)
                     """
                 ),
                 {
@@ -198,6 +224,8 @@ async def create_job(
                     "fn": (file.filename or "upload.pdf")[:255],
                     "sha": file_sha,
                     "sz": len(raw),
+                    "pc": page_count,
+                    "ec": est_credits,
                     "src": src_lang,
                     "dst": dst_lang,
                     "pr": preset,
@@ -205,6 +233,22 @@ async def create_job(
                     "ws": ws_rel,
                 },
             )
+            for m in pages_meta:
+                await sess.execute(
+                    text(
+                        """
+                        INSERT INTO job_pages (job_id, page_index, route_channel, credit_cost, unlocked)
+                        VALUES (:jid, :pidx, :ch, :cost, FALSE)
+                        ON CONFLICT (job_id, page_index) DO NOTHING
+                        """
+                    ),
+                    {
+                        "jid": job_id,
+                        "pidx": int(m["page_index"]),
+                        "ch": "ocr_inpainted" if translate_images else "native_vector",
+                        "cost": default_cost,
+                    },
+                )
 
     task_id = await container.queue.enqueue(
         queue_name="fast_preview",
@@ -212,9 +256,24 @@ async def create_job(
         task_type="preview_3p",
         required_capability="cpu_fast",
         priority=100,
-        payload={"workspace_relpath": ws_rel, "dst_lang": dst_lang, "translate_images": bool(translate_images)},
+        payload={
+            "workspace_relpath": ws_rel,
+            "dst_lang": dst_lang,
+            "src_lang": src_lang,
+            "preset": preset,
+            "translate_images": bool(translate_images),
+        },
     )
-    return {"job_id": str(job_id), "task_id": task_id, "status": "queued", "deduplicated": False}
+    return {
+        "job_id": str(job_id),
+        "task_id": task_id,
+        "status": "queued",
+        "deduplicated": False,
+        "page_count": page_count,
+        "pages_meta": pages_meta,
+        "fast_start": page_count > 3,
+        "reused_base": False,
+    }
 
 
 @router.post("/{job_id}/unlock")
@@ -287,13 +346,29 @@ async def unlock_job(
 
 
 @router.get("/{job_id}/pages/{page_index}/image")
-async def get_page_preview_image(job_id: str, page_index: int, request: Request) -> Response:
-    """Locked pages ALWAYS return watermarked PNG (anti-abuse); unlocked pages return clean PNG."""
+async def get_page_preview_image(
+    job_id: str,
+    page_index: int,
+    request: Request,
+    variant: str = Query("translated"),
+    lang: Optional[str] = Query(None),
+    scale: float = Query(1.5, ge=0.5, le=3.0),
+) -> Response:
+    """Source images return clean; translated locked pages ALWAYS stamp watermark (anti-abuse)."""
     jid = _parse_job_uuid(job_id)
     job = await _load_owned_job(request, jid)
     if job["purged_at"] is not None:
         raise PlatformError("Document purged", status_code=410)
     container = get_container(request)
+    ws_rel = str(job["workspace_relpath"])
+    ws_dir = container.settings.workspace_root / ws_rel
+
+    if variant in ("source", "base") and ws_dir.is_dir():
+        raw_png = await asyncio.to_thread(
+            render_live_page_png, ws_dir, page_index=page_index, variant=variant, lang=lang, scale=scale
+        )
+        if raw_png is not None:
+            return Response(content=raw_png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     async with container.db.session() as sess:
         unlocked = bool(
@@ -306,10 +381,27 @@ async def get_page_preview_image(job_id: str, page_index: int, request: Request)
             or False
         )
 
+    active_lang = lang or str(job.get("dst_lang") or "zh")
+    if ws_dir.is_dir() and JobWorkspace(ws_dir).lang_ir_path(active_lang).is_file():
+        live_png = await asyncio.to_thread(
+            render_live_page_png,
+            ws_dir,
+            page_index=page_index,
+            variant="translated",
+            lang=active_lang,
+            scale=scale,
+        )
+        if live_png is not None:
+            data = live_png if unlocked else stamp_preview_watermark(live_png)
+            return Response(
+                content=data,
+                media_type="image/png",
+                headers={"X-FidelPDF-Watermarked": "0" if unlocked else "1", "Cache-Control": "no-store"},
+            )
+
     run_tok = max(1, int(job["active_run_token"] or 1))
-    ws_rel = str(job["workspace_relpath"])
-    variant = "clean" if unlocked else "wm"
-    key = run_artifact_key(ws_rel, run_tok, f"page_{page_index}_{variant}.png")
+    art_variant = "clean" if unlocked else "wm"
+    key = run_artifact_key(ws_rel, run_tok, f"page_{page_index}_{art_variant}.png")
 
     if container.settings.uses_presigned_urls and await container.storage.exists(key):
         url = await container.storage.presign_get(key, expires_seconds=300)
@@ -320,15 +412,28 @@ async def get_page_preview_image(job_id: str, page_index: int, request: Request)
         data = await container.storage.get_bytes(key)
     else:
         clean_key = run_artifact_key(ws_rel, run_tok, f"page_{page_index}_clean.png")
-        if not await container.storage.exists(clean_key):
+        if await container.storage.exists(clean_key):
+            clean_bytes = await container.storage.get_bytes(clean_key)
+            data = clean_bytes if unlocked else stamp_preview_watermark(clean_bytes)
+        elif ws_dir.is_dir():
+            live_png = await asyncio.to_thread(
+                render_live_page_png,
+                ws_dir,
+                page_index=page_index,
+                variant="translated",
+                lang=lang or str(job.get("dst_lang") or "zh"),
+                scale=scale,
+            )
+            if live_png is None:
+                raise PlatformError("Preview image not ready", status_code=404)
+            data = live_png if unlocked else stamp_preview_watermark(live_png)
+        else:
             raise PlatformError("Preview image not ready", status_code=404)
-        clean_bytes = await container.storage.get_bytes(clean_key)
-        data = clean_bytes if unlocked else stamp_preview_watermark(clean_bytes)
 
     return Response(
         content=data,
         media_type="image/png",
-        headers={"X-FidelPDF-Watermarked": "0" if unlocked else "1", "Cache-Control": "private, max-age=60"},
+        headers={"X-FidelPDF-Watermarked": "0" if unlocked else "1", "Cache-Control": "no-store"},
     )
 
 
@@ -364,7 +469,27 @@ async def export_job(
         priority=50,
         payload={"mode": body.mode, "pages": [int(p) for p in unlocked_rows]},
     )
-    return {"ok": True, "task_id": task_id, "mode": body.mode, "exported_pages": [int(p) for p in unlocked_rows]}
+    out: dict[str, Any] = {
+        "ok": True,
+        "task_id": task_id,
+        "mode": body.mode,
+        "exported_pages": [int(p) for p in unlocked_rows],
+    }
+    target_lang = body.lang or str(job.get("dst_lang") or "zh")
+    ws_dir = container.settings.workspace_root / str(job["workspace_relpath"])
+    if ws_dir.is_dir() and JobWorkspace(ws_dir).lang_ir_path(target_lang).is_file():
+        fname = f"output_{target_lang}_{body.mode}.pdf"
+        await asyncio.to_thread(
+            _EXPORT_ENGINE.render,
+            ws_dir,
+            target_lang,
+            ws_dir / fname,
+            mode=body.mode,
+            slice_only=body.slice_only,
+        )
+        out["filename"] = fname
+        out["download_url"] = f"/api/v1/jobs/{jid}/downloads/{fname}"
+    return out
 
 
 @router.get("/{job_id}/events")
@@ -377,20 +502,32 @@ async def stream_job_events(job_id: str, request: Request) -> EventSourceRespons
 
     async def _gen():
         stream = container.event_bus.subscribe(jid, last_seq=last_seq)
+        next_task: Optional[asyncio.Task[Any]] = None
         try:
             while True:
                 if getattr(request.app.state, "draining", False):
                     yield {"retry": 1000, "event": "reconnect", "data": json.dumps({"reason": "rolling_upgrade"})}
                     return
-                try:
-                    ev = await asyncio.wait_for(stream.__anext__(), timeout=15.0)
-                except asyncio.TimeoutError:
+                if next_task is None:
+                    next_task = asyncio.create_task(stream.__anext__())
+                done, _ = await asyncio.wait({next_task}, timeout=15.0)
+                if not done:
                     yield {"comment": "ping"}
                     continue
+                task_done = next_task
+                next_task = None
+                try:
+                    ev = task_done.result()
                 except StopAsyncIteration:
                     return
                 yield {"id": str(ev.seq), "event": ev.event_type, "data": json.dumps(ev.payload, ensure_ascii=False)}
         finally:
+            if next_task is not None and not next_task.done():
+                next_task.cancel()
+                try:
+                    await next_task
+                except (asyncio.CancelledError, StopAsyncIteration):
+                    pass
             await stream.aclose()
 
     return EventSourceResponse(_gen())

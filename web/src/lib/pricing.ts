@@ -1,6 +1,6 @@
 import type { Locale } from "@/lib/i18n";
 
-export type CreditPackSku = "pack_starter_15" | "pack_pro_80" | "pack_volume_350";
+export type CreditPackSku = "pack_starter_15" | "pack_pro_80" | "pack_studio_350";
 
 export interface CreditPackSpec {
   sku: CreditPackSku;
@@ -52,7 +52,7 @@ export const CREDIT_PACKS: readonly CreditPackSpec[] = [
     },
   },
   {
-    sku: "pack_volume_350",
+    sku: "pack_studio_350",
     credits: 350,
     amountCents: 4900,
     priceDisplay: "$49",
@@ -84,7 +84,7 @@ export function recommendSkuForDeficit(requiredCredits: number, currentBalance: 
   const deficit = Math.max(0, Math.floor(requiredCredits) - Math.max(0, Math.floor(currentBalance)));
   if (deficit <= 15) return "pack_starter_15";
   if (deficit <= 80) return "pack_pro_80";
-  return "pack_volume_350";
+  return "pack_studio_350";
 }
 
 /** Transparent page pricing: blank=0, vector=1, scan/ocr or translate_images=2. */

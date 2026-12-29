@@ -6,7 +6,7 @@ test.describe("FidelPDF Commercial & Compliance E2E", () => {
     await expect(page.getByTestId("pricing-card-pack_starter_15")).toContainText("$4.99");
     await expect(page.getByTestId("pricing-card-pack_pro_80")).toContainText("$14.99");
     await expect(page.getByTestId("pricing-card-pack_pro_80")).toHaveAttribute("data-highlighted", "true");
-    await expect(page.getByTestId("pricing-card-pack_volume_350")).toContainText("$49");
+    await expect(page.getByTestId("pricing-card-pack_studio_350")).toContainText("$49");
   });
 
   test("Creem MoR compliance pages (/terms, /privacy, /refund) render full SSR content", async ({ page }) => {
