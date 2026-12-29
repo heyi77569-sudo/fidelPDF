@@ -139,8 +139,17 @@ class WorkerRunner:
             await self._storage.download_file(f"{ws_rel}/upload.pdf", local_pdf)
 
         ws = JobWorkspace(ws_dir)
-        doc_preflight, outlines, page_count = await asyncio.to_thread(run_pass0_gatekeeper, local_pdf, ws)
-        _, skeleton_pages = await asyncio.to_thread(inspect_source_pages_meta, ws.source_ref_path)
+        if ws.source_ref_path.is_file() and ws.base_ir_path.is_file():
+            # Reuse immutable source_ref.pdf prepared by API pre-inspection to avoid
+            # Windows file-lock collisions ([WinError 5]) with concurrent preview renders.
+            base_ir = await asyncio.to_thread(ws.load_base_ir)
+            doc_preflight = base_ir.doc_meta.preflight
+            outlines = list(base_ir.outlines or [])
+            _, skeleton_pages = await asyncio.to_thread(inspect_source_pages_meta, ws.source_ref_path)
+            page_count = len(skeleton_pages)
+        else:
+            doc_preflight, outlines, page_count = await asyncio.to_thread(run_pass0_gatekeeper, local_pdf, ws)
+            _, skeleton_pages = await asyncio.to_thread(inspect_source_pages_meta, ws.source_ref_path)
 
         pages_spec: Optional[str] = None
         if task.task_type == "preview_3p" and page_count > 3:

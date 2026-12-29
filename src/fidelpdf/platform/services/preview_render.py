@@ -26,7 +26,16 @@ def preinspect_local_pdf(
         return []
     ws = JobWorkspace(ws_dir)
     try:
-        doc_preflight, outlines, _ = run_pass0_gatekeeper(upload, ws)
+        if not ws.source_ref_path.is_file():
+            doc_preflight, outlines, _ = run_pass0_gatekeeper(upload, ws)
+        else:
+            base_existing = ws.load_base_ir() if ws.base_ir_path.is_file() else None
+            if base_existing is not None:
+                return [
+                    {"page_index": p.page_index, "width": p.width, "height": p.height, "page_type": p.preflight.page_type}
+                    for p in base_existing.pages
+                ]
+            doc_preflight, outlines, _ = run_pass0_gatekeeper(upload, ws)
         metas, skeleton_pages = inspect_source_pages_meta(ws.source_ref_path)
         if metas and not ws.base_ir_path.is_file():
             placeholder = build_placeholder_ir(
@@ -110,5 +119,6 @@ def render_live_page_png(
                     render_single_page_pdf(clean_base, page_ir.model_copy(deep=True), preview_pdf)
                 return render_page_png(preview_pdf, 0, scale, cache_dir)
 
-    fallback = ws.shared_clean_base_path if ws.shared_clean_base_path.is_file() else ws.source_ref_path
-    return render_page_png(fallback, page_index, scale, cache_dir) if fallback.is_file() else None
+    # While still translating (no lang IR yet), always fall back to immutable source_ref.pdf
+    # rather than shared_clean_base.pdf to avoid Windows overwrite locks during Pass 5.
+    return render_page_png(ws.source_ref_path, page_index, scale, cache_dir) if ws.source_ref_path.is_file() else None
