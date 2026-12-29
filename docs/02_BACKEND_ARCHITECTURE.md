@@ -86,7 +86,7 @@ erDiagram
     payment_orders ||--o| credit_ledger : "grants"
 ```
 
-### 核心建表 DDL（10 张生产表）
+### 核心建表 DDL（13 张生产表）
 
 ```sql
 -- 0. PG 16 兜底 RFC 9562 UUIDv7 生成函数（应用层优先生成传入，升级 PG 18+ 可直切内置 uuidv7()）
@@ -279,6 +279,8 @@ CREATE TABLE audit_logs (
     meta            JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_audit_time ON audit_logs(created_at DESC);
+CREATE INDEX idx_audit_action_target ON audit_logs(action, target_id);
 
 -- 10. 多机 Worker 节点存活与算力心跳表（支撑 /admin 监控与离线告警）
 CREATE TABLE worker_heartbeats (
@@ -291,6 +293,18 @@ CREATE TABLE worker_heartbeats (
     status          VARCHAR(16) NOT NULL DEFAULT 'online' CHECK (status IN ('online','draining','offline')),
     last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 11. SEO 场景动态覆写与发布表（方案 B：服务端 contentStore.ts 合并代码基线 + PG published 记录）
+CREATE TABLE seo_scenarios (
+    slug            VARCHAR(80) PRIMARY KEY,           -- 例：translate-legal-document
+    status          VARCHAR(16) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','published','archived')),
+    payload         JSONB NOT NULL,                    -- 与前端 ScenarioSpec 同构（含 4 语种文案/FAQ/样张路径）
+    version         INTEGER NOT NULL DEFAULT 1,
+    updated_by      UUID REFERENCES users(id),
+    published_at    TIMESTAMPTZ,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_seo_published ON seo_scenarios(status) WHERE status = 'published';
 ```
 
 ---
@@ -359,7 +373,7 @@ RETURNING t.*;   -- 返回的 t.attempts 即本次执行的唯一单调递增 fe
 | **认证与认领** | `POST /api/v1/auth/otp/send` · `POST /api/v1/auth/otp/verify` · `GET /api/v1/auth/google/callback` · `POST /api/v1/auth/refresh` · `GET /api/v1/auth/me` · `POST /api/v1/auth/logout` | Google OAuth + 邮箱 6 位验证码；无状态 Access JWT Cookie + Refresh 静默续签；登录自动认领同 `guest_id` 任务 |
 | **点数与支付** | `GET /api/v1/billing/summary` · `POST /api/v1/billing/checkout` · `POST /api/v1/webhooks/payment` | 查余额/流水、创建 **Creem** 收银台订单、Webhook 幂等入账 |
 | **任务商业改造** | `POST /api/v1/jobs`（入 `fast_preview` + 24h 同 `sha256` 查重）· `POST /api/v1/jobs/{id}/unlock`（支持 `page_range`）· `GET /api/v1/jobs/{id}/pages/{p}/image`（未解锁页强制水印）· `POST /api/v1/jobs/{id}/export`（仅导出 `unlocked=TRUE` 页，无解锁页返 `402`） | 补齐水印防白嫖、自选页码原子扣点、失败页自动退点与 `DELETE` 物理粉碎 |
-| **运维后台** | `GET/POST /api/v1/admin/orders` · `POST /api/v1/admin/users/{id}/credits` · `GET /api/v1/admin/funnel` | 仅 `role='admin'` 可调，全量写 `audit_logs` |
+| **运维后台** | `GET /api/v1/admin/funnel` · `GET/POST /api/v1/admin/orders`（补单/退款）· `GET /api/v1/admin/users` · `POST /api/v1/admin/users/{id}/credits` · `POST /api/v1/admin/users/{id}/revoke` · `GET /api/v1/admin/workers` · `POST /api/v1/admin/jobs/{id}/requeue` · `GET/PUT /api/v1/admin/seo/{slug}` · `POST /api/v1/admin/seo/{slug}/publish` · `POST /api/v1/admin/seo/upload-asset` · `GET /api/v1/admin/audit-logs` | 仅 `role='admin'` 可调，敏感写操作全量写 `audit_logs`；发布 SEO 自动调 Next.js `/api/ops/revalidate` 刷新 ISR |
 
 ---
 
@@ -376,7 +390,7 @@ RETURNING t.*;   -- 返回的 t.attempts 即本次执行的唯一单调递增 fe
   ├── config.py        # 全局唯一开关 FIDELPDF_DEPLOY_MODE=standalone|cluster + fail-fast 校验
   ├── protocols.py     # 下表 10 个全栈 Protocol 抽象接口
   ├── container.py     # AppContainer 单点装配工厂
-  ├── db/              # SQLAlchemy 2.0 async + Alembic 11 表迁移 + RFC 9562 UUIDv7
+  ├── db/              # SQLAlchemy 2.0 async + Alembic 13 表迁移 + RFC 9562 UUIDv7
   ├── adapters/        # Local/S3 Storage、PG Queue/EventBus/RateLimiter、Creem、JWT、Resend、HttpVision
   ├── services/        # 账本原子扣点、自选页码解锁、游客认领、防白嫖水印渲染、24h 粉碎
   ├── api/             # 生产商业 FastAPI 入口（鉴权/账本/任务/Webhook/Admin/Healthz）

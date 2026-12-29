@@ -102,13 +102,17 @@ flowchart LR
 
 ---
 
-## 六、轻量运维后台（`/admin` · V1.0 最小闭环）
+## 六、轻量运维后台（`/admin` · V1.0 5 Tab 闭环）
 
-严格限定 **4 个刚需模块**（仅 `users.role = 'admin'` 可访问，全操作写 `audit_logs`）：
-1. **订单与退款管理**：按邮箱/订单号/状态查单、查看 Webhook 原始载荷、发起人工重推入账或退款并同步回扣点数。
-2. **用户与点数调账**：查用户余额、流水明细、任务列表，支持手动赠送测试点数（如换取测评外链 / B 端试用）或故障赔付补点（必填 `reason`）。
-3. **商业漏斗看板**：按日/按 `source_slug`（40 个 SEO 页 + 社媒 UTM）统计 `访客上传数 → 前 3 页完成数 → 点击导出数 → 付费订单数 → 收入`，直接指导扩词与止损。
-4. **SEO 场景与样张发布**：维护 `seo_scenarios` 文案/样张配置，保存后一键调用 `POST /api/ops/revalidate` 触发 Next.js 秒级 ISR 刷新（零重启、不伤 SEO）。
+直接复用 Next.js 路由 `/admin/*`（前后端双重强校验 `role == 'admin'`，首位管理员通过 `.env.prod` 的 `ADMIN_EMAILS` 自动赋权；所有敏感写操作自动写入不可变 `audit_logs`）：
+
+1. **漏斗与总览**：今日 / 近 7 日 / 累计 4 张核心卡（上传数、付费订单与收入、全链路转化率、异常退点数）+ 按 `source_slug`（40 个 SEO 页 + 社媒 UTM）归因明细表与 CSV 导出。
+2. **订单与退款**：按邮箱/订单号/状态查 Creem 订单、查看 Webhook 原始 JSON、**人工幂等补单入账**、发起退款并同步扣回点数。
+3. **用户与点数**：查用户余额、历史任务与完整 `credit_ledger` 流水；支持**手动赠点/调账**（必填 `reason`，给测评博主/B 端试用发点）与**强制踢下线/封号**（递增 `token_version` + 吊销 `refresh_tokens`）。
+4. **队列与节点巡检**：直读 `worker_heartbeats` 展示各节点 `online/draining/offline`、在途数与 RSS 内存；展示 `fast_preview/full_job` 排队深度与 `dead/failed` 死信列表，支持查看报错、核查自动退点及一键**重新入队重跑**。
+5. **SEO 发布与审计（方案 B）**：
+   - **PG 覆写发布**：支持新建或从代码基线导入现有场景至 PG `seo_scenarios` 表，后台编辑 4 语种 Title/H1/Meta/FAQ/支持文件清单并上传新对比样张 WebP（经 `StorageBackend` 存公共目录）；保存为 `draft` 预览，点「发布」先过强 Schema 校验（防空标题、缺语种、断图）→ 置 `published` 并自动带 `FIDELPDF_OPS_SECRET` 调现网 [api/ops/revalidate](file:///d:/personal-project/fidelPDF/web/src/app/api/ops/revalidate/route.ts) 秒级刷新 `/`、`/sitemap.xml` 与 4 语种静态 ISR 页面（零重启、不伤 SEO）；
+   - **只读操作审计流**：按动作类型/目标 ID/时间分页查 `audit_logs` 及 `meta JSONB` 变更摘要（只 `INSERT`，不可删改）。
 
 ---
 

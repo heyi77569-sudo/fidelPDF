@@ -198,8 +198,9 @@ JWT_SECRET=CHANGE_ME_64_HEX
 JWT_ACCESS_TTL_MINUTES=20
 GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
-RESEND_API_KEY=...                     # Magic Link 邮件发送
-OPS_REVALIDATE_SECRET=CHANGE_ME_32_HEX # Next.js /api/ops/revalidate 鉴权
+RESEND_API_KEY=...                     # 6 位邮箱验证码发送（Resend）
+ADMIN_EMAILS=you@fidelpdf.com          # 首次登录自动赋权 role='admin'
+FIDELPDF_OPS_SECRET=CHANGE_ME_32_HEX   # Next.js /api/ops/revalidate 鉴权（与前端代码一致）
 
 # 4. MoR 支付（Creem / LemonSqueezy / Paddle 三选一）
 PAYMENT_PROVIDER=creem
