@@ -174,7 +174,7 @@ async def create_job(
             }
 
     job_id = new_uuid7()
-    ws_rel = f"job_{job_id.hex[:16]}"
+    ws_rel = f"job_{job_id.hex}"
     await container.storage.put_bytes(f"{ws_rel}/upload.pdf", raw, content_type="application/pdf")
 
     async with container.db.session() as sess:

@@ -113,7 +113,7 @@ class WorkerRunner:
 
     async def _default_task_handler(self, task: ClaimedTask, pool: ProcessPoolExecutor) -> str:
         """Default production handler: downloads upload.pdf -> runs minimal core engine -> uploads runs/{token}/."""
-        ws_rel = str(task.payload.get("workspace_relpath") or f"job_{task.job_id.hex[:10]}")
+        ws_rel = str(task.payload.get("workspace_relpath") or f"job_{task.job_id.hex}")
         src_key = f"{ws_rel}/upload.pdf"
         loop = asyncio.get_running_loop()
 

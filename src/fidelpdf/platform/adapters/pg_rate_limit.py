@@ -27,26 +27,25 @@ class PostgresRateLimiter:
     ) -> int:
         if guest_id is None and not client_ip_hash:
             return 0
+        predicates: list[str] = []
+        params: dict[str, object] = {"win_h": int(window_hours)}
+        if guest_id is not None:
+            predicates.append("guest_id = :gid")
+            params["gid"] = guest_id
+        if client_ip_hash:
+            predicates.append("client_ip_hash = :iph")
+            params["iph"] = client_ip_hash
+        where_match = " OR ".join(predicates)
         sql = text(
-            """
+            f"""
             SELECT COUNT(*) FROM jobs
             WHERE owner_user_id IS NULL
               AND created_at >= now() - (:win_h * INTERVAL '1 hour')
-              AND (
-                    (:gid IS NOT NULL AND guest_id = :gid)
-                 OR (:iph IS NOT NULL AND client_ip_hash = :iph)
-              )
+              AND ({where_match})
             """
         )
         async with self._sf() as sess:
-            count = int(
-                (
-                    await sess.execute(
-                        sql,
-                        {"win_h": int(window_hours), "gid": guest_id, "iph": client_ip_hash},
-                    )
-                ).scalar_one()
-            )
+            count = int((await sess.execute(sql, params)).scalar_one())
         if count >= limit:
             raise RateLimitExceededError(
                 f"Guest free preview limit reached ({count}/{limit} in {window_hours}h). Please sign in to continue."

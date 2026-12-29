@@ -102,19 +102,21 @@ async def admin_list_orders(
     _admin: AuthTokenClaims = Depends(require_admin),
 ) -> dict[str, Any]:
     container = get_container(request)
+    where_clause = "WHERE o.status = :st" if status else ""
+    params: dict[str, Any] = {"st": status} if status else {}
     async with container.db.session() as sess:
         rows = (
             await sess.execute(
                 text(
-                    """
+                    f"""
                     SELECT o.id, o.user_id, u.email, o.provider, o.provider_order_id, o.sku,
                            o.amount_cents, o.currency, o.credits_granted, o.status, o.paid_at, o.created_at
                     FROM payment_orders o JOIN users u ON u.id = o.user_id
-                    WHERE (:st IS NULL OR o.status = :st)
+                    {where_clause}
                     ORDER BY o.created_at DESC LIMIT 100
                     """
                 ),
-                {"st": status},
+                params,
             )
         ).mappings().all()
     return {"orders": [dict(r) for r in rows]}
@@ -339,19 +341,27 @@ async def admin_audit_logs(
     _admin: AuthTokenClaims = Depends(require_admin),
 ) -> dict[str, Any]:
     container = get_container(request)
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    if action:
+        clauses.append("action = :act")
+        params["act"] = action
+    if target_id:
+        clauses.append("target_id = :tid")
+        params["tid"] = target_id
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     async with container.db.session() as sess:
         rows = (
             await sess.execute(
                 text(
-                    """
+                    f"""
                     SELECT id, actor_user_id, action, target_id, meta, created_at
                     FROM audit_logs
-                    WHERE (:act IS NULL OR action = :act)
-                      AND (:tid IS NULL OR target_id = :tid)
+                    {where_sql}
                     ORDER BY created_at DESC LIMIT 100
                     """
                 ),
-                {"act": action, "tid": target_id},
+                params,
             )
         ).mappings().all()
     return {"logs": [dict(r) for r in rows]}

@@ -52,7 +52,7 @@ async def _seed_user_and_job(db: Database, *, balance: int, page_costs: list[int
         async with sess.begin():
             await sess.execute(
                 text("INSERT INTO users (id, email, credits_balance) VALUES (:id, :em, :bal)"),
-                {"id": uid, "em": f"u_{uid.hex[:8]}@example.com", "bal": balance},
+                {"id": uid, "em": f"u_{uid.hex}@example.com", "bal": balance},
             )
             await sess.execute(
                 text(
@@ -61,7 +61,7 @@ async def _seed_user_and_job(db: Database, *, balance: int, page_costs: list[int
                     VALUES (:jid, :uid, 'doc.pdf', :sha, 1024, 'zh', :ws)
                     """
                 ),
-                {"jid": jid, "uid": uid, "sha": "a" * 64, "ws": f"job_{jid.hex[:10]}"},
+                {"jid": jid, "uid": uid, "sha": "a" * 64, "ws": f"job_{jid.hex}"},
             )
             for idx, cost in enumerate(page_costs):
                 await sess.execute(
@@ -90,7 +90,7 @@ async def test_pg_l3_20way_concurrent_unlock_prevents_oversell(pg_db: Database) 
                     VALUES (:jid, :uid, 'doc2.pdf', :sha, 1024, 'zh', :ws)
                     """
                 ),
-                {"jid": jid2, "uid": uid, "sha": "b" * 64, "ws": f"job_{jid2.hex[:10]}"},
+                {"jid": jid2, "uid": uid, "sha": "b" * 64, "ws": f"job_{jid2.hex}"},
             )
             for idx in range(5):
                 await sess.execute(
@@ -257,3 +257,206 @@ async def test_pg_l3_live_listen_terminate_reconnect_and_guest_rate_limit(pg_db:
                 )
     with pytest.raises(RateLimitExceededError):
         await rl.check_guest_preview_limit(guest_id=gid, client_ip_hash="f" * 64, limit=3)
+
+
+@pytest.mark.asyncio
+async def test_pg_l3_auth_otp_5attempt_lockout_guest_claim_refresh_and_revoke(pg_db: Database) -> None:
+    from fidelpdf.platform.adapters.auth import JwtAuthProvider
+    from fidelpdf.platform.protocols import AuthError
+    from fidelpdf.platform.services.auth_service import AuthService
+
+    sent_codes: list[str] = []
+
+    class _CaptureNotifier:
+        async def send_otp_email(self, *, to_email: str, code: str, ttl_minutes: int = 10) -> None:
+            sent_codes.append(code)
+
+        async def send_ops_alert(self, **_kw: object) -> None:
+            pass
+
+    auth_prov = JwtAuthProvider(secret="p" * 40, access_ttl_minutes=20)
+    svc = AuthService(
+        session_factory=pg_db.session_factory,
+        auth_provider=auth_prov,
+        notifier=_CaptureNotifier(),  # type: ignore[arg-type]
+        admin_emails=("boss@fidelpdf.com",),
+    )
+
+    # 1) 5 failed guesses lock out the OTP code
+    await svc.send_email_otp("boss@fidelpdf.com")
+    first_code = sent_codes[-1]
+    wrong = "000000" if first_code != "000000" else "999999"
+    for _ in range(5):
+        with pytest.raises(AuthError) as exc:
+            await svc.verify_email_otp(email="boss@fidelpdf.com", code=wrong)
+        assert exc.value.code == "ERR_OTP_INVALID"
+    with pytest.raises(AuthError) as locked_exc:
+        await svc.verify_email_otp(email="boss@fidelpdf.com", code=first_code)
+    assert locked_exc.value.code == "ERR_OTP_LOCKED"
+
+    # 2) Seed 2 guest jobs, request fresh OTP, verify -> 0 free credits, auto-admin, 2 guest jobs claimed
+    gid = new_uuid7()
+    async with pg_db.session() as sess:
+        async with sess.begin():
+            for i in range(2):
+                await sess.execute(
+                    text(
+                        """
+                        INSERT INTO jobs (id, guest_id, filename, file_sha256, file_size_bytes, dst_lang, workspace_relpath)
+                        VALUES (:id, :gid, 'guest.pdf', :sha, 256, 'zh', :ws)
+                        """
+                    ),
+                    {"id": new_uuid7(), "gid": gid, "sha": "e" * 64, "ws": f"guest_{i}"},
+                )
+    await svc.send_email_otp("boss@fidelpdf.com")
+    fresh_code = sent_codes[-1]
+    sess_out = await svc.verify_email_otp(email="BOSS@FidelPDF.com", code=fresh_code, guest_id=gid)
+    assert sess_out.role == "admin"
+    assert sess_out.credits_balance == 0
+    assert sess_out.claimed_guest_jobs == 2
+
+    # 3) Refresh rotation invalidates old refresh token
+    rotated = await svc.refresh_session(sess_out.refresh_token)
+    assert rotated.refresh_token != sess_out.refresh_token
+    with pytest.raises(AuthError):
+        await svc.refresh_session(sess_out.refresh_token)
+
+    # 4) Admin revoke increments token_version and invalidates active JWT claims
+    old_claims = auth_prov.verify_access_token(rotated.access_token)
+    await svc.assert_admin_active(old_claims)
+    new_ver = await svc.revoke_user_sessions(
+        actor_admin_id=sess_out.user_id, target_user_id=sess_out.user_id, reason="security test"
+    )
+    assert new_ver == 2
+    with pytest.raises(AuthError) as rev_exc:
+        await svc.assert_admin_active(old_claims)
+    assert rev_exc.value.code == "ERR_ADMIN_REVOKED"
+
+
+@pytest.mark.asyncio
+async def test_pg_l3_24h_shredder_and_admin_credit_adjust_audit(pg_db: Database, tmp_path) -> None:
+    from fidelpdf.platform.adapters.storage import LocalStorageBackend
+    from fidelpdf.platform.worker.shredder import purge_expired_jobs
+
+    uid, jid_expired = await _seed_user_and_job(pg_db, balance=10, page_costs=[1])
+    _, jid_fresh = await _seed_user_and_job(pg_db, balance=0, page_costs=[1])
+
+    store = LocalStorageBackend(tmp_path / "ws")
+    await store.put_bytes(f"job_{jid_expired.hex}/upload.pdf", b"%PDF-expired")
+    await store.put_bytes(f"job_{jid_fresh.hex}/upload.pdf", b"%PDF-fresh")
+
+    async with pg_db.session() as sess:
+        async with sess.begin():
+            await sess.execute(
+                text("UPDATE jobs SET expires_at = now() - INTERVAL '1 hour' WHERE id = :j"),
+                {"j": jid_expired},
+            )
+
+    purged = await purge_expired_jobs(session_factory=pg_db.session_factory, storage=store)
+    assert purged == [jid_expired]
+    assert await store.exists(f"job_{jid_expired.hex}/upload.pdf") is False
+    assert await store.exists(f"job_{jid_fresh.hex}/upload.pdf") is True
+
+    # Admin credit adjust writes both credit_ledger and audit_logs atomically
+    ledger = CreditLedgerService(pg_db.session_factory)
+    adj = await ledger.admin_adjust_credits(
+        actor_admin_id=uid, target_user_id=uid, delta=25, reason="B2B trial grant", idempotency_key="adm:trial:1"
+    )
+    assert adj.granted_credits == 25 and adj.balance_after == 35
+    async with pg_db.session() as sess:
+        audit_cnt = int(
+            (await sess.execute(text("SELECT COUNT(*) FROM audit_logs WHERE action = 'admin.credit_adjust'"))).scalar_one()
+        )
+    assert audit_cnt == 1
+
+
+@pytest.mark.asyncio
+async def test_pg_l3_admin_filtered_queries_and_graceful_nack(pg_db: Database, tmp_path) -> None:
+    """Exercises real-PG asyncpg paths for routes_admin dynamic WHERE filters & graceful SIGTERM nack."""
+    from types import SimpleNamespace
+
+    from httpx import ASGITransport, AsyncClient
+
+    from fidelpdf.platform.adapters.auth import JwtAuthProvider
+    from fidelpdf.platform.adapters.notifier import ResendNotifier
+    from fidelpdf.platform.adapters.payment_creem import CreemGateway
+    from fidelpdf.platform.adapters.storage import LocalStorageBackend
+    from fidelpdf.platform.api.app import create_app
+    from fidelpdf.platform.config import PlatformSettings
+    from fidelpdf.platform.container import AppContainer
+    from fidelpdf.platform.services.auth_service import AuthService
+
+    uid, jid = await _seed_user_and_job(pg_db, balance=0, page_costs=[1])
+    # 1) Verify graceful SIGTERM nack(count_attempt=False) rolls attempts back cleanly on real PG16
+    q = PostgresQueueBackend(pg_db.session_factory)
+    await q.enqueue(queue_name="fast_preview", job_id=jid, task_type="preview_3p")
+    claimed = await q.claim_next(worker_id="w-drain", queues=["fast_preview"], capabilities=["cpu_fast"])
+    assert claimed is not None and claimed.fence_token == 1
+    await q.nack(claimed, error="graceful_drain", requeue_delay_seconds=0, count_attempt=False)
+    reclaimed = await q.claim_next(worker_id="w-next", queues=["fast_preview"], capabilities=["cpu_fast"])
+    assert reclaimed is not None and reclaimed.fence_token == 1
+
+    # 2) Exercise real FastAPI admin_list_orders & admin_audit_logs (None vs filtered) against live asyncpg
+    async with pg_db.session() as sess:
+        async with sess.begin():
+            await sess.execute(text("UPDATE users SET role = 'admin' WHERE id = :u"), {"u": uid})
+            await sess.execute(
+                text(
+                    """
+                    INSERT INTO payment_orders (id, user_id, provider, sku, amount_cents, currency, credits_granted, status)
+                    VALUES (:oid, :u, 'creem', 'pack_starter_15', 499, 'USD', 15, 'paid')
+                    """
+                ),
+                {"oid": new_uuid7(), "u": uid},
+            )
+            await sess.execute(
+                text(
+                    "INSERT INTO audit_logs (actor_user_id, action, target_id, meta) VALUES (:u, 'admin.credit_adjust', :t, '{}'::jsonb)"
+                ),
+                {"u": uid, "t": str(uid)},
+            )
+
+    settings = PlatformSettings(
+        deploy_mode="standalone",
+        database_url=TEST_DB_URL,
+        jwt_secret="pg-l3-secret-key-min-32-chars-ok!!",
+        admin_emails=(f"u_{uid.hex}@example.com",),
+    )
+    jwt_auth = JwtAuthProvider(secret=settings.jwt_secret)
+    container = AppContainer(
+        settings=settings,
+        db=pg_db,
+        storage=LocalStorageBackend(tmp_path / "ws"),
+        queue=q,
+        event_bus=SimpleNamespace(start=lambda: None, stop=lambda: None, is_healthy=lambda: True),  # type: ignore[arg-type]
+        auth=jwt_auth,
+        auth_service=AuthService(
+            session_factory=pg_db.session_factory,
+            auth_provider=jwt_auth,
+            notifier=ResendNotifier(api_key=""),
+            admin_emails=settings.admin_emails,
+        ),
+        payment=CreemGateway(api_key="k", webhook_secret="s"),
+        rate_limiter=PostgresRateLimiter(pg_db.session_factory),
+        vision=None,
+        notifier=ResendNotifier(api_key=""),
+        ledger=CreditLedgerService(pg_db.session_factory),
+    )
+    app = create_app(container=container, start_background=False)
+    tok = jwt_auth.issue_access_token(user_id=uid, email=f"u_{uid.hex}@example.com", role="admin", token_version=1)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r_hz = await client.get("/api/v1/healthz")
+        client.cookies.set("fidel_access", tok)
+        r_fun = await client.get("/api/v1/admin/funnel?days=7")
+        r_wrk = await client.get("/api/v1/admin/workers")
+        r_all_ord = await client.get("/api/v1/admin/orders")
+        r_paid_ord = await client.get("/api/v1/admin/orders?status=paid")
+        r_all_aud = await client.get("/api/v1/admin/audit-logs")
+        r_flt_aud = await client.get(f"/api/v1/admin/audit-logs?action=admin.credit_adjust&target_id={uid}")
+    assert r_hz.status_code == 200 and r_hz.json()["ok"] is True
+    assert r_fun.status_code == 200
+    assert r_wrk.status_code == 200
+    assert r_all_ord.status_code == 200 and len(r_all_ord.json()["orders"]) == 1
+    assert r_paid_ord.status_code == 200 and len(r_paid_ord.json()["orders"]) == 1
+    assert r_all_aud.status_code == 200 and len(r_all_aud.json()["logs"]) == 1
+    assert r_flt_aud.status_code == 200 and len(r_flt_aud.json()["logs"]) == 1
