@@ -44,6 +44,6 @@
 
 ## 四、核心技术选型锁定（V1.0 生产基线）
 
-1. **架构形态**：单台云服务器 **Docker Compose 全栈部署**（`Caddy` 反向代理 + `Next.js web` + `FastAPI api` + 独立多进程 `Python worker` + `PostgreSQL 16` + 本地 NVMe 共享卷 `24h TTL` 物理粉碎）。
+1. **架构形态**：单台云服务器 **Docker Compose 双编排起步**（`docker-compose.control.yml` 控制面 + `docker-compose.worker.yml` 无状态算力层），代码内置 `StorageBackend`（`local` / `s3` Cloudflare R2）与单连接 PG `LISTEN` 广播，后续扩容至多台纯 Worker 机**零重写**。
 2. **数据库与队列合一**：采用 **PostgreSQL 16** 同时承载业务表、原子点数账本与任务队列（`FOR UPDATE SKIP LOCKED`），V1.0 **零 Redis 运维负担**，且天然具备强一致事务与横向扩容平滑迁移路径。
 3. **支付通道**：海外优先接入 MoR 平台（**Creem / LemonSqueezy / Paddle**，自动处理全球 VAT 税务，支持 Card / Apple Pay），后期国内引流按需补支付宝/微信。

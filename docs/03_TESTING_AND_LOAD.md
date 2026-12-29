@@ -53,7 +53,9 @@ fidelpdf qa sample.pdf --langs zh --provider mock --strict
 | **3. 防白嫖水印与导出拦截** | 未解锁任务分别请求 `/pages/0/image` 与 `POST /export`；再解锁后重复请求 | 未解锁 `/export` 必返 `402`；未解锁预览图必带水印标记；解锁后返回干净矢量 PDF 且页数/内容完整 |
 | **4. 游客任务无损认领** | 带着 `guest_id` 创建任务并改 1 次活画布块 → 完成登录后调 `/auth/me` 与 `/jobs` | 任务自动过户至 `owner_user_id`，活画布修改完整保留，另一账号访问该 `job_id` 必返 `403/404` |
 | **5. 僵死任务自愈与失败退点** | 模拟 Worker 抢单后进程异常崩溃（人工置 `locked_until` 过期）；另测某 2 页翻译抛出异常 | 租约扫表自动回滚重试；超过 `max_attempts=3` 后置 `dead` 并自动写入 `refund_failed_pages` 退回对应点数 |
-| **6. 24h 物理粉碎验证** | 置 `expires_at` 过期并触发清理器（及主动调 `DELETE /api/v1/jobs/{id}`） | `workspace/job_*` 目录从磁盘彻底删除、`jobs.purged_at` 写时间戳、后续下载返 `410/404` |
+| **6. 24h 物理粉碎验证** | 置 `expires_at` 过期并触发清理器（及主动调 `DELETE /api/v1/jobs/{id}`） | 本地目录/对象存储前缀（`delete_prefix`）彻底删除、`jobs.purged_at` 写时间戳、后续下载返 `410/404` |
+| **7. 多机存储与 `ir_version` 冲突** | 使用 MinIO 模拟 `S3StorageBackend` 跑上传/拉取/回传；另构造双客户端带旧 `ir_version` 并发 `PATCH /ir` | S3 Presigned 读写字节一致；并发旧版本编辑后发者必返 `409 Conflict` 防静默覆盖 |
+| **8. `SIGTERM` 优雅缩容与跨机接管** | 向正在跑任务的 Worker A 发 `SIGTERM`（或 `SIGKILL` 模拟宕机），同时保留 Worker B 在线 | `SIGTERM` 后 Worker A 置 `draining` 完成当前页释放退出；`SIGKILL` 租约到期后由 Worker B 接管跑通，**0 重复扣点** |
 
 ---
 
@@ -69,6 +71,7 @@ fidelpdf qa sample.pdf --langs zh --provider mock --strict
 | **S2：快慢车道抗阻塞**（关键） | 先打入 **4 个 60 页扫描件**把 `worker-heavy` 跑满，同时并发进 **10 个新访客**上传 5 页文档 | `worker-fast` 是否被重扫描件拖垮、`api` 容器内存与响应延迟 | 新访客前 3 页就绪 P95 `< 10s`<br>`api` 容器 RSS `< 400 MB`<br>零 OOM Kill、零 SSE 断流 |
 | **S3：活画布高频微调** | 30 个并发用户对已解析任务持续发 `PATCH /ir` + `GET /pages/{p}/image` 渲染请求 | 单页重排写入 P95、PNG 缓存命中率、PDFium 锁竞争延迟 | `PATCH /ir` P95 `< 200ms`<br>缓存命中渲染 `< 50ms`<br>无接口超时（`> 3s` 为 `0`） |
 | **S4：2 小时混合浸泡** | 持续 2 小时按真实漏斗配比跑（上传 60% / 画布微调 25% / 解锁导出 10% / 删除粉碎 5%） | PG 连接池使用率、Worker RSS 曲线、磁盘临时空间回收 | PG 活跃连接无泄漏；Worker 经 `max_tasks_per_child=25` 回收呈锯齿稳态不爬坡；无孤儿 `.tmp` 文件 |
+| **S5：多机 Worker 弹性扩容与宕机压测** | 1 台控制面 + 2 台独立 Worker 机（接 MinIO/R2）跑 40 并发上传；运行中动态加第 3 台 Worker 机并强杀其中 1 台 | 横向吞吐线性度、跨机 SSE 推送延迟（单连接 `LISTEN`）、宕机任务接管耗时 | 吞吐随 Worker 核数近似线性提升（≥ 1.7×/双倍机）；500 并发 SSE 下 `api` 仅占 2 条 PG `LISTEN` 连接；宕机任务 5 分钟内由存活机自动接管零丢单 |
 
 ### 4.2 压测脚手架规划（`tests/load/`）
 - `tests/load/locustfile.py`：定义 `FastPreviewUser`、`HeavyScanUser`、`CanvasEditUser` 三个用户类，复用 `corpus/` 中精选 5 页矢量、15 页画册与 20 页扫描样卷；

@@ -40,12 +40,17 @@ flowchart TD
 | **3. 内存与线程天花板** | 每个 Worker 子进程独立持有一个 `PDFIUM_LOCK` 互不阻塞；强制限制 ONNX/OpenCV 线程数防止线程爆炸；每完成 `25` 个重任务自动优雅重启子进程回收内存碎片（`max_tasks_per_child=25`）。 | `OMP_NUM_THREADS=2`<br>`ORT_NUM_THREADS=2`<br>容器硬限 `mem_limit: 2.5g` / worker 服务 |
 | **4. 准入限流与背压** | ① 游客 IP / `guest_id` 每 24h 最多 **3 次**免费前 3 页预览；<br>② 单登录用户最多 **2 个**并发 `running` 重任务；<br>③ 队列积压 `> 50` 个任务时新提交返回 `HTTP 503 + Retry-After`；<br>④ 单个 Worker 内 LLM 并发由 `FIDELPDF_MAX_CONCURRENCY=6` 控制，配合指数退避应对上游 `429`。 | 单文件 ≤ `100 MB` / ≤ `300 页`；<br>画布单页渲染与改字重排仍在 `api` 快速路径（`< 150ms`，受单页 PNG 磁盘缓存保护） |
 
-### 2.3 跨进程 SSE 零延迟推送（PostgreSQL `LISTEN/NOTIFY` + 断点续传）
-- Worker 每完成 1 个阶段或 1 页翻译，先在事务内更新 `job_pages` / `jobs` 状态并写入 `job_events(seq BIGSERIAL, job_id, event_type, payload)`，随后执行 `SELECT pg_notify('job_ch_' || job_id, event_json)`；
-- `api` 容器的 `GET /api/v1/jobs/{job_id}/events` 接口建立 SSE 连接时：
-  1. 先查 `job_events WHERE job_id = $1 AND seq > $last_event_id` 补发历史遗漏事件（解决网络抖动断线丢页）；
-  2. 再监听 PG `LISTEN` 通道实时转发新事件，每 15 秒发送 `: ping` 注释保活；
-  3. 任务到达 `ready / preview_ready / failed` 终态后自动关闭流，释放连接。
+### 2.3 跨进程 SSE 多路复用推送（单连接 Fan-out Hub，不打爆 PG 连接数）
+- **严禁 1 浏览器 = 1 条 PG 连接**：每个 `api` worker 进程只维护 **1 条** 持久化直连 PG 的 `LISTEN fidel_job_events` 连接，进程内用 `dict[job_id, set[asyncio.Queue]]` 做内存广播（1,000 并发浏览器 SSE 流仅消耗 2 条 PG 连接）。
+- Worker 完成单页或阶段状态后，在事务内更新 `job_pages`/`jobs` 并写入 `job_events(seq BIGSERIAL, job_id, event_type, payload)`，随后执行 `SELECT pg_notify('fidel_job_events', json_build_object('job_id', job_id, 'seq', seq)::text)`；
+- `GET /api/v1/jobs/{job_id}/events` 建立连接时先查 `job_events WHERE job_id = $1 AND seq > $last_event_id` 补齐断线遗漏，再挂接内存队列实时转发，每 15 秒发送 `: ping` 保活，终态自动关闭。
+
+### 2.4 多机器多 Worker 水平扩展设计（V1.0 预留 4 个零重构抽象）
+为保证从 **Stage A（单机）→ Stage B（1 控制面 + N 台纯 Worker 机）→ Stage C（多 API 多活）** 平滑扩展且业务代码零重写，V1.0 必须固化以下 4 项约束：
+1. **文件存储抽象（`StorageBackend`）**：引擎与 API 严禁硬编码本地磁盘读写，统一走 `StorageBackend`（`put/get/presign/delete_prefix`）。单机用 `LocalStorage`（NVMe 共享卷）；多机改配 `STORAGE_BACKEND=s3`（推荐 **Cloudflare R2** 零下行流量费，或 MinIO/S3），大文件上传/下载走 **5 分钟 Presigned URL** 直出不占 API 带宽。
+2. **远程 Worker 本地暂存执行**：异地 Worker 抢单后将所需文件拉到本地 `/tmp/fidel_work/{job_id}` NVMe 跑完 OCR/PDFium/排版，回传 `clean_base.pdf` / `ir_{lang}.json` / 导出件至对象存储并立刻清空本地临时目录（严禁跨机挂载 NFS 跑 PDFium）。
+3. **多机下的活画布 `<150ms` 微调**：`api` 容器维护本地 NVMe LRU 读穿缓存（首改拉一次 `clean_base.pdf` + `ir.json`），修改时凭 `jobs.ir_version` 乐观锁轻量回写 `ir.json`；多 `api` 节点时在 Caddy/LB 按 `job_id` 做一致性哈希粘性路由。
+4. **内网安全与连接池隔离**：远程 Worker 机器**零公网入站端口**，仅经 **VPC 内网或 WireGuard/Tailscale** 主动连中心 PG + HTTPS 连 R2/LLM；超过 3 台 Worker 机时在 PG 前挂 **PgBouncer（Transaction 模式）** 收敛连接数（`api` 的单条 `LISTEN` 连接走直连通道绕过 PgBouncer）。
 
 ---
 
@@ -149,7 +154,8 @@ CREATE TABLE jobs (
                         'queued','parsing','preview_ready','unlocking',
                         'translating','ready','failed','purged')),
     unlocked_at       TIMESTAMPTZ,                     -- NULL=未解锁(仅带水印预览)，非NULL=可导出
-    workspace_relpath VARCHAR(128) NOT NULL,           -- 例：job_<uuid>
+    ir_version        INTEGER NOT NULL DEFAULT 1,      -- 活画布并发编辑乐观锁版本号（防多机覆盖）
+    workspace_relpath VARCHAR(128) NOT NULL,           -- 本地路径或对象存储前缀，例：job_<uuid>
     expires_at        TIMESTAMPTZ NOT NULL DEFAULT (now() + INTERVAL '24 hours'),
     purged_at         TIMESTAMPTZ,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -176,24 +182,26 @@ CREATE TABLE job_pages (
 
 -- 7. PostgreSQL 原生异步任务队列（零 Redis，支持快慢车道与租约自愈）
 CREATE TABLE task_queue (
-    id              BIGSERIAL PRIMARY KEY,
-    queue_name      VARCHAR(24) NOT NULL CHECK (queue_name IN ('fast_preview','full_job','export')),
-    job_id          UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-    task_type       VARCHAR(32) NOT NULL,              -- 'preview_3p' | 'translate_full' | 'retranslate_page' | 'export_pdf'
-    priority        SMALLINT NOT NULL DEFAULT 10,      -- 越大越优先（fast_preview=100, full_job=10）
-    status          VARCHAR(16) NOT NULL DEFAULT 'queued'
-                    CHECK (status IN ('queued','running','succeeded','failed','dead')),
-    attempts        SMALLINT NOT NULL DEFAULT 0,
-    max_attempts    SMALLINT NOT NULL DEFAULT 3,
-    locked_by       VARCHAR(64),
-    locked_until    TIMESTAMPTZ,                       -- Worker 每 30s 续约，崩溃后 5m 自动回收
-    run_after       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    payload         JSONB NOT NULL DEFAULT '{}'::jsonb,
-    last_error      TEXT,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                  BIGSERIAL PRIMARY KEY,
+    queue_name          VARCHAR(24) NOT NULL CHECK (queue_name IN ('fast_preview','full_job','export')),
+    required_capability VARCHAR(24) NOT NULL DEFAULT 'cpu_fast'
+                        CHECK (required_capability IN ('cpu_fast','cpu_heavy','gpu_vision')),
+    job_id              UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    task_type           VARCHAR(32) NOT NULL,          -- 'preview_3p' | 'translate_full' | 'retranslate_page' | 'export_pdf'
+    priority            SMALLINT NOT NULL DEFAULT 10,  -- 越大越优先（fast_preview=100, full_job=10）
+    status              VARCHAR(16) NOT NULL DEFAULT 'queued'
+                        CHECK (status IN ('queued','running','succeeded','failed','dead')),
+    attempts            SMALLINT NOT NULL DEFAULT 0,
+    max_attempts        SMALLINT NOT NULL DEFAULT 3,
+    locked_by           VARCHAR(64),
+    locked_until        TIMESTAMPTZ,                   -- Worker 每 30s 续约，崩溃后 5m 自动回收
+    run_after           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    payload             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    last_error          TEXT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_queue_pop ON task_queue(queue_name, priority DESC, id ASC)
+CREATE INDEX idx_queue_pop ON task_queue(queue_name, required_capability, priority DESC, id ASC)
     WHERE status = 'queued';
 CREATE INDEX idx_queue_lease ON task_queue(locked_until) WHERE status = 'running';
 
@@ -222,6 +230,18 @@ CREATE TABLE audit_logs (
     target_id       VARCHAR(128),
     meta            JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 10. 多机 Worker 节点存活与算力心跳表（支撑 /admin 监控与离线告警）
+CREATE TABLE worker_heartbeats (
+    worker_id       VARCHAR(64) PRIMARY KEY,           -- 例：node-hk-02:heavy:pid14
+    host_name       VARCHAR(64) NOT NULL,
+    queues          TEXT[] NOT NULL,
+    capabilities    TEXT[] NOT NULL,                   -- 例：ARRAY['cpu_fast','cpu_heavy']
+    active_tasks    SMALLINT NOT NULL DEFAULT 0,
+    rss_mb          INTEGER NOT NULL DEFAULT 0,
+    status          VARCHAR(16) NOT NULL DEFAULT 'online' CHECK (status IN ('online','draining','offline')),
+    last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
 
@@ -254,11 +274,13 @@ COMMIT;
 2. 事务内锁定订单：`SELECT * FROM payment_orders WHERE id = $order_id FOR UPDATE`；
 3. 若 `status = 'paid'` 直接返 `200 OK`；否则置 `status = 'paid'`、递增 `users.credits_balance`、插入 `credit_ledger(idempotency_key = 'order:' || provider_order_id)`；若订单绑定了待解锁 `ref_job_id` 且余额已够，前端轮询到 `paid` 后自动续跑解锁。
 
-### 4.3 Worker 无锁冲突抢单与崩溃自愈
+### 4.3 多机异构 Worker 抢单、优雅下线与崩溃自愈
 ```sql
 WITH next_task AS (
   SELECT id FROM task_queue
-  WHERE queue_name = $queue AND status = 'queued' AND run_after <= now()
+  WHERE queue_name = ANY($queues)
+    AND required_capability = ANY($capabilities)
+    AND status = 'queued' AND run_after <= now()
   ORDER BY priority DESC, id ASC
   FOR UPDATE SKIP LOCKED
   LIMIT 1
@@ -269,7 +291,8 @@ SET status = 'running', attempts = attempts + 1,
 FROM next_task WHERE t.id = next_task.id
 RETURNING t.*;
 ```
-- **心跳与僵死回收**：Worker 独立后台协程每 30 秒续约 `locked_until`；每 60 秒扫一次 `status='running' AND locked_until < now()`，未超 `max_attempts` 则回滚 `queued` 重试，超限置 `dead` 并自动调用退点流水。
+- **心跳与僵死回收**：Worker 每 30 秒续约 `locked_until` 并 UPSERT `worker_heartbeats`；扫表器每 60 秒回收 `locked_until < now()` 的僵死任务，超 `max_attempts` 置 `dead` 并自动退点。
+- **零中断缩容（`SIGTERM` Drain）**：Worker 收到 `SIGTERM` 时立即置 `worker_heartbeats.status = 'draining'` 停止抢新单，等待当前执行中的页/任务落盘回传对象存储后（宽限 60s）安全退出；未完成任务主动交回 `queued`，实现多机滚动发布与按需开关机零报错。
 
 ---
 
