@@ -13,6 +13,7 @@ from typing import Any, Optional
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from fidelpdf.errors import FidelPDFError
 from fidelpdf.platform.api.routes_admin import router as admin_router
 from fidelpdf.platform.api.routes_auth import router as auth_router
 from fidelpdf.platform.api.routes_billing import router as billing_router
@@ -65,6 +66,13 @@ def create_app(
         return JSONResponse(
             status_code=exc.status_code,
             content={"code": exc.code, "message": str(exc)},
+        )
+
+    @app.exception_handler(FidelPDFError)
+    async def handle_core_error(_request: Request, exc: FidelPDFError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={"code": exc.code, "message": exc.message, "detail": exc.message},
         )
 
     @app.get("/api/v1/healthz")

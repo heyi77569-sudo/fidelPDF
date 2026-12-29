@@ -113,6 +113,8 @@ async def retranslate_job_block(
     job_id: str, block_id: str, body: RetranslateBlockRequest, request: Request
 ) -> dict[str, Any]:
     _, ws = await _resolve_workspace(request, job_id)
+    if not ws.lang_ir_path(body.lang).is_file():
+        raise PlatformError(f"Language '{body.lang}' is still translating; please retry once ready", status_code=409)
     prov = build_provider(provider_name=body.provider, target_lang=body.lang, model=body.model)
     return await _ENGINE.retranslate_block_async(ws.root, body.lang, block_id, body.instruction, prov)
 
@@ -122,6 +124,8 @@ async def retranslate_job_page(
     job_id: str, page_index: int, body: RetranslatePageRequest, request: Request
 ) -> dict[str, Any]:
     _, ws = await _resolve_workspace(request, job_id)
+    if not ws.lang_ir_path(body.lang).is_file():
+        raise PlatformError(f"Language '{body.lang}' is still translating; please retry once ready", status_code=409)
     prov = build_provider(provider_name=body.provider, target_lang=body.lang, model=body.model)
     return await _ENGINE.retranslate_page_async(ws.root, body.lang, page_index, prov, instruction=body.instruction)
 
@@ -158,7 +162,7 @@ async def translate_job_other_lang(
     task_id = await container.queue.enqueue(
         queue_name="fast_preview",
         job_id=jid,
-        task_type="preview_3p",
+        task_type=f"translate_lang:{body.dst_lang}",
         required_capability="cpu_fast",
         priority=100,
         payload={

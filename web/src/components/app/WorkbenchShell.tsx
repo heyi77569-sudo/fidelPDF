@@ -502,6 +502,10 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
           applyUpdatedPages(await res.json());
           setStatusText(copy.retranslatedPage(pageIndex + 1));
           setStatusTone("done");
+        } else {
+          const errData = await res.json().catch(() => ({}));
+          setStatusText(errData.message || errData.detail || `Retranslate failed (${res.status})`);
+          setStatusTone("err");
         }
       } finally {
         setBusyEdit(false);

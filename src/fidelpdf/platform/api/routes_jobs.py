@@ -493,7 +493,9 @@ async def export_job(
 
 
 @router.get("/{job_id}/events")
-async def stream_job_events(job_id: str, request: Request) -> EventSourceResponse:
+async def stream_job_events(
+    job_id: str, request: Request, lang: Optional[str] = Query(None)
+) -> EventSourceResponse:
     jid = _parse_job_uuid(job_id)
     await _load_owned_job(request, jid)
     container = get_container(request)
@@ -520,6 +522,10 @@ async def stream_job_events(job_id: str, request: Request) -> EventSourceRespons
                     ev = task_done.result()
                 except StopAsyncIteration:
                     return
+                if lang:
+                    ev_lang = ev.payload.get("lang") or ev.payload.get("dst_lang")
+                    if ev_lang and str(ev_lang) != lang:
+                        continue
                 yield {"id": str(ev.seq), "event": ev.event_type, "data": json.dumps(ev.payload, ensure_ascii=False)}
         finally:
             if next_task is not None and not next_task.done():

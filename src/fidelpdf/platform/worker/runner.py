@@ -152,7 +152,7 @@ class WorkerRunner:
             _, skeleton_pages = await asyncio.to_thread(inspect_source_pages_meta, ws.source_ref_path)
 
         pages_spec: Optional[str] = None
-        if task.task_type == "preview_3p" and page_count > 3:
+        if (task.task_type == "preview_3p" or task.task_type.startswith("translate_lang:")) and page_count > 3:
             pages_spec = "1-3"
         elif isinstance(task.payload.get("pages"), list) and task.payload["pages"]:
             pages_spec = ",".join(str(int(p) + 1) for p in task.payload["pages"])
@@ -285,7 +285,11 @@ class WorkerRunner:
             logger.exception("Task %s failed: %s", task.id, exc)
             if self._event_bus is not None:
                 try:
-                    await self._event_bus.publish(task.job_id, "error", {"message": str(exc)[:500]})
+                    await self._event_bus.publish(
+                        task.job_id,
+                        "error",
+                        {"message": str(exc)[:500], "dst_lang": str(task.payload.get("dst_lang") or "")},
+                    )
                 except Exception:
                     pass
             try:
