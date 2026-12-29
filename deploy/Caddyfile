@@ -1,0 +1,45 @@
+# FidelPDF Production Caddyfile
+# Set FIDELPDF_DOMAIN=fidelpdf.com in .env.prod for automatic HTTPS; defaults to :80 locally.
+
+{$FIDELPDF_DOMAIN::80} {
+    encode zstd gzip
+
+    request_body {
+        max_size 110MB
+    }
+
+    # SSE progress streams: zero response buffering + active health check + 3s retry on rolling swap
+    handle /api/v1/jobs/*/events {
+        reverse_proxy api:8000 {
+            flush_interval -1
+            health_uri /api/v1/healthz
+            health_interval 2s
+            health_timeout 2s
+            lb_try_duration 3s
+            lb_try_interval 250ms
+        }
+    }
+
+    # Commercial REST APIs: active draining + uri_hash sticky routing for live canvas cache
+    handle /api/v1/* {
+        reverse_proxy api:8000 {
+            health_uri /api/v1/healthz
+            health_interval 2s
+            health_timeout 2s
+            lb_try_duration 3s
+            lb_try_interval 250ms
+            lb_policy uri_hash
+        }
+    }
+
+    # Next.js 15 SSG/ISR SEO pages, workbench UI & /admin console
+    handle {
+        reverse_proxy web:3000 {
+            health_uri /robots.txt
+            health_interval 2s
+            health_timeout 2s
+            lb_try_duration 3s
+            lb_try_interval 250ms
+        }
+    }
+}

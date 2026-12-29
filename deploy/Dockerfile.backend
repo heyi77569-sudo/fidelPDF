@@ -1,0 +1,29 @@
+# FidelPDF Backend & Lightweight Worker Image (Zero ONNX, Noto CJK/Core fonts pre-installed)
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+# System fonts eliminate cross-language tofu glyphs; libgl1/libglib2 needed by OpenCV headless
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    fonts-noto-cjk \
+    fonts-noto-core \
+    fonts-liberation \
+    libgl1 \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY pyproject.toml README.md alembic.ini ./
+COPY migrations ./migrations
+COPY src ./src
+
+RUN pip install --upgrade pip && pip install ".[saas]"
+
+RUN useradd --create-home --uid 10001 fidel && mkdir -p /data/workspaces && chown -R fidel:fidel /app /data/workspaces
+USER fidel
+
+EXPOSE 8000
+CMD ["uvicorn", "fidelpdf.platform.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]

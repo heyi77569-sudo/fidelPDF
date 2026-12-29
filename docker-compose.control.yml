@@ -1,0 +1,116 @@
+# FidelPDF Control Plane (Caddy + Next.js web + FastAPI api + PostgreSQL 16)
+# Single-VPS standalone launch:
+#   docker compose -f docker-compose.control.yml -f docker-compose.worker.yml up -d
+# Cluster control-only launch (FIDELPDF_DEPLOY_MODE=cluster):
+#   docker compose -f docker-compose.control.yml up -d
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    logging: *default-logging
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    env_file:
+      - .env.prod
+    environment:
+      FIDELPDF_API_ORIGIN: "http://api:8000"
+      NEXT_STANDALONE: "1"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/robots.txt >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    stop_grace_period: 20s
+    mem_limit: 512m
+    logging: *default-logging
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.backend
+    command:
+      - uvicorn
+      - fidelpdf.platform.api.app:create_app
+      - --factory
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --workers
+      - "2"
+      - --timeout-graceful-shutdown
+      - "30"
+    env_file:
+      - .env.prod
+    environment:
+      FIDELPDF_VISION_OCR: "0"
+      FIDELPDF_VISION_LAYOUT: "0"
+    volumes:
+      - workspaces_data:/data/workspaces
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/healthz', timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    stop_grace_period: 35s
+    mem_limit: 1g
+    logging: *default-logging
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    env_file:
+      - .env.prod
+    # In cluster mode, bind ONLY to private VPC/WireGuard IP (e.g. 10.10.0.1:5432:5432), NEVER 0.0.0.0
+    command:
+      - postgres
+      - -c
+      - max_connections=150
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - work_mem=16MB
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 1536m
+    logging: *default-logging
+    restart: unless-stopped
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+  pg_data: {}
+  workspaces_data: {}

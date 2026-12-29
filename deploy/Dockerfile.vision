@@ -1,0 +1,33 @@
+# FidelPDF Shared ONNX Vision Inference Image (`vision-svc`: RapidOCR + PP-DocLayoutV3)
+# Pre-warms ONNX model weights at build time so production containers never download on boot.
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    OMP_NUM_THREADS=2 \
+    ORT_NUM_THREADS=2
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+
+RUN pip install --upgrade pip && pip install ".[vision]"
+
+# Pre-download RapidOCR & PP-DocLayoutV3 ONNX weights into the image layer (toggleable via build arg)
+ARG PREWARM_ONNX=1
+RUN if [ "$PREWARM_ONNX" = "1" ]; then \
+      python -c "from fidelpdf.vision.ocr_inpaint import _get_ocr_engine; from fidelpdf.vision.layout_detector import _get_layout_engine; _get_ocr_engine(); _get_layout_engine(); print('ONNX models prewarmed')"; \
+    fi
+
+RUN useradd --create-home --uid 10002 vision && chown -R vision:vision /app
+USER vision
+
+EXPOSE 8001
+CMD ["uvicorn", "fidelpdf.platform.vision_svc.app:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
