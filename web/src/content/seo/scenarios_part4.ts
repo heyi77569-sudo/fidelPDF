@@ -13,9 +13,16 @@ export const SCENARIOS_PART4: ScenarioSpec[] = [
         dstImg: "/seo/translate-medical-record/austria_en_dst.webp",
         label: {
           en: "Clinical Blood Lab Panel with SI Units (DE → EN)",
-          zh: "奥地利临床血液化验单 + SI 单位保护（德 → 英）",
+          zh: "美国 LabCorp 临床免疫检验报告 + SI 单位保护（英 → 中）",
           ja: "血液検査レポート・SI単位保護（独 → 英）",
           de: "Klinischer Laborbefund mit SI-Einheiten (DE → EN)",
+        },
+        byLocale: {
+          zh: {
+            srcImg: "/seo/translate-medical-record/labcorp_cd4_zh_src.webp",
+            dstImg: "/seo/translate-medical-record/labcorp_cd4_zh_dst.webp",
+            langPair: "EN → ZH",
+          },
         },
       },
       {

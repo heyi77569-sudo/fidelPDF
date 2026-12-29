@@ -13,9 +13,15 @@ export const SCENARIOS_PART3: ScenarioSpec[] = [
         dstImg: "/seo/translate-legal-document/mexico_scjn_en_dst.webp",
         label: {
           en: "Scanned Court Contract with Blue Ink Margin Signature (ES → EN)",
-          zh: "扫描法律合同 + 蓝墨水手写边签保护（西 → 英）",
-          ja: "スキャン契約書・青インク手書き署名保護（西 → 英）",
-          de: "Gescannter Gerichtsvertrag mit blauer Signatur (ES → EN)",
+          zh: "扫描法律合同 + 蓝墨水手写边签保护（西 → 中）",
+          ja: "スキャン契約書・青インク手書き署名保護（西 → 日）",
+          de: "Gescannter Gerichtsvertrag mit blauer Signatur (ES → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-legal-document/mexico_scjn_en_dst.webp", langPair: "ES → EN" },
+          zh: { dstImg: "/seo/translate-legal-document/mexico_scjn_zh_dst.webp", langPair: "ES → ZH" },
+          de: { dstImg: "/seo/translate-legal-document/mexico_scjn_de_dst.webp", langPair: "ES → DE" },
+          ja: { dstImg: "/seo/translate-legal-document/mexico_scjn_ja_dst.webp", langPair: "ES → JA" },
         },
       },
       {

@@ -14,7 +14,7 @@ export const deMessages: SiteMessages = {
     eyebrow: "KEIN LAYOUTBRUCH · LIVE-CANVAS",
     title: "Komplexe PDFs übersetzen. Jedes Pixel bleibt exakt.",
     subtitle:
-      "Von Export-Broschüren und Handbüchern bis zu Kontoauszügen und Urkunden — 1:1-Layouttreue plus Live-Canvas für den Feinschliff der letzten 5 %.",
+      "Von Design-Broschüren, Jahresberichten und Handbüchern bis zu Verträgen und Zeugnissen — 1:1-Layouttreue plus Live-Canvas für den Feinschliff der letzten 5 %.",
     uploadTitle: "PDF hier ablegen und sofort kostenlos testen",
     uploadSub: "Ohne Anmeldung · Erste 3 Seiten in Sekunden · Für Scans & große Dateien",
     uploadBtn: "PDF kostenlos hochladen",

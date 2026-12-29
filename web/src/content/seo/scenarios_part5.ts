@@ -10,12 +10,18 @@ export const SCENARIOS_PART5: ScenarioSpec[] = [
       {
         id: "ieee",
         srcImg: "/seo/translate-research-paper/ieee_zh_src.webp",
-        dstImg: "/seo/translate-research-paper/ieee_zh_dst.webp",
+        dstImg: "/seo/translate-research-paper/ieee_es_dst.webp",
         label: {
-          en: "IEEE Two-Column Paper with Formulas (EN → ZH)",
+          en: "IEEE Two-Column Paper with Formulas (EN → ES)",
           zh: "IEEE 双栏学术论文 + 行内公式保护（英 → 中）",
-          ja: "IEEE 二段組論文・数式保護（英 → 中）",
-          de: "IEEE-Zweispalter mit Formeln (EN → ZH)",
+          ja: "IEEE 二段組論文・数式保護（英 → 日）",
+          de: "IEEE-Zweispalter mit Formeln (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-research-paper/ieee_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-research-paper/ieee_zh_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-research-paper/ieee_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-research-paper/ieee_ja_dst.webp", langPair: "EN → JA" },
         },
       },
       {

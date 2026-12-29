@@ -1,10 +1,17 @@
 import type { Locale } from "@/lib/i18n";
 
+export interface ScenarioSampleVariant {
+  srcImg?: string;
+  dstImg: string;
+  langPair: string;
+}
+
 export interface ScenarioSample {
   id: string;
   srcImg: string;
   dstImg: string;
   label: Record<Locale, string>;
+  byLocale?: Partial<Record<Locale, ScenarioSampleVariant>>;
 }
 
 export interface ScenarioLocalized {
@@ -42,9 +49,16 @@ export const SCENARIOS: ScenarioSpec[] = [
         dstImg: "/seo/translate-bank-statement/ccb_dst.webp",
         label: {
           en: "China Construction Bank Statement · Red Stamp & 30-Row Table (ZH → EN)",
-          zh: "中国建设银行个人活期流水 · 红章与 30 行精密表（中 → 英）",
+          zh: "美国 Truist 企业银行流水 · 余额与账号锁定（英 → 中）",
           ja: "中国建設銀行 取引明細・朱肉公印保護（中 → 英）",
           de: "China Construction Bank Kontoauszug · Stempel & Tabelle (ZH → EN)",
+        },
+        byLocale: {
+          zh: {
+            srcImg: "/seo/translate-bank-statement/truist_src.webp",
+            dstImg: "/seo/translate-bank-statement/truist_dst.webp",
+            langPair: "EN → ZH",
+          },
         },
       },
       {
@@ -148,25 +162,54 @@ export const SCENARIOS: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
-        id: "google_p6",
-        srcImg: "/seo/translate-brochure/google_p6_src.webp",
-        dstImg: "/seo/translate-brochure/google_p6_dst.webp",
+        id: "yushi_p5",
+        srcImg: "/seo/translate-brochure/yushi_p5_src.webp",
+        dstImg: "/seo/translate-brochure/yushi_p5_es_dst.webp",
         label: {
-          en: "Google.org 2025 Impact Report · Bento Cards & Chart (EN → ZH)",
-          zh: "Google.org 2025 年度报告 · Bento 数据卡与趋势图（英 → 中）",
-          ja: "Google.org 2025 レポート・Bento カード＆グラフ（英 → 中）",
-          de: "Google.org 2025 Impact Report · Bento-Karten & Chart (EN → ZH)",
+          en: "Yushi Stone Backlit Marble Island Brochure & Spec Table (EN → ES)",
+          zh: "高端透光大理石中岛画册 · 实景摄影与规格参数表（英 → 中）",
+          ja: "高級大理石アイランドカタログ・写真＆仕様表（英 → 日）",
+          de: "Luxus-Marmor-Kücheninsel Broschüre & Maßtabelle (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-brochure/yushi_p5_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-brochure/yushi_p5_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-brochure/yushi_p5_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-brochure/yushi_p5_ja_dst.webp", langPair: "EN → JA" },
         },
       },
       {
-        id: "yushi_p5",
-        srcImg: "/seo/translate-brochure/yushi_p5_src.webp",
-        dstImg: "/seo/translate-brochure/yushi_p5_dst.webp",
+        id: "google_p7",
+        srcImg: "/seo/translate-brochure/google_p7_src.webp",
+        dstImg: "/seo/translate-brochure/google_p7_es_dst.webp",
         label: {
-          en: "Yushi Stone Backlit Marble Island Brochure & Spec Table (EN → ZH)",
-          zh: "高端透光大理石中岛画册 · 实景摄影与规格参数表（英 → 中）",
-          ja: "高級大理石アイランドカタログ・写真＆仕様表（英 → 中）",
-          de: "Luxus-Marmor-Kücheninsel Broschüre & Maßtabelle (EN → ZH)",
+          en: "Google.org 2025 Impact Report · 3-Color Bento Grid (EN → ES)",
+          zh: "Google.org 2025 影响力报告 · 三色 Bento 数据网格（英 → 中）",
+          ja: "Google.org 2025 レポート・3色 Bento グリッド（英 → 日）",
+          de: "Google.org 2025 Impact Report · 3-Farben-Bento (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-brochure/google_p7_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-brochure/google_p7_zh_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-brochure/google_p7_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-brochure/google_p7_ja_dst.webp", langPair: "EN → JA" },
+        },
+      },
+      {
+        id: "google_p6",
+        srcImg: "/seo/translate-brochure/google_p6_src.webp",
+        dstImg: "/seo/translate-brochure/google_p6_es_dst.webp",
+        label: {
+          en: "Google.org 2025 Impact Report · Growth Chart & Bento Cards (EN → ES)",
+          zh: "Google.org 2025 年度报告 · Bento 数据卡与趋势图（英 → 中）",
+          ja: "Google.org 2025 レポート・Bento カード＆グラフ（英 → 日）",
+          de: "Google.org 2025 Impact Report · Bento-Karten & Chart (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-brochure/google_p6_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-brochure/google_p6_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-brochure/google_p6_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-brochure/google_p6_ja_dst.webp", langPair: "EN → JA" },
         },
       },
       {

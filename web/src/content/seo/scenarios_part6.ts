@@ -10,12 +10,18 @@ export const SCENARIOS_PART6: ScenarioSpec[] = [
       {
         id: "sds_zh",
         srcImg: "/seo/translate-sds/sds_zh_src.webp",
-        dstImg: "/seo/translate-sds/sds_zh_dst.webp",
+        dstImg: "/seo/translate-sds/sds_es_dst.webp",
         label: {
-          en: "SGS Safety Data Sheet · Embedded Footer Translated, Red Seal & QR Intact (EN → ZH)",
+          en: "SGS Safety Data Sheet · Embedded Footer Translated, Red Seal & QR Intact (EN → ES)",
           zh: "SGS 安全技术说明书 · 底部免责图片同步译出、红章手签与二维码无损（英 → 中）",
-          ja: "SGS 安全データシート・フッター画像も翻訳、印影＆QR完全保護（英 → 中）",
-          de: "SGS-Sicherheitsdatenblatt · Fußzeilen-Bild übersetzt, Siegel & QR intakt (EN → ZH)",
+          ja: "SGS 安全データシート・フッター画像も翻訳、印影＆QR完全保護（英 → 日）",
+          de: "SGS-Sicherheitsdatenblatt · Fußzeilen-Bild übersetzt, Siegel & QR intakt (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-sds/sds_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-sds/sds_zh_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-sds/sds_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-sds/sds_ja_dst.webp", langPair: "EN → JA" },
         },
       },
     ],

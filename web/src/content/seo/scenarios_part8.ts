@@ -8,14 +8,37 @@ export const SCENARIOS_PART8: ScenarioSpec[] = [
     translateImagesDefault: false,
     samples: [
       {
-        id: "large_report",
-        srcImg: "/seo/translate-brochure/google_p3_src.webp",
-        dstImg: "/seo/translate-brochure/google_p3_dst.webp",
+        id: "google_p7",
+        srcImg: "/seo/translate-brochure/google_p7_src.webp",
+        dstImg: "/seo/translate-brochure/google_p7_es_dst.webp",
         label: {
-          en: "Multi-Page Impact Report · Executive Editorial Spread (EN → ZH)",
-          zh: "长篇年度报告 · 人物肖像与多栏图文排版（英 → 中）",
-          ja: "長編レポート・2段組みエディトリアル見開き（英 → 中）",
-          de: "Mehrseitiger Bericht · 2-Spalten-Editorial (EN → ZH)",
+          en: "Google.org 2025 Impact Report · Page 7 · 3-Color Bento Grid (EN → ES)",
+          zh: "Google.org 2025 年度报告 · 第 7 页 · 三色 Bento 数据卡（英 → 中）",
+          ja: "Google.org 2025 レポート・P7・3色 Bento グリッド（英 → 日）",
+          de: "Google.org 2025 Impact Report · Seite 7 · 3-Farben-Bento (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-brochure/google_p7_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-brochure/google_p7_zh_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-brochure/google_p7_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-brochure/google_p7_ja_dst.webp", langPair: "EN → JA" },
+        },
+      },
+      {
+        id: "google_p6",
+        srcImg: "/seo/translate-brochure/google_p6_src.webp",
+        dstImg: "/seo/translate-brochure/google_p6_es_dst.webp",
+        label: {
+          en: "Google.org 2025 Impact Report · Page 6 · Growth Chart & Support (EN → ES)",
+          zh: "Google.org 2025 年度报告 · 第 6 页 · 趋势图与数据卡（英 → 中）",
+          ja: "Google.org 2025 レポート・P6・推移グラフ＆データカード（英 → 日）",
+          de: "Google.org 2025 Impact Report · Seite 6 · Wachstumschart (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-brochure/google_p6_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-brochure/google_p6_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-brochure/google_p6_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-brochure/google_p6_ja_dst.webp", langPair: "EN → JA" },
         },
       },
       {

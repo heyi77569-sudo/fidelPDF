@@ -22,10 +22,10 @@ export interface MarketingCroCopy {
 const EN_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "Brochures & Catalogs",
+    "translate-large-pdf": "Impact Reports & Large PDFs",
     "translate-technical-manual": "Technical Manuals",
     "translate-legal-document": "Legal Documents",
     "translate-diploma": "Diplomas & Transcripts",
-    "translate-large-pdf": "Large PDFs",
     "translate-medical-record": "Medical Records",
     "translate-bank-statement": "Bank Statements",
   },
@@ -74,10 +74,10 @@ const EN_MKT: MarketingCroCopy = {
 const ZH_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "外贸画册",
+    "translate-large-pdf": "年度报告 · 大文件",
     "translate-technical-manual": "产品说明书",
     "translate-legal-document": "法律合同",
     "translate-diploma": "学历与成绩单",
-    "translate-large-pdf": "大文件 PDF",
     "translate-medical-record": "医疗与化验单",
     "translate-bank-statement": "银行流水",
   },
@@ -126,10 +126,10 @@ const ZH_MKT: MarketingCroCopy = {
 const JA_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "製品パンフレット",
+    "translate-large-pdf": "年次レポート・大容量",
     "translate-technical-manual": "取扱説明書・マニュアル",
     "translate-legal-document": "契約書・法務文書",
     "translate-diploma": "卒業・成績証明書",
-    "translate-large-pdf": "大容量 PDF",
     "translate-medical-record": "診断書・検査表",
     "translate-bank-statement": "銀行明細",
   },
@@ -178,10 +178,10 @@ const JA_MKT: MarketingCroCopy = {
 const DE_MKT: MarketingCroCopy = {
   heroTabs: {
     "translate-brochure": "Broschüren & Kataloge",
+    "translate-large-pdf": "Berichte & Große PDFs",
     "translate-technical-manual": "Technische Handbücher",
     "translate-legal-document": "Verträge & Recht",
     "translate-diploma": "Diplome & Zeugnisse",
-    "translate-large-pdf": "Große PDFs",
     "translate-medical-record": "Arztbriefe & Labor",
     "translate-bank-statement": "Kontoauszüge",
   },

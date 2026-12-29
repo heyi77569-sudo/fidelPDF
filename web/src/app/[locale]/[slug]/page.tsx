@@ -8,10 +8,10 @@ import { TrustStrip, VsComparisonSection, WorkflowStepsSection } from "@/compone
 import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
 import {
-  extractLangPair,
   getPublishedScenarios,
   loadPublishedScenarioBySlug,
   loadPublishedScenarios,
+  resolveSampleForLocale,
 } from "@/lib/contentStore";
 import { LOCALES, buildAlternates, localePath, normalizeLocale } from "@/lib/i18n";
 import { getMarketingCroCopy } from "@/lib/marketingCopy";
@@ -68,15 +68,15 @@ export default async function ScenarioSeoPage({
   const others = (await loadPublishedScenarios()).filter((item) => item.slug !== sc.slug);
 
   const sampleCases = sc.samples.map((s) => {
-    const lbl = s.label[locale] || s.label.en;
+    const resolved = resolveSampleForLocale(s, locale);
     return {
       id: s.id,
-      title: lbl,
+      title: resolved.label,
       badge: copy.badge,
       subtitle: copy.subheadline,
-      langPair: extractLangPair(lbl),
-      srcImg: s.srcImg,
-      dstImg: s.dstImg,
+      langPair: resolved.langPair,
+      srcImg: resolved.srcImg,
+      dstImg: resolved.dstImg,
     };
   });
 

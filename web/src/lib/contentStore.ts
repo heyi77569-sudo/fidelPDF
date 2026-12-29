@@ -5,6 +5,7 @@ import {
   type ScenarioCategory,
   type ScenarioSpec,
 } from "@/content/seo";
+import type { ScenarioSample } from "@/content/seo/scenarios";
 import { LOCALES, type Locale } from "@/lib/i18n";
 
 export const SEO_CACHE_TAG = "seo-scenarios";
@@ -152,4 +153,16 @@ export function getScenarioCategory(slug: string): Exclude<ScenarioCategory, "al
 export function extractLangPair(label: string): string {
   const m = label.match(/[（(]([^（）()]*→[^（）()]*)[)）]/);
   return m ? m[1].trim() : "";
+}
+
+export function resolveSampleForLocale(sample: ScenarioSample, locale: Locale) {
+  const baseLabel = sample.label[locale] || sample.label.en;
+  const override = sample.byLocale?.[locale];
+  const srcImg = override?.srcImg || sample.srcImg;
+  const dstImg = override?.dstImg || sample.dstImg;
+  const langPair = override?.langPair || extractLangPair(baseLabel);
+  const label = override?.langPair
+    ? baseLabel.replace(/[（(][^（）()]*→[^（）()]*[)）]/, `(${override.langPair})`)
+    : baseLabel;
+  return { srcImg, dstImg, label, langPair };
 }

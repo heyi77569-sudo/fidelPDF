@@ -6,10 +6,10 @@ import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
 import type { ScenarioCategory } from "@/content/seo";
 import {
-  extractLangPair,
   getScenarioCategory,
   loadHeroFeaturedScenarios,
   loadPublishedScenarios,
+  resolveSampleForLocale,
 } from "@/lib/contentStore";
 import { buildAlternates, localePath, normalizeLocale } from "@/lib/i18n";
 import { getMarketingCroCopy } from "@/lib/marketingCopy";
@@ -37,31 +37,54 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const scenarios = await loadPublishedScenarios();
   const showcaseItems = scenarios.map((sc) => {
     const sample = sc.samples[0];
-    const sampleLabel = sample?.label[locale] || sample?.label.en || sc.copy[locale].title;
+    const resolved = sample ? resolveSampleForLocale(sample, locale) : null;
     return {
       id: sc.slug,
       title: sc.copy[locale].title,
       badge: sc.copy[locale].badge,
       subtitle: sc.copy[locale].subheadline,
       category: getScenarioCategory(sc.slug),
-      langPair: extractLangPair(sampleLabel),
-      srcImg: sample?.srcImg || "",
-      dstImg: sample?.dstImg || "",
+      langPair: resolved?.langPair || "",
+      srcImg: resolved?.srcImg || "",
+      dstImg: resolved?.dstImg || "",
       href: localePath(locale, `/${sc.slug}`),
     };
   });
 
   const featuredScenarios = await loadHeroFeaturedScenarios();
   const heroTabs: HeroStageTab[] = [];
+  const modalItems = [...showcaseItems];
+
+  const pageLabel = (num: number) =>
+    locale === "zh" ? `第 ${num} 页` : locale === "ja" ? `P${num}` : locale === "de" ? `Seite ${num}` : `Page ${num}`;
+
   for (const sc of featuredScenarios) {
     const found = showcaseItems.find((it) => it.id === sc.slug);
-    if (found) {
-      heroTabs.push({
-        id: sc.slug,
-        label: cro.heroTabs[sc.slug] || sc.copy[locale].title,
-        item: found,
-      });
+    if (!found) continue;
+    let variants: HeroStageTab["variants"];
+    if (sc.slug === "translate-large-pdf" && sc.samples.length >= 2) {
+      const p7 = resolveSampleForLocale(sc.samples[0], locale);
+      const p6 = resolveSampleForLocale(sc.samples[1], locale);
+      const p6Item = {
+        ...found,
+        id: `${sc.slug}-p6`,
+        title: p6.label,
+        langPair: p6.langPair,
+        srcImg: p6.srcImg,
+        dstImg: p6.dstImg,
+      };
+      modalItems.push(p6Item);
+      variants = [
+        { label: pageLabel(7), item: { ...found, title: p7.label } },
+        { label: pageLabel(6), item: p6Item },
+      ];
     }
+    heroTabs.push({
+      id: sc.slug,
+      label: cro.heroTabs[sc.slug] || sc.copy[locale].title,
+      item: found,
+      variants,
+    });
   }
 
   const categoryOrder: ScenarioCategory[] = ["all", "brochure", "manual", "finance", "certificate", "legal_med"];
@@ -117,7 +140,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
                 locale={locale}
                 item={heroTabs[0].item}
                 tabs={heroTabs}
-                allItems={showcaseItems}
+                allItems={modalItems}
                 beforeLabel={m.seoCommon.beforeLabel}
                 afterLabel={m.seoCommon.afterLabel}
               />

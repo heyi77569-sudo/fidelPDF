@@ -8,14 +8,31 @@ export const SCENARIOS_PART9: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
+        id: "scanned_sbi",
+        srcImg: "/seo/translate-bank-statement/sbi_src.webp",
+        dstImg: "/seo/translate-bank-statement/sbi_dst.webp",
+        label: {
+          en: "Scanned Bank Statement · Red Official Seal & Rule-Preserved Table (JA → EN)",
+          zh: "住信 SBI 扫描银行流水 · 红色印章与细表格线无损保留（日 → 英）",
+          ja: "住信SBIネット銀行 スキャン明細・朱肉印影＆罫線保護（日 → 英）",
+          de: "Gescannter Bankauszug · Rotes Siegel & feine Linien intakt (JA → EN)",
+        },
+      },
+      {
         id: "scanned_contract",
         srcImg: "/seo/translate-legal-document/mexico_scjn_en_src.webp",
         dstImg: "/seo/translate-legal-document/mexico_scjn_en_dst.webp",
         label: {
           en: "Scanned Legal Contract · OCR Inpainting & Blue Margin Signature (ES → EN)",
-          zh: "扫描版法律合同 · 高保真擦除重绘与蓝墨水边签保护（西 → 英）",
-          ja: "スキャン契約書・OCR修復＆青インク署名保護（西 → 英）",
-          de: "Gescannte PDF-Vertragsseite · OCR & blaue Signatur intakt (ES → EN)",
+          zh: "扫描版法律合同 · 高保真擦除重绘与蓝墨水边签保护（西 → 中）",
+          ja: "スキャン契約書・OCR修復＆青インク署名保護（西 → 日）",
+          de: "Gescannte PDF-Vertragsseite · OCR & blaue Signatur intakt (ES → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-legal-document/mexico_scjn_en_dst.webp", langPair: "ES → EN" },
+          zh: { dstImg: "/seo/translate-legal-document/mexico_scjn_zh_dst.webp", langPair: "ES → ZH" },
+          de: { dstImg: "/seo/translate-legal-document/mexico_scjn_de_dst.webp", langPair: "ES → DE" },
+          ja: { dstImg: "/seo/translate-legal-document/mexico_scjn_ja_dst.webp", langPair: "ES → JA" },
         },
       },
       {

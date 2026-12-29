@@ -14,7 +14,7 @@ export const enMessages: SiteMessages = {
     eyebrow: "ZERO BROKEN LAYOUTS · LIVE EDITABLE CANVAS",
     title: "Translate complex PDFs. Keep every pixel in place.",
     subtitle:
-      "From global brochures and technical manuals to bank statements and official certificates — 1:1 layout fidelity with a live canvas to polish the final 5%.",
+      "From architectural brochures, annual reports, and technical manuals to legal contracts and academic transcripts — 1:1 layout fidelity with a live canvas to polish the final 5%.",
     uploadTitle: "Drop a PDF to translate right now",
     uploadSub: "No sign-up required · First 3 pages appear in seconds · Supports scans & large PDFs",
     uploadBtn: "Upload PDF Free",

@@ -8,25 +8,20 @@ export const SCENARIOS_PART2: ScenarioSpec[] = [
     translateImagesDefault: false,
     samples: [
       {
-        id: "derby",
-        srcImg: "/seo/translate-diploma/derby_fr_src.webp",
-        dstImg: "/seo/translate-diploma/derby_fr_dst.webp",
-        label: {
-          en: "UK University Honours Degree · Crest & Gold Seal (EN → FR)",
-          zh: "英国大学荣誉学位证书 · 校徽与压印金章（英 → 法）",
-          ja: "英国大学学位記・紋章＆エンボス印章（英 → 仏）",
-          de: "Britische Abschlussurkunde · Wappen & Siegel (EN → FR)",
-        },
-      },
-      {
         id: "syracuse",
         srcImg: "/seo/translate-diploma/syracuse_es_src.webp",
         dstImg: "/seo/translate-diploma/syracuse_es_dst.webp",
         label: {
-          en: "Syracuse Parchment Transcript · Security Watermark (EN → ES)",
-          zh: "美国雪城大学官方成绩单 · 防伪斜水印保护（英 → 西）",
-          ja: "シラキュース大学公式成績証明書・透かし保護（英 → 西）",
-          de: "Offizielles Parchment-Zeugnis mit Wasserzeichen (EN → ES)",
+          en: "Syracuse Parchment Official Transcript · Security Seal & Watermark (EN → ES)",
+          zh: "美国雪城大学官方成绩单 · 蓝灰防伪水印与校徽保护（英 → 中）",
+          ja: "シラキュース大学公式成績証明書・透かし＆公印保護（英 → 日）",
+          de: "Offizielles Parchment-Zeugnis mit Wasserzeichen (EN → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-diploma/syracuse_es_dst.webp", langPair: "EN → ES" },
+          zh: { dstImg: "/seo/translate-diploma/syracuse_zh_dst.webp", langPair: "EN → ZH" },
+          de: { dstImg: "/seo/translate-diploma/syracuse_de_dst.webp", langPair: "EN → DE" },
+          ja: { dstImg: "/seo/translate-diploma/syracuse_ja_dst.webp", langPair: "EN → JA" },
         },
       },
       {
@@ -38,6 +33,17 @@ export const SCENARIOS_PART2: ScenarioSpec[] = [
           zh: "国内高校中英文成绩单 · 窄列高密课表（中 → 英）",
           ja: "大学成績証明書・高密度単位表（中 → 英）",
           de: "Hochschul-Notenspiegel mit schmalen Spalten (ZH → EN)",
+        },
+      },
+      {
+        id: "derby",
+        srcImg: "/seo/translate-diploma/derby_fr_src.webp",
+        dstImg: "/seo/translate-diploma/derby_fr_dst.webp",
+        label: {
+          en: "UK University Honours Degree · Crest & Gold Seal (EN → FR)",
+          zh: "英国大学荣誉学位证书 · 校徽与压印金章（英 → 法）",
+          ja: "英国大学学位記・紋章＆エンボス印章（英 → 仏）",
+          de: "Britische Abschlussurkunde · Wappen & Siegel (EN → FR)",
         },
       },
     ],

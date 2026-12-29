@@ -12,6 +12,7 @@ export interface HeroStageTab {
   id: string;
   label: string;
   item: CompareCaseItem;
+  variants?: { label: string; item: CompareCaseItem }[];
 }
 
 interface MacHeroStageProps {
@@ -36,17 +37,20 @@ export function MacHeroStage({
     id === "nanlite_p1" || id === "coral" || id === "apc" || id === "shandong";
 
   const [activeTabId, setActiveTabId] = useState(tabs?.[0]?.id || item.id);
+  const [variantIdx, setVariantIdx] = useState(0);
   const [viewMode, setViewMode] = useState<"split" | "curtain">(() =>
-    isLandscapeId(tabs?.[0]?.id || item.id) ? "curtain" : "split"
+    isLandscapeId(tabs?.[0]?.item.id || item.id) ? "curtain" : "split"
   );
   const [splitPct, setSplitPct] = useState(50);
   const [modalIdx, setModalIdx] = useState<number | null>(null);
   const c = getConsoleCopy(locale);
   const cro = getMarketingCroCopy(locale);
 
-  const activeItem = tabs?.find((t) => t.id === activeTabId)?.item || item;
+  const activeTab = tabs?.find((t) => t.id === activeTabId);
+  const variants = activeTab?.variants && activeTab.variants.length > 1 ? activeTab.variants : null;
+  const activeItem = variants ? variants[Math.min(variantIdx, variants.length - 1)].item : activeTab?.item || item;
   const openModalForActive = () => {
-    const found = allItems.findIndex((x) => x.id === activeItem.id);
+    const found = allItems.findIndex((x) => x.id === activeItem.id || x.dstImg === activeItem.dstImg);
     setModalIdx(found >= 0 ? found : 0);
   };
 
@@ -64,7 +68,9 @@ export function MacHeroStage({
                 aria-selected={active}
                 onClick={() => {
                   setActiveTabId(tab.id);
-                  setViewMode(isLandscapeId(tab.id) ? "curtain" : "split");
+                  setVariantIdx(0);
+                  const firstItem = tab.variants?.[0]?.item || tab.item;
+                  setViewMode(isLandscapeId(firstItem.id) ? "curtain" : "split");
                   setSplitPct(50);
                 }}
                 className={`cursor-pointer rounded-full px-4 py-1.5 text-[13.5px] font-semibold transition ${
@@ -101,7 +107,27 @@ export function MacHeroStage({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {variants && (
+              <div className="inline-flex rounded-full bg-[#e8e8ed] p-0.5 text-[11.5px]">
+                {variants.map((v, idx) => (
+                  <button
+                    key={v.label}
+                    type="button"
+                    onClick={() => {
+                      setVariantIdx(idx);
+                      setViewMode(isLandscapeId(v.item.id) ? "curtain" : "split");
+                      setSplitPct(50);
+                    }}
+                    className={`cursor-pointer rounded-full px-2.5 py-0.5 font-semibold transition ${
+                      idx === variantIdx ? "bg-white text-[#0071e3] shadow-xs" : "text-[#6e6e73]"
+                    }`}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="inline-flex rounded-full bg-[#e8e8ed] p-0.5 text-[11.5px]">
               {(["split", "curtain"] as const).map((m) => (
                 <button
@@ -313,10 +339,10 @@ export function MacSplitGallery({
                     className="block h-full w-full object-cover object-top"
                   />
                 </div>
-                <span className="absolute left-2 top-2 rounded-md border border-black/[0.08] bg-white/88 px-2 py-0.5 text-[10.5px] font-semibold text-[#1d1d1f] backdrop-blur-md">
+                <span className="absolute bottom-2 left-2 rounded-md border border-black/[0.08] bg-white/92 px-2 py-0.5 text-[10.5px] font-semibold text-[#1d1d1f] shadow-xs backdrop-blur-md">
                   {beforeLabel}
                 </span>
-                <span className="absolute right-2 top-2 rounded-md border border-black/[0.08] bg-white/88 px-2 py-0.5 text-[10.5px] font-semibold text-[#0071e3] backdrop-blur-md">
+                <span className="absolute bottom-2 right-2 rounded-md border border-[#0071e3]/15 bg-white/92 px-2 py-0.5 text-[10.5px] font-semibold text-[#0071e3] shadow-xs backdrop-blur-md">
                   {afterLabel}
                 </span>
               </div>

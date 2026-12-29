@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -14,9 +16,9 @@ import {
   unlockJobPagesApi,
   verifyOtpCode,
 } from "@/lib/platformApi";
-import { loadPublishedScenarios, mergePublishedScenarios } from "@/lib/contentStore";
+import { loadPublishedScenarios, mergePublishedScenarios, resolveSampleForLocale } from "@/lib/contentStore";
 import { uploadPdfAdaptive } from "@/lib/chunkedUpload";
-import { ALL_SCENARIOS } from "@/content/seo";
+import { ALL_SCENARIOS, HERO_FEATURED_SLUGS } from "@/content/seo";
 import robots from "@/app/robots";
 
 test("Option B pricing SKUs and deficit auto-highlight thresholds match SSOT", () => {
@@ -250,4 +252,26 @@ test("uploadPdfAdaptive routes small files directly and chunks large files with 
   assert.equal(putAttempts[2], 1);
   assert.equal(percents[percents.length - 1], 100);
   assert.equal(memStore.size, 0); // resume key cleaned on completion
+});
+
+test("Locale-aware showcases keep English primary cards free of EN->ZH and all WebP assets exist", () => {
+  const pubRoot = path.resolve(process.cwd(), "public");
+  assert.equal(HERO_FEATURED_SLUGS.length, 5);
+
+  for (const sc of ALL_SCENARIOS) {
+    assert.ok(sc.samples.length > 0, `scenario ${sc.slug} must have samples`);
+    const enPrimary = resolveSampleForLocale(sc.samples[0], "en");
+    assert.ok(
+      !enPrimary.langPair.endsWith("→ ZH") && !enPrimary.langPair.endsWith("→ 中"),
+      `English primary showcase for ${sc.slug} must not target Chinese, got ${enPrimary.langPair}`
+    );
+
+    for (const s of sc.samples) {
+      for (const loc of ["en", "zh", "de", "ja"] as const) {
+        const resolved = resolveSampleForLocale(s, loc);
+        assert.ok(fs.existsSync(path.join(pubRoot, resolved.srcImg)), `missing srcImg ${resolved.srcImg}`);
+        assert.ok(fs.existsSync(path.join(pubRoot, resolved.dstImg)), `missing dstImg ${resolved.dstImg}`);
+      }
+    }
+  }
 });
