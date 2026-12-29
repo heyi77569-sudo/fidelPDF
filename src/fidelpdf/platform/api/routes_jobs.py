@@ -1,0 +1,410 @@
+"""Commercial Jobs API: upload admission, 24h dedup, page-range unlock, watermarked preview, SSE, shred."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import uuid
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
+from sqlalchemy import text
+from sse_starlette.sse import EventSourceResponse
+
+from fidelpdf.pipeline import parse_page_range
+from fidelpdf.platform.adapters.storage import run_artifact_key
+from fidelpdf.platform.api.deps import (
+    GUEST_COOKIE,
+    client_ip_hash,
+    get_container,
+    get_optional_claims,
+    parse_guest_id,
+    require_user,
+)
+from fidelpdf.platform.ids import new_uuid7
+from fidelpdf.platform.pricing import recommend_sku_for_deficit
+from fidelpdf.platform.protocols import AuthTokenClaims, InsufficientCreditsError, PlatformError
+from fidelpdf.platform.services.watermark import stamp_preview_watermark
+from fidelpdf.platform.worker.shredder import shred_job_artifacts
+
+router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
+
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB hard cap (01_PRODUCT_DESIGN.md §2.3)
+
+
+class UnlockRequest(BaseModel):
+    page_range: Optional[str] = None
+
+
+class ExportRequest(BaseModel):
+    mode: str = "mono"
+
+
+def _parse_job_uuid(job_id: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(job_id)
+    except ValueError as exc:
+        raise PlatformError("Invalid job_id", status_code=400) from exc
+
+
+async def _load_owned_job(request: Request, job_id: uuid.UUID) -> dict[str, Any]:
+    container = get_container(request)
+    claims = get_optional_claims(request)
+    guest_id = parse_guest_id(request)
+    async with container.db.session() as sess:
+        row = (
+            await sess.execute(
+                text("SELECT * FROM jobs WHERE id = :jid"),
+                {"jid": job_id},
+            )
+        ).mappings().first()
+    if row is None:
+        raise PlatformError("Job not found", status_code=404)
+    owner_uid = row["owner_user_id"]
+    if owner_uid is not None:
+        if claims is None or (claims.user_id != owner_uid and claims.role != "admin"):
+            raise PlatformError("Forbidden", status_code=403)
+    else:
+        if guest_id is None or row["guest_id"] != guest_id:
+            if claims is None or claims.role != "admin":
+                raise PlatformError("Forbidden", status_code=403)
+    return dict(row)
+
+
+@router.get("")
+async def list_jobs(request: Request) -> dict[str, Any]:
+    """Lists user/guest jobs including greyed-out `status='purged'` rows for billing reconciliation."""
+    container = get_container(request)
+    claims = get_optional_claims(request)
+    guest_id = parse_guest_id(request)
+    if claims is None and guest_id is None:
+        return {"jobs": []}
+
+    async with container.db.session() as sess:
+        if claims is not None:
+            rows = (
+                await sess.execute(
+                    text(
+                        """
+                        SELECT id, filename, dst_lang, page_count, estimated_credits, charged_credits,
+                               status, unlocked_at, expires_at, purged_at, created_at
+                        FROM jobs WHERE owner_user_id = :uid
+                        ORDER BY created_at DESC LIMIT 50
+                        """
+                    ),
+                    {"uid": claims.user_id},
+                )
+            ).mappings().all()
+        else:
+            rows = (
+                await sess.execute(
+                    text(
+                        """
+                        SELECT id, filename, dst_lang, page_count, estimated_credits, charged_credits,
+                               status, unlocked_at, expires_at, purged_at, created_at
+                        FROM jobs WHERE owner_user_id IS NULL AND guest_id = :gid
+                        ORDER BY created_at DESC LIMIT 20
+                        """
+                    ),
+                    {"gid": guest_id},
+                )
+            ).mappings().all()
+    return {"jobs": [dict(r) for r in rows]}
+
+
+@router.post("")
+async def create_job(
+    request: Request,
+    response: Response,
+    file: UploadFile = File(...),
+    dst_lang: str = Form("zh"),
+    src_lang: str = Form("auto"),
+    preset: str = Form("general"),
+    translate_images: bool = Form(False),
+    source_slug: Optional[str] = Form(None),
+) -> dict[str, Any]:
+    container = get_container(request)
+    raw = await file.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise PlatformError("File exceeds 100 MB limit", status_code=413, code="ERR_FILE_TOO_LARGE")
+    if len(raw) < 5 or not raw[:1024].lstrip().startswith(b"%PDF-"):
+        raise PlatformError("Invalid PDF file header", status_code=400, code="ERR_INVALID_PDF")
+
+    claims = get_optional_claims(request)
+    guest_id = parse_guest_id(request)
+    ip_h = client_ip_hash(request)
+    file_sha = hashlib.sha256(raw).hexdigest()
+
+    if claims is None:
+        if guest_id is None:
+            guest_id = new_uuid7()
+            response.set_cookie(GUEST_COOKIE, str(guest_id), httponly=True, samesite="lax", max_age=86400 * 7)
+        await container.rate_limiter.check_guest_preview_limit(
+            guest_id=guest_id,
+            client_ip_hash=ip_h,
+            limit=container.settings.guest_daily_preview_limit,
+        )
+    else:
+        # 24h duplicate unlocked upload dedup (0 extra credit charge!)
+        async with container.db.session() as sess:
+            dup = (
+                await sess.execute(
+                    text(
+                        """
+                        SELECT id, status, page_count, charged_credits
+                        FROM jobs
+                        WHERE owner_user_id = :uid AND file_sha256 = :sha
+                          AND dst_lang = :dst AND translate_images = :timg
+                          AND unlocked_at IS NOT NULL AND purged_at IS NULL AND expires_at > now()
+                        ORDER BY created_at DESC LIMIT 1
+                        """
+                    ),
+                    {"uid": claims.user_id, "sha": file_sha, "dst": dst_lang, "timg": bool(translate_images)},
+                )
+            ).mappings().first()
+        if dup is not None:
+            return {
+                "job_id": str(dup["id"]),
+                "status": str(dup["status"]),
+                "deduplicated": True,
+                "message": "Already unlocked within 24h; redirected with 0 extra credits",
+            }
+
+    job_id = new_uuid7()
+    ws_rel = f"job_{job_id.hex[:16]}"
+    await container.storage.put_bytes(f"{ws_rel}/upload.pdf", raw, content_type="application/pdf")
+
+    async with container.db.session() as sess:
+        async with sess.begin():
+            await sess.execute(
+                text(
+                    """
+                    INSERT INTO jobs
+                        (id, owner_user_id, guest_id, client_ip_hash, source_slug, filename,
+                         file_sha256, file_size_bytes, src_lang, dst_lang, preset,
+                         translate_images, workspace_relpath)
+                    VALUES (:id, :uid, :gid, :iph, :slug, :fn, :sha, :sz, :src, :dst, :pr, :timg, :ws)
+                    """
+                ),
+                {
+                    "id": job_id,
+                    "uid": claims.user_id if claims else None,
+                    "gid": guest_id if claims is None else None,
+                    "iph": ip_h,
+                    "slug": source_slug,
+                    "fn": (file.filename or "upload.pdf")[:255],
+                    "sha": file_sha,
+                    "sz": len(raw),
+                    "src": src_lang,
+                    "dst": dst_lang,
+                    "pr": preset,
+                    "timg": bool(translate_images),
+                    "ws": ws_rel,
+                },
+            )
+
+    task_id = await container.queue.enqueue(
+        queue_name="fast_preview",
+        job_id=job_id,
+        task_type="preview_3p",
+        required_capability="cpu_fast",
+        priority=100,
+        payload={"workspace_relpath": ws_rel, "dst_lang": dst_lang, "translate_images": bool(translate_images)},
+    )
+    return {"job_id": str(job_id), "task_id": task_id, "status": "queued", "deduplicated": False}
+
+
+@router.post("/{job_id}/unlock")
+async def unlock_job(
+    job_id: str,
+    body: UnlockRequest,
+    request: Request,
+    claims: AuthTokenClaims = Depends(require_user),
+) -> Response:
+    jid = _parse_job_uuid(job_id)
+    job = await _load_owned_job(request, jid)
+    if job["purged_at"] is not None:
+        raise PlatformError("Document has been physically shredded", status_code=410)
+    page_count = int(job["page_count"] or 0)
+    if page_count <= 0:
+        raise PlatformError("Document is still parsing; retry shortly", status_code=409)
+
+    if body.page_range and body.page_range.strip():
+        selected = sorted(parse_page_range(body.page_range.strip(), page_count))
+    else:
+        selected = list(range(page_count))
+
+    container = get_container(request)
+    try:
+        res = await container.ledger.unlock_job_pages(
+            user_id=claims.user_id,
+            job_id=jid,
+            dst_lang=str(job["dst_lang"]),
+            selected_pages=selected,
+            enqueue_full_job=True,
+        )
+    except InsufficientCreditsError as exc:
+        async with container.db.session() as sess:
+            bal = int(
+                (await sess.execute(text("SELECT credits_balance FROM users WHERE id = :u"), {"u": claims.user_id})).scalar_one()
+            )
+            req = int(
+                (
+                    await sess.execute(
+                        text(
+                            "SELECT COALESCE(SUM(credit_cost), 0) FROM job_pages WHERE job_id = :j AND page_index = ANY(:p) AND unlocked = FALSE"
+                        ),
+                        {"j": jid, "p": selected},
+                    )
+                ).scalar_one()
+            )
+        rec = recommend_sku_for_deficit(req, bal)
+        return JSONResponse(
+            status_code=402,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "required_credits": req,
+                "current_balance": bal,
+                "recommended_sku": rec.sku,
+            },
+        )
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "ok": True,
+            "charged_credits": res.charged_credits,
+            "balance_after": res.balance_after,
+            "unlocked_pages": list(res.unlocked_page_indices),
+            "already_unlocked": res.already_unlocked,
+            "task_id": res.task_id,
+        },
+    )
+
+
+@router.get("/{job_id}/pages/{page_index}/image")
+async def get_page_preview_image(job_id: str, page_index: int, request: Request) -> Response:
+    """Locked pages ALWAYS return watermarked PNG (anti-abuse); unlocked pages return clean PNG."""
+    jid = _parse_job_uuid(job_id)
+    job = await _load_owned_job(request, jid)
+    if job["purged_at"] is not None:
+        raise PlatformError("Document purged", status_code=410)
+    container = get_container(request)
+
+    async with container.db.session() as sess:
+        unlocked = bool(
+            (
+                await sess.execute(
+                    text("SELECT unlocked FROM job_pages WHERE job_id = :j AND page_index = :p"),
+                    {"j": jid, "p": int(page_index)},
+                )
+            ).scalar_one_or_none()
+            or False
+        )
+
+    run_tok = max(1, int(job["active_run_token"] or 1))
+    ws_rel = str(job["workspace_relpath"])
+    variant = "clean" if unlocked else "wm"
+    key = run_artifact_key(ws_rel, run_tok, f"page_{page_index}_{variant}.png")
+
+    if container.settings.uses_presigned_urls and await container.storage.exists(key):
+        url = await container.storage.presign_get(key, expires_seconds=300)
+        if url:
+            return RedirectResponse(url=url, status_code=302)
+
+    if await container.storage.exists(key):
+        data = await container.storage.get_bytes(key)
+    else:
+        clean_key = run_artifact_key(ws_rel, run_tok, f"page_{page_index}_clean.png")
+        if not await container.storage.exists(clean_key):
+            raise PlatformError("Preview image not ready", status_code=404)
+        clean_bytes = await container.storage.get_bytes(clean_key)
+        data = clean_bytes if unlocked else stamp_preview_watermark(clean_bytes)
+
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={"X-FidelPDF-Watermarked": "0" if unlocked else "1", "Cache-Control": "private, max-age=60"},
+    )
+
+
+@router.post("/{job_id}/export")
+async def export_job(
+    job_id: str, body: ExportRequest, request: Request, claims: AuthTokenClaims = Depends(require_user)
+) -> dict[str, Any]:
+    """Strictly requires unlocked pages (402 otherwise); exports ONLY unlocked=TRUE pages."""
+    _ = claims
+    jid = _parse_job_uuid(job_id)
+    job = await _load_owned_job(request, jid)
+    if job["purged_at"] is not None:
+        raise PlatformError("Document purged", status_code=410)
+    if body.mode not in ("mono", "dual_side", "dual_alt"):
+        raise PlatformError("Invalid export mode", status_code=400)
+
+    container = get_container(request)
+    async with container.db.session() as sess:
+        unlocked_rows = (
+            await sess.execute(
+                text("SELECT page_index FROM job_pages WHERE job_id = :j AND unlocked = TRUE ORDER BY page_index ASC"),
+                {"j": jid},
+            )
+        ).scalars().all()
+    if not unlocked_rows:
+        raise InsufficientCreditsError("Unlock at least one page before exporting watermark-free PDF")
+
+    task_id = await container.queue.enqueue(
+        queue_name="export",
+        job_id=jid,
+        task_type=f"export_{body.mode}",
+        required_capability="cpu_fast",
+        priority=50,
+        payload={"mode": body.mode, "pages": [int(p) for p in unlocked_rows]},
+    )
+    return {"ok": True, "task_id": task_id, "mode": body.mode, "exported_pages": [int(p) for p in unlocked_rows]}
+
+
+@router.get("/{job_id}/events")
+async def stream_job_events(job_id: str, request: Request) -> EventSourceResponse:
+    jid = _parse_job_uuid(job_id)
+    await _load_owned_job(request, jid)
+    container = get_container(request)
+    raw_last = request.headers.get("last-event-id") or request.query_params.get("last_seq") or "0"
+    last_seq = int(raw_last) if str(raw_last).isdigit() else 0
+
+    async def _gen():
+        stream = container.event_bus.subscribe(jid, last_seq=last_seq)
+        try:
+            while True:
+                if getattr(request.app.state, "draining", False):
+                    yield {"retry": 1000, "event": "reconnect", "data": json.dumps({"reason": "rolling_upgrade"})}
+                    return
+                try:
+                    ev = await asyncio.wait_for(stream.__anext__(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield {"comment": "ping"}
+                    continue
+                except StopAsyncIteration:
+                    return
+                yield {"id": str(ev.seq), "event": ev.event_type, "data": json.dumps(ev.payload, ensure_ascii=False)}
+        finally:
+            await stream.aclose()
+
+    return EventSourceResponse(_gen())
+
+
+@router.delete("/{job_id}")
+async def delete_job_now(job_id: str, request: Request) -> dict[str, Any]:
+    jid = _parse_job_uuid(job_id)
+    job = await _load_owned_job(request, jid)
+    container = get_container(request)
+    deleted = await shred_job_artifacts(
+        session_factory=container.db.session_factory,
+        storage=container.storage,
+        job_id=jid,
+        workspace_relpath=str(job["workspace_relpath"]),
+    )
+    return {"ok": True, "job_id": str(jid), "deleted_files": deleted, "status": "purged"}

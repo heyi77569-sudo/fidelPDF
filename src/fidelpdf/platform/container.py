@@ -25,6 +25,7 @@ from fidelpdf.platform.protocols import (
     TaskQueueBackend,
     VisionProvider,
 )
+from fidelpdf.platform.services.auth_service import AuthService
 from fidelpdf.platform.services.ledger import CreditLedgerService
 
 
@@ -43,6 +44,7 @@ class AppContainer:
     rate_limiter: RateLimiter
     notifier: Notifier
     ledger: CreditLedgerService
+    auth_service: AuthService
 
     @classmethod
     def from_settings(
@@ -93,6 +95,13 @@ class AppContainer:
         rate_limiter = PostgresRateLimiter(db.session_factory)
         notifier = ResendNotifier(api_key=settings.resend_api_key)
         ledger = CreditLedgerService(db.session_factory)
+        auth_service = AuthService(
+            session_factory=db.session_factory,
+            auth_provider=auth,
+            notifier=notifier,
+            admin_emails=settings.admin_emails,
+            refresh_ttl_days=settings.jwt_refresh_ttl_days,
+        )
 
         return cls(
             settings=settings,
@@ -106,6 +115,7 @@ class AppContainer:
             rate_limiter=rate_limiter,
             notifier=notifier,
             ledger=ledger,
+            auth_service=auth_service,
         )
 
     async def start(self) -> None:
