@@ -57,6 +57,7 @@ fidelpdf qa sample.pdf --langs zh --provider mock --strict
 | **7. 多机存储与 `ir_version` 冲突** | 使用 MinIO 模拟 `S3StorageBackend` 跑上传/拉取/回传；另构造双客户端带旧 `ir_version` 并发 `PATCH /ir` | S3 Presigned 读写字节一致；并发旧版本编辑后发者必返 `409 Conflict` 防静默覆盖 |
 | **8. `SIGTERM` 优雅缩容与跨机接管** | 向正在跑任务的 Worker A 发 `SIGTERM`（或 `SIGKILL` 模拟宕机），同时保留 Worker B 在线 | `SIGTERM` 后 Worker A 置 `draining` 完成当前页释放退出；`SIGKILL` 90s 租约到期后由 Worker B 按页断点接管跑通，**0 重复扣点**、已译页不重调 LLM |
 | **9. 网络分区脑裂与 Fencing 护栏** | ① 并发重复提交同文档同类任务；② 模拟 Worker A(`token=1`) 失联超 90s 后 Worker B(`token=2`) 接管并提交 `active_run_token=2`，再放行 Worker A 延迟写库与写 `runs/1/`；③ 另测 JWT 过期静默刷新与 `token_version` 吊销 | ① `uniq_active_task_per_job` 拦下重复入队；② Worker A 触发本地 80s 看门狗自停，强制复活写 DB 返回 0 行抛 `LeaseLostError`，`active_run_token` 仍为 `2` 零文件覆盖；③ 旧 Refresh Token 吊销后必返 `401` |
+| **10. SSE `LISTEN` 强杀断链自愈（必测）** | 保持 2 条活跃 SSE 流期间，在 PG 执行 `SELECT pg_terminate_backend(pid)` 强杀 `api` 唯一 `LISTEN` 连接，同时 Worker 连续写入 5 条 `job_events` | `PostgresEventBus` `≤ 2s` 自动重连并广播 `_CATCHUP` 哨兵；两条在线 SSE 自动从 `job_events` 补齐断链期间全部 5 条事件，**0 丢消息、0 重复、0 乱序** |
 
 ---
 
