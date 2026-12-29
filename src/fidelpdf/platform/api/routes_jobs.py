@@ -274,7 +274,7 @@ async def create_job(
 
         job_id = new_uuid7()
         ws_rel = f"job_{job_id.hex}"
-        await container.storage.upload_file(tmp_path, f"{ws_rel}/upload.pdf", content_type="application/pdf")
+        await container.storage.put_file(f"{ws_rel}/upload.pdf", tmp_path, content_type="application/pdf")
     finally:
         try:
             tmp_path.unlink(missing_ok=True)

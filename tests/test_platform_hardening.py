@@ -153,6 +153,15 @@ async def test_streaming_upload_size_cap_page_cap_queue_503_and_user_429(tmp_pat
         r400 = await client.post("/api/v1/jobs", files={"file": ("6p.pdf", six_page_pdf, "application/pdf")}, headers=headers)
         assert r400.status_code == 400 and r400.json()["code"] == "ERR_TOO_MANY_PAGES"
 
+        # 5) Happy-path streaming upload (2-page valid PDF) -> 200 OK & persisted via storage.put_file()
+        two_page_pdf = build_synthetic_pdf_bytes(num_pages=2)
+        r200 = await client.post("/api/v1/jobs", files={"file": ("ok.pdf", two_page_pdf, "application/pdf")}, headers=headers)
+        assert r200.status_code == 200
+        body200 = r200.json()
+        assert body200["page_count"] == 2 and body200["status"] == "queued"
+        jid_hex = body200["job_id"].replace("-", "")
+        assert await ctr.storage.exists(f"job_{jid_hex}/upload.pdf") is True
+
 
 @pytest.mark.asyncio
 async def test_otp_per_ip_hourly_rate_limit() -> None:

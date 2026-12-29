@@ -313,7 +313,13 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
 
       try {
         const res = await fetch("/api/v1/jobs", { method: "POST", body: fd });
-        const data = await res.json();
+        const rawText = await res.text();
+        let data: Record<string, any> = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = { message: rawText || `HTTP ${res.status}` };
+        }
         if (!res.ok) {
           setRunning(false);
           setStatusText(data.message || data.detail || `HTTP ${res.status}`);

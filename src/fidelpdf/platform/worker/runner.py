@@ -147,7 +147,7 @@ class WorkerRunner:
             await asyncio.to_thread(FidelPDFEngine().render, ws_dir, dst_lang, out_path, mode=mode)
             if pages:
                 await asyncio.to_thread(slice_pdf_to_unlocked_pages, out_path, pages, mode)
-            await self._storage.upload_file(out_path, f"{ws_rel}/{fname}", content_type="application/pdf")
+            await self._storage.put_file(f"{ws_rel}/{fname}", out_path, content_type="application/pdf")
             return "ready"
 
         local_pdf = ws_dir / "upload.pdf"
