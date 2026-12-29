@@ -174,16 +174,51 @@ class WorkerRunner:
             pages_spec = ",".join(str(int(p) + 1) for p in task.payload["pages"])
 
         loop = asyncio.get_running_loop()
-        pending_events: list[asyncio.Future[Any]] = []
+        event_queue: asyncio.Queue[Optional[tuple[str, dict[str, Any]]]] = asyncio.Queue()
+        preview_only_indices: Optional[set[int]] = None
+        if pages_spec == "1-3":
+            preview_only_indices = {0, 1, 2}
+
+        async def _drain_events() -> None:
+            if self._event_bus is None:
+                return
+            last_stage_key: Optional[tuple[Any, ...]] = None
+            last_stage_ts = 0.0
+            while True:
+                item = await event_queue.get()
+                if item is None:
+                    return
+                ev_name, ev_data = item
+                # Skip untranslated empty skeleton pages during 3-page preview bursts (e.g. 375p books)
+                if ev_name == "page_ready" and preview_only_indices is not None:
+                    pg = ev_data.get("page") if isinstance(ev_data, dict) else None
+                    pidx = pg.get("page_index") if isinstance(pg, dict) else ev_data.get("page_index")
+                    blocks = pg.get("blocks") if isinstance(pg, dict) else None
+                    if pidx is not None and int(pidx) not in preview_only_indices and not blocks:
+                        continue
+                # Throttle rapid identical stage_changed bursts to 1 write / 300ms (always flush transitions & done==total)
+                if ev_name == "stage_changed" and isinstance(ev_data, dict):
+                    s_key = (ev_data.get("stage"), ev_data.get("step"), ev_data.get("status"))
+                    done_v = ev_data.get("done")
+                    tot_v = ev_data.get("total")
+                    now_t = loop.time()
+                    is_final = done_v is not None and tot_v is not None and done_v >= tot_v
+                    if s_key == last_stage_key and not is_final and (now_t - last_stage_ts) < 0.30:
+                        continue
+                    last_stage_key = s_key
+                    last_stage_ts = now_t
+                try:
+                    await self._event_bus.publish(task.job_id, ev_name, ev_data)
+                except Exception as exc:
+                    logger.warning("Event publish dropped for job %s (%s): %s", task.job_id, ev_name, exc)
+
+        drain_task = asyncio.create_task(_drain_events())
 
         def _on_event(ev_name: str, ev_data: dict[str, Any]) -> None:
             if self._event_bus is None:
                 return
             try:
-                fut = asyncio.run_coroutine_threadsafe(
-                    self._event_bus.publish(task.job_id, ev_name, ev_data), loop
-                )
-                pending_events.append(fut)
+                loop.call_soon_threadsafe(event_queue.put_nowait, (ev_name, ev_data))
             except Exception:
                 pass
 
@@ -194,23 +229,30 @@ class WorkerRunner:
             provider = build_provider(provider_name="mock", target_lang=dst_lang)
 
         engine = FidelPDFEngine()
-        ir_doc = await run_fast_start_job_async(
-            engine,
-            ws,
-            job_id=str(task.job_id),
-            src_lang=src_lang,
-            dst_lang=dst_lang,
-            preset=preset,
-            pages_spec=pages_spec,
-            provider=provider,
-            doc_preflight=doc_preflight,
-            outlines=outlines,
-            skeleton_pages=skeleton_pages,
-            translate_images=translate_images,
-            reused_base=ws.base_ir_path.is_file() and ws.shared_clean_base_path.is_file(),
-            fast_first_pages=3,
-            on_event=_on_event,
-        )
+        try:
+            ir_doc = await run_fast_start_job_async(
+                engine,
+                ws,
+                job_id=str(task.job_id),
+                src_lang=src_lang,
+                dst_lang=dst_lang,
+                preset=preset,
+                pages_spec=pages_spec,
+                provider=provider,
+                doc_preflight=doc_preflight,
+                outlines=outlines,
+                skeleton_pages=skeleton_pages,
+                translate_images=translate_images,
+                reused_base=ws.base_ir_path.is_file() and ws.shared_clean_base_path.is_file(),
+                fast_first_pages=3,
+                on_event=_on_event,
+            )
+        finally:
+            try:
+                event_queue.put_nowait(None)
+            except Exception:
+                pass
+            await drain_task
 
         if self._session_factory is not None:
             total_est = 0
@@ -223,30 +265,33 @@ class WorkerRunner:
                             ch, has_translatable_blocks=has_tx, translate_images=translate_images
                         )
                         total_est += cost
+                        page_st = (
+                            "previewed"
+                            if (preview_only_indices is not None and int(p.page_index) in preview_only_indices)
+                            else ("pending" if preview_only_indices is not None else "translated")
+                        )
                         await sess.execute(
                             sql_text(
                                 """
                                 INSERT INTO job_pages (job_id, page_index, route_channel, credit_cost, status)
-                                VALUES (:jid, :pidx, :ch, :cost, 'translated')
+                                VALUES (:jid, :pidx, :ch, :cost, :pst)
                                 ON CONFLICT (job_id, page_index) DO UPDATE SET
                                     route_channel = EXCLUDED.route_channel,
                                     credit_cost = EXCLUDED.credit_cost,
-                                    status = 'translated',
+                                    status = CASE
+                                        WHEN job_pages.status = 'translated' THEN 'translated'
+                                        ELSE EXCLUDED.status
+                                    END,
                                     updated_at = now()
                                 """
                             ),
-                            {"jid": task.job_id, "pidx": int(p.page_index), "ch": ch, "cost": cost},
+                            {"jid": task.job_id, "pidx": int(p.page_index), "ch": ch, "cost": cost, "pst": page_st},
                         )
                     await sess.execute(
                         sql_text("UPDATE jobs SET page_count = :pc, estimated_credits = :ec, updated_at = now() WHERE id = :jid"),
                         {"jid": task.job_id, "pc": len(ir_doc.pages), "ec": total_est},
                     )
 
-        for fut in pending_events:
-            try:
-                await asyncio.wrap_future(fut)
-            except Exception:
-                pass
         if self._event_bus is not None:
             await self._event_bus.publish(
                 task.job_id,
@@ -339,15 +384,24 @@ class WorkerRunner:
         last_hb = 0.0
         try:
             while not self.draining:
-                now = asyncio.get_running_loop().time()
-                if now - last_hb >= self._hb_interval:
-                    await self._report_worker_heartbeat()
-                    last_hb = now
-                claimed = await self.poll_and_spawn_once()
-                if not claimed:
-                    await asyncio.sleep(self._poll_interval)
+                try:
+                    now = asyncio.get_running_loop().time()
+                    if now - last_hb >= self._hb_interval:
+                        await self._report_worker_heartbeat()
+                        last_hb = now
+                    claimed = await self.poll_and_spawn_once()
+                    if not claimed:
+                        await asyncio.sleep(self._poll_interval)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception("Worker poll loop error (retrying in 2s): %s", exc)
+                    await asyncio.sleep(2.0)
 
-            await self._report_worker_heartbeat()
+            try:
+                await self._report_worker_heartbeat()
+            except Exception:
+                pass
             if self._in_flight:
                 done, pending = await asyncio.wait(self._in_flight, timeout=drain_grace_seconds)
                 for p in pending:

@@ -34,6 +34,16 @@ async def shred_job_artifacts(
                 ),
                 {"jid": job_id},
             )
+            await sess.execute(
+                text(
+                    """
+                    UPDATE task_queue
+                    SET status = 'dead', locked_until = NULL, last_error = 'job_purged', updated_at = now()
+                    WHERE job_id = :jid AND status IN ('queued','running')
+                    """
+                ),
+                {"jid": job_id},
+            )
     return deleted_files
 
 

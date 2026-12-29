@@ -56,6 +56,7 @@ class PostgresEventBus:
         self._stop_event = asyncio.Event()
         self._connected = False
         self._reconnect_count = 0
+        self._publish_sem = asyncio.Semaphore(4)
 
     @property
     def reconnect_count(self) -> int:
@@ -165,25 +166,26 @@ class PostgresEventBus:
 
     async def publish(self, job_id: uuid.UUID, event_type: str, payload: dict[str, Any]) -> int:
         """Persist event in job_events and emit `< 200B` lightweight pg_notify in the same txn."""
-        async with self._sf() as sess:
-            res = await sess.execute(
-                text(
-                    """
-                    INSERT INTO job_events (job_id, event_type, payload)
-                    VALUES (:jid, :etype, CAST(:pl AS jsonb))
-                    RETURNING seq
-                    """
-                ),
-                {"jid": job_id, "etype": event_type, "pl": json.dumps(payload, ensure_ascii=False)},
-            )
-            seq = int(res.scalar_one())
-            signal = json.dumps({"job_id": str(job_id), "seq": seq}, separators=(",", ":"))
-            await sess.execute(
-                text("SELECT pg_notify(:ch, :sig)"),
-                {"ch": CHANNEL_NAME, "sig": signal},
-            )
-            await sess.commit()
-            return seq
+        async with self._publish_sem:
+            async with self._sf() as sess:
+                res = await sess.execute(
+                    text(
+                        """
+                        INSERT INTO job_events (job_id, event_type, payload)
+                        VALUES (:jid, :etype, CAST(:pl AS jsonb))
+                        RETURNING seq
+                        """
+                    ),
+                    {"jid": job_id, "etype": event_type, "pl": json.dumps(payload, ensure_ascii=False)},
+                )
+                seq = int(res.scalar_one())
+                signal = json.dumps({"job_id": str(job_id), "seq": seq}, separators=(",", ":"))
+                await sess.execute(
+                    text("SELECT pg_notify(:ch, :sig)"),
+                    {"ch": CHANNEL_NAME, "sig": signal},
+                )
+                await sess.commit()
+                return seq
 
     async def _fetch_after(self, job_id: uuid.UUID, last_seq: int) -> list[JobEventMessage]:
         if self._fetch_events_fn is not None:

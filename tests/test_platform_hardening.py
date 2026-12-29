@@ -328,3 +328,69 @@ async def test_chunked_upload_init_resume_verify_complete_and_orphan_purge(tmp_p
     removed = purge_stale_upload_sessions(tmp_path / "storage", max_age_hours=2.0, now_ts=now)
     assert removed == 1
     assert old_dir.exists() is False and new_dir.exists() is True
+
+
+@pytest.mark.asyncio
+async def test_event_bus_publish_concurrency_bounded_and_worker_loop_survives_db_error(tmp_path: Path) -> None:
+    import asyncio
+
+    from fidelpdf.platform.adapters.pg_event_bus import PostgresEventBus
+    from fidelpdf.platform.adapters.storage import LocalStorageBackend
+    from fidelpdf.platform.worker.runner import WorkerRunner
+
+    active = 0
+    max_active = 0
+
+    class _SlowSess:
+        async def execute(self, _stmt: Any, _params: Any = None) -> Any:
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return SimpleNamespace(scalar_one=lambda: 1)
+
+        async def commit(self) -> None:
+            pass
+
+    @contextlib.asynccontextmanager
+    async def _sf():
+        yield _SlowSess()
+
+    bus = PostgresEventBus(listen_dsn="postgresql://x", session_factory=_sf)  # type: ignore[arg-type]
+    jid = new_uuid7()
+    await asyncio.gather(*(bus.publish(jid, "stage_changed", {"i": i}) for i in range(25)))
+    assert max_active <= 4  # Bounded by semaphore -> never exhausts 20-conn QueuePool!
+
+    # WorkerRunner.run_forever() must survive transient DB errors without crashing
+    calls = 0
+
+    class _FlakyQueue:
+        async def claim_next(self, **_kw: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("transient QueuePool timeout")
+            runner.request_drain()
+            return None
+
+    runner = WorkerRunner(
+        worker_id="w-resilient",
+        host_name="h",
+        queues=("fast_preview",),
+        capabilities=("cpu_fast",),
+        queue_backend=_FlakyQueue(),  # type: ignore[arg-type]
+        storage=LocalStorageBackend(tmp_path / "ws"),
+        poll_interval_seconds=0.01,
+    )
+    # Monkey-patch sleep to keep test instant
+    orig_sleep = asyncio.sleep
+    async def _fast_sleep(_t: float) -> None:
+        await orig_sleep(0.005)
+    old = asyncio.sleep
+    asyncio.sleep = _fast_sleep  # type: ignore[assignment]
+    try:
+        await runner.run_forever(drain_grace_seconds=1.0)
+    finally:
+        asyncio.sleep = old  # type: ignore[assignment]
+    assert calls >= 2
