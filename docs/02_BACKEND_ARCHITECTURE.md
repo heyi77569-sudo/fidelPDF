@@ -53,9 +53,10 @@ flowchart TD
 | **4. 准入限流与背压** | ① 游客 `guest_id` / `client_ip_hash` 每 24h 最多 **3 次**免费前 3 页预览（**强制查 PG `jobs` 表计数，严禁放进程内存，确保多 `api` 一致**）；<br>② 单登录用户最多 **2 个**并发 `running` 重任务；<br>③ 队列积压 `> 50` 个任务时新提交返回 `HTTP 503 + Retry-After`；<br>④ 单个 Worker 内 LLM 并发由 `FIDELPDF_MAX_CONCURRENCY=6` 控制，配合指数退避应对上游 `429`。 | 单文件 ≤ `100 MB` / ≤ `300 页`；<br>画布单页渲染与改字重排仍在 `api` 快速路径（`< 150ms`，受单页 PNG 磁盘缓存保护） |
 
 ### 2.3 跨进程 SSE 多路复用推送（单连接 Fan-out Hub，不打爆 PG 连接数）
-- **严禁 1 浏览器 = 1 条 PG 连接**：每个 `api` worker 进程只维护 **1 条** 持久化直连 PG 的 `LISTEN fidel_job_events` 连接，进程内用 `dict[job_id, set[asyncio.Queue]]` 做内存广播（1,000 并发浏览器 SSE 流仅消耗 2 条 PG 连接）。
-- Worker 完成单页或阶段状态后，在事务内更新 `job_pages`/`jobs` 并写入 `job_events(seq BIGSERIAL, job_id, event_type, payload)`，随后执行 `SELECT pg_notify('fidel_job_events', json_build_object('job_id', job_id, 'seq', seq)::text)`；
-- `GET /api/v1/jobs/{job_id}/events` 建立连接时先查 `job_events WHERE job_id = $1 AND seq > $last_event_id` 补齐断线遗漏，再挂接内存队列实时转发，每 15 秒发送 `: ping` 保活，终态自动关闭。
+- **严禁 1 浏览器 = 1 条 PG 连接**：每个 `api` worker 进程只维护 **1 条** 直连 PG（走 `DATABASE_LISTEN_URL`，绕过 PgBouncer）的 `LISTEN fidel_job_events` 连接，进程内用 `dict[job_id, set[asyncio.Queue]]` 做内存广播（1,000 并发浏览器仅占 2 条 PG 连接；PG 全局广播确保任意台 `api` 均能收到异地 Worker 进度）。
+- **轻量载荷规避 8 KB 上限**：Worker 事务内先写 `job_events(seq BIGSERIAL, job_id, event_type, payload)`，再发 `SELECT pg_notify('fidel_job_events', '{"job_id":"...","seq":12,"event":"page_done"}')`（严控 `< 200 字节`，绝不把整页大 IR 塞入 `NOTIFY`；前端按需拉 `GET /ir`）。
+- **零丢消息、零乱序建立顺序（防时间窗竞态）**：`GET /api/v1/jobs/{job_id}/events` 建立连接时必须**① 先注册本地 `subs[job_id].add(q)` 开始缓冲实时通知 → ② 再查 `job_events WHERE job_id = $1 AND seq > $last_event_id` 补发历史遗漏 → ③ 消费 `q` 时跳过 `seq <= last_sent_seq` 去重**，每 15 秒发 `: ping` 保活，终态自动关流。
+- **单连接闪断自愈**：`PostgresEventBus` 监听协程带自动重连与指数退避；重连成功后主动唤醒所有活跃 SSE 从 `job_events` 做一次增量补拉，彻底避免监听断开变哑巴（未来每秒事件超万级时，零改动将 `EventBus` 换为 `RedisEventBus`）。
 
 ### 2.4 多 API 与多机 Worker 水平扩展设计（V1.0 预留零重构抽象）
 为保证从 **Stage A（单机）→ Stage B（1 控制面 + N 台纯 Worker 机）→ Stage C（多 API 多活）** 平滑扩展且业务代码零重写，V1.0 必须固化以下 6 项约束：
