@@ -96,62 +96,83 @@ export function UnlockModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm" role="dialog" aria-modal="true">
-      <div className="relative max-h-[90vh] w-full max-w-[780px] overflow-y-auto rounded-3xl border border-black/10 bg-white p-6 shadow-2xl">
-        <button type="button" onClick={onClose} aria-label="Close" className="absolute right-4 top-4 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[#6e6e73] hover:bg-black/5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-md" role="dialog" aria-modal="true">
+      <div className="relative max-h-[90vh] w-full max-w-[820px] overflow-y-auto rounded-[26px] border border-black/[0.08] bg-white/95 p-7 shadow-[0_24px_80px_rgba(0,0,0,0.22)] backdrop-blur-2xl">
+        <button type="button" onClick={onClose} aria-label="Close" className="absolute right-5 top-5 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-black/[0.04] text-[#6e6e73] transition hover:bg-black/[0.08] hover:text-[#1d1d1f]">
           <X className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#0071e3]/10 text-[#0071e3]">
             <Unlock className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-[20px] font-extrabold tracking-tight text-[#1d1d1f]">
-              {isZh ? "解锁无水印译文与全文导出" : "Unlock Watermark-Free Translation"}
+            <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-[#1d1d1f]">
+              {isZh ? "解锁无水印译文与 PDF 导出" : "Unlock Watermark-Free PDF"}
             </h2>
-            <p className="text-[12.5px] text-[#6e6e73]">
-              {isZh ? `当前余额 ${currentBalance} 点 · 已解锁页不会重复扣费` : `Current balance: ${currentBalance} pts · Already unlocked pages are never charged twice`}
+            <p className="mac-num text-[12.5px] text-[#6e6e73]">
+              {isZh ? `当前余额 ${currentBalance} 点 · 已解锁页面永不重复计费` : `Available balance: ${currentBalance} pts · Unlocked pages are never charged twice`}
             </p>
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <button type="button" onClick={() => { setMode("all"); setDeficitInfo(null); }} className={`cursor-pointer rounded-2xl border p-3.5 text-left transition ${mode === "all" ? "border-[#0071e3] bg-[#0071e3]/[0.05]" : "border-black/10 hover:bg-[#f5f5f7]"}`}>
-            <div className="text-[13.5px] font-bold text-[#1d1d1f]">{isZh ? `解锁整本（${pagesMeta.length} 页）` : `Full Document (${pagesMeta.length} pages)`}</div>
-            <div className="mt-0.5 text-[12px] text-[#6e6e73]">{isZh ? "一步解锁所有页面与完整 PDF 导出" : "Unlock every page and full watermark-free export"}</div>
+        {/* Authentic macOS Segmented Control */}
+        <div className="mt-5 inline-grid w-full grid-cols-2 rounded-[14px] bg-[#f2f2f7] p-1">
+          <button
+            type="button"
+            onClick={() => { setMode("all"); setDeficitInfo(null); }}
+            className={`cursor-pointer rounded-[11px] py-2 text-[13px] font-medium transition ${
+              mode === "all" ? "bg-white text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-[#6e6e73] hover:text-[#1d1d1f]"
+            }`}
+          >
+            {isZh ? `解锁整本（${pagesMeta.length} 页）` : `Full Document (${pagesMeta.length} pages)`}
           </button>
-          <button type="button" onClick={() => { setMode("custom"); setDeficitInfo(null); }} className={`cursor-pointer rounded-2xl border p-3.5 text-left transition ${mode === "custom" ? "border-[#0071e3] bg-[#0071e3]/[0.05]" : "border-black/10 hover:bg-[#f5f5f7]"}`}>
-            <div className="text-[13.5px] font-bold text-[#1d1d1f]">{isZh ? "自选页码解锁" : "Custom Page Range"}</div>
-            <div className="mt-0.5 text-[12px] text-[#6e6e73]">{isZh ? "仅为你需要的页面付费（如 1-3, 8）" : "Pay only for specific pages (e.g. 1-3, 8)"}</div>
+          <button
+            type="button"
+            onClick={() => { setMode("custom"); setDeficitInfo(null); }}
+            className={`cursor-pointer rounded-[11px] py-2 text-[13px] font-medium transition ${
+              mode === "custom" ? "bg-white text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-[#6e6e73] hover:text-[#1d1d1f]"
+            }`}
+          >
+            {isZh ? "自选页码范围" : "Custom Page Range"}
           </button>
         </div>
 
         {mode === "custom" && (
           <div className="mt-3">
-            <input value={customRange} onChange={(e) => setCustomRange(e.target.value)} placeholder="1-3, 8" className="h-10 w-full rounded-xl border border-black/15 bg-[#f5f5f7] px-3.5 text-[13.5px] outline-none focus:border-[#0071e3] focus:bg-white" />
+            <input
+              value={customRange}
+              onChange={(e) => setCustomRange(e.target.value)}
+              placeholder={isZh ? "输入页码，如 1-3, 8" : "Enter page range, e.g. 1-3, 8"}
+              className="mac-num h-10 w-full rounded-xl border border-black/10 bg-[#f5f5f7] px-3.5 text-[13.5px] text-[#1d1d1f] outline-none transition focus:border-[#0071e3] focus:bg-white focus:ring-2 focus:ring-[#0071e3]/15"
+            />
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#f5f5f7] px-4 py-3 text-[13px]">
-          <span>
-            {isZh ? `已选 ${selectedIndices.length} 页 · 预估需` : `Selected ${selectedIndices.length} page(s) · Estimated:`}{" "}
-            <b className="text-[#0071e3]">{estimatedCredits} pts</b>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/[0.05] bg-[#f5f5f7]/80 px-4 py-3 text-[13px]">
+          <span className="mac-num text-[#424245]">
+            {isZh ? `已选 ${selectedIndices.length} 页 · 预计消耗` : `Selected ${selectedIndices.length} page(s) · Estimated:`}{" "}
+            <strong className="font-semibold text-[#0071e3]">{estimatedCredits} {isZh ? "点" : "pts"}</strong>
           </span>
-          <button type="button" disabled={busy} onClick={() => void handleUnlock()} className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[#0071e3] px-5 text-[13px] font-semibold text-white hover:bg-[#0077ed] disabled:opacity-50">
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            {isZh ? "立即扣点解锁" : "Unlock Now"}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleUnlock()}
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[#0071e3] px-5 text-[13px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.3)] transition hover:bg-[#0077ed] disabled:opacity-50"
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            {isZh ? "扣点解锁" : "Unlock Now"}
           </button>
         </div>
 
-        {error && <div className="mt-3 rounded-xl border border-red-500/25 bg-red-50 px-3.5 py-2 text-[12.5px] text-red-700">{error}</div>}
+        {error && <div className="mt-3 rounded-xl border border-red-500/20 bg-red-50 px-3.5 py-2 text-[12.5px] text-red-700">{error}</div>}
 
         {deficitInfo && (
-          <div className="mt-5 border-t border-black/[0.08] pt-5">
-            <div className="mb-3 rounded-2xl border border-amber-500/30 bg-amber-50 px-4 py-2.5 text-[13px] text-amber-950">
+          <div className="mt-6 border-t border-black/[0.07] pt-5">
+            <div className="mac-num mb-4 rounded-2xl border border-[#0071e3]/20 bg-[#0071e3]/[0.05] px-4 py-2.5 text-[12.5px] text-[#1d1d1f]">
               {isZh
-                ? `余额不足：本次需 ${deficitInfo.required} 点，当前 ${deficitInfo.balance} 点。已为您自动高亮最匹配点数包，支付返回后将自动扣点续跑！`
-                : `Insufficient credits: need ${deficitInfo.required} pts, balance is ${deficitInfo.balance} pts. Choose a pack below — we auto-resume upon return.`}
+                ? `本次需 ${deficitInfo.required} 点，当前余额 ${deficitInfo.balance} 点。已为您自动高亮最匹配点数包，付款返回后将自动扣点并续跑全文。`
+                : `Need ${deficitInfo.required} pts (balance: ${deficitInfo.balance} pts). Choose a pack below — we auto-unlock as soon as payment returns.`}
             </div>
             <PricingCards
               locale={locale}

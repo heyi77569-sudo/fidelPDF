@@ -65,7 +65,7 @@ export function UploadStageModal({
             <FileText className="h-5 w-5" />
           </div>
           <div className="min-w-0 pr-6">
-            <h2 className="text-[18px] font-extrabold tracking-tight text-[#1d1d1f]">
+            <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[#1d1d1f]">
               {isZh ? "确认翻译设置" : "Confirm Translation Settings"}
             </h2>
             <p className="truncate text-[12.5px] text-[#6e6e73]">

@@ -66,12 +66,12 @@ export function AppSidebar({
 
   return (
     <aside
-      className={`flex h-full shrink-0 flex-col border-r border-black/[0.08] bg-white/95 transition-all duration-200 ${
-        collapsed ? "w-[62px]" : "w-[214px]"
+      className={`flex h-full shrink-0 flex-col border-r border-black/[0.07] bg-[#f7f7f9]/95 backdrop-blur-2xl transition-all duration-200 ${
+        collapsed ? "w-[62px]" : "w-[220px]"
       }`}
     >
       {/* Top Brand + Collapse */}
-      <div className="flex h-14 items-center justify-between border-b border-black/[0.06] px-3">
+      <div className="flex h-12 items-center justify-between border-b border-black/[0.06] px-3">
         <Link href={localePath(locale, "/")} className="flex items-center overflow-hidden">
           <BrandLogo compact={collapsed} />
         </Link>
@@ -95,13 +95,13 @@ export function AppSidebar({
               type="button"
               onClick={() => onSelectTab(id)}
               title={collapsed ? labels[id] : undefined}
-              className={`flex h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-[13px] font-medium transition ${
+              className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 text-[13px] font-medium transition ${
                 active
-                  ? "bg-[#0071e3]/[0.10] font-semibold text-[#0071e3]"
-                  : "text-[#1d1d1f]/80 hover:bg-[#f5f5f7] hover:text-[#1d1d1f]"
+                  ? "bg-white font-semibold text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.05]"
+                  : "text-[#424245] hover:bg-black/[0.04] hover:text-[#1d1d1f]"
               } ${collapsed ? "justify-center px-0" : ""}`}
             >
-              <Icon className="h-[18px] w-[18px] shrink-0" />
+              <Icon className={`h-[17px] w-[17px] shrink-0 ${active ? "text-[#0071e3]" : "text-[#6e6e73]"}`} />
               {!collapsed && <span className="flex-1 truncate text-left">{labels[id]}</span>}
               {!collapsed && badge && (
                 <span
@@ -160,8 +160,8 @@ export function AppSidebar({
             {!collapsed && (
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[12px] font-semibold text-[#1d1d1f]">{user.name}</div>
-                <div className="text-[10.5px] text-[#6e6e73]">
-                  {messages.auth.creditsLabel}: <b className="text-[#0071e3]">{user.credits}</b>
+                <div className="mac-num text-[11px] text-[#6e6e73]">
+                  {messages.auth.creditsLabel}: <span className="font-semibold text-[#0071e3]">{user.credits}</span>
                 </div>
               </div>
             )}

@@ -91,25 +91,25 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           : "bg-[#c7c7cc]";
 
   return (
-    <header ref={barRef} className="relative z-30 flex-none border-b border-black/[0.08] bg-white/90 backdrop-blur-xl">
-      <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+    <header ref={barRef} className="mac-glass relative z-30 flex-none border-b border-black/[0.07]">
+      <div className="flex min-h-12 flex-wrap items-center gap-2 px-4 py-1.5">
         {/* Left: Upload + Filename + Target Language */}
         <button
           type="button"
           onClick={props.onPickPdf}
-          className="inline-flex h-8 max-w-[190px] cursor-pointer items-center gap-1.5 rounded-full border border-black/12 bg-[#f5f5f7] px-3 text-[12px] font-semibold text-[#1d1d1f] transition hover:border-[#0071e3] hover:bg-white"
+          className="inline-flex h-8 max-w-[190px] cursor-pointer items-center gap-1.5 rounded-full border border-black/[0.08] bg-[#f2f2f7] px-3 text-[12px] font-medium text-[#1d1d1f] transition hover:border-black/15 hover:bg-white"
         >
           <FileUp className="h-3.5 w-3.5 shrink-0 text-[#0071e3]" />
           <span className="truncate">{props.filename || (isZh ? "上传 PDF" : "Upload PDF")}</span>
         </button>
 
-        <div className="inline-flex h-8 items-center gap-1 rounded-full border border-black/12 bg-white pl-2.5 pr-1.5 text-[12px]">
-          <span className="text-[11px] font-medium text-[#86868b]">{isZh ? "译为" : "To"}</span>
+        <div className="inline-flex h-8 items-center gap-1 rounded-full border border-black/[0.08] bg-white px-2.5 text-[12px] shadow-[0_1px_1px_rgba(0,0,0,0.03)]">
+          <span className="text-[11px] font-normal text-[#86868b]">{isZh ? "译为" : "To"}</span>
           <select
             aria-label="Target language"
             value={dstLang}
             onChange={(e) => props.onChangeDstLang(e.target.value)}
-            className="cursor-pointer bg-transparent pr-1 font-semibold text-[#1d1d1f] outline-none"
+            className="cursor-pointer bg-transparent pr-1 font-medium text-[#1d1d1f] outline-none"
           >
             {WORKBENCH_TARGET_LANGS.map(([code, name]) => (
               <option key={code} value={code}>
@@ -142,7 +142,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
             <button type="button" onClick={() => props.onZoomDelta(-0.15)} className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-white">
               <ZoomOut className="h-3.5 w-3.5" />
             </button>
-            <button type="button" onClick={props.onFitZoom} title={props.fitZoomLabel} className="cursor-pointer rounded-full px-1.5 text-[11px] font-semibold tabular-nums hover:bg-white">
+            <button type="button" onClick={props.onFitZoom} title={props.fitZoomLabel} className="mac-num cursor-pointer rounded-full px-1.5 text-[11px] font-medium hover:bg-white">
               {Math.round(props.zoom * 100)}%
             </button>
             <button type="button" onClick={() => props.onZoomDelta(0.15)} className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-white">
@@ -186,7 +186,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           )}
 
           {jobId && !running && (
-            <button type="button" onClick={props.onOpenUnlock} className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[#0071e3] px-3.5 text-[12px] font-semibold text-white transition hover:bg-[#0077ed]">
+            <button type="button" onClick={props.onOpenUnlock} className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[#0071e3] px-3.5 text-[12px] font-medium text-white shadow-[0_1px_2px_rgba(0,113,227,0.28)] transition hover:bg-[#0077ed]">
               <Unlock className="h-3.5 w-3.5" />
               {isZh ? "解锁无水印" : "Unlock PDF"}
             </button>
@@ -197,7 +197,7 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
               type="button"
               disabled={!jobId || running}
               onClick={() => { setExportOpen((v) => !v); setOptsOpen(false); }}
-              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[#1d1d1f] px-3.5 text-[12px] font-semibold text-white hover:bg-black disabled:opacity-40"
+              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-[#1d1d1f] px-3.5 text-[12px] font-medium text-white transition hover:bg-black disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5" />
               <span>{isZh ? "导出 PDF" : "Export"}</span>

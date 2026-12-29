@@ -113,11 +113,11 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
       <main>
         <section className="bg-gradient-to-b from-white to-[#f5f5f7] pb-16 pt-14 text-center">
           <div className="mx-auto max-w-[1080px] px-6">
-            <div className="mb-3 text-[13px] font-semibold text-[#0071e3]">{c.eyebrow}</div>
-            <h1 className="mx-auto max-w-[760px] text-[clamp(32px,4.5vw,52px)] font-extrabold tracking-[-0.03em]">
+            <div className="mb-3 text-[13px] font-medium tracking-[-0.01em] text-[#0071e3]">{c.eyebrow}</div>
+            <h1 className="mx-auto max-w-[760px] text-[clamp(32px,4.5vw,52px)] font-semibold leading-[1.08] tracking-[-0.035em] text-[#1d1d1f]">
               {c.h1}
             </h1>
-            <p className="mx-auto mt-3 mb-10 max-w-[640px] text-[17px] text-[#6e6e73]">{c.sub}</p>
+            <p className="mx-auto mt-3.5 mb-12 max-w-[600px] text-[17px] leading-[1.5] text-[#6e6e73]">{c.sub}</p>
             <PricingCards locale={locale} />
           </div>
         </section>

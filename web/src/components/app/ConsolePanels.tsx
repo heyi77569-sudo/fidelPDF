@@ -257,12 +257,12 @@ export function BillingPanel({
 
   return (
     <div className="mx-auto max-w-5xl p-6 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-black/[0.08] bg-white p-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-[22px] border border-black/[0.07] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_10px_28px_rgba(0,0,0,0.03)]">
         <div>
-          <div className="flex items-center gap-2 text-[12px] font-bold uppercase tracking-wider text-[#0071e3]">
+          <div className="flex items-center gap-2 text-[12px] font-medium tracking-wide text-[#0071e3]">
             <CreditCard className="h-4 w-4" /> {c.billingEyebrow}
           </div>
-          <h2 className="mt-1 text-[24px] font-extrabold text-[#1d1d1f]">
+          <h2 className="mac-num mt-1 text-[26px] font-semibold tracking-[-0.03em] text-[#1d1d1f]">
             {user ? c.creditsRemaining(liveCredits) : c.guestPreviewTitle}
           </h2>
           <p className="mt-1 text-[13px] text-[#6e6e73]">

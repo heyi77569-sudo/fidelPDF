@@ -92,7 +92,7 @@ export function AuthModal({
         <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0071e3]/10 text-[#0071e3]">
           <Lock className="h-5 w-5" />
         </div>
-        <h2 className="text-[20px] font-extrabold tracking-tight text-[#1d1d1f]">{title}</h2>
+        <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-[#1d1d1f]">{title}</h2>
         <p className="mt-1.5 text-[13px] leading-relaxed text-[#6e6e73]">{sub}</p>
 
         {hasActiveJob && (
