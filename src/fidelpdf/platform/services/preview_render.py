@@ -122,3 +122,33 @@ def render_live_page_png(
     # While still translating (no lang IR yet), always fall back to immutable source_ref.pdf
     # rather than shared_clean_base.pdf to avoid Windows overwrite locks during Pass 5.
     return render_page_png(ws.source_ref_path, page_index, scale, cache_dir) if ws.source_ref_path.is_file() else None
+
+
+def slice_pdf_to_unlocked_pages(pdf_path: Path, unlocked_pages: list[int], mode: str = "mono") -> int:
+    """Strictly trim an exported PDF so ONLY unlocked 0-based page indices are included."""
+    import pikepdf
+
+    unlocked_sorted = sorted({int(p) for p in unlocked_pages if int(p) >= 0})
+    if not unlocked_sorted or not pdf_path.is_file():
+        return 0
+    tmp_out = pdf_path.with_suffix(".sliced.pdf")
+    with pikepdf.open(pdf_path) as src:
+        total = len(src.pages)
+        keep_indices: list[int] = []
+        if mode == "dual_alt":
+            for p in unlocked_sorted:
+                if 2 * p < total:
+                    keep_indices.append(2 * p)
+                if 2 * p + 1 < total:
+                    keep_indices.append(2 * p + 1)
+        else:
+            keep_indices = [p for p in unlocked_sorted if p < total]
+        if len(keep_indices) == total:
+            return total
+        dst = pikepdf.Pdf.new()
+        for idx in keep_indices:
+            dst.pages.append(src.pages[idx])
+        dst.save(tmp_out)
+        kept = len(dst.pages)
+    tmp_out.replace(pdf_path)
+    return kept

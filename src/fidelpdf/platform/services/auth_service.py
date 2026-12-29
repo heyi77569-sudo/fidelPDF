@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
@@ -12,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from fidelpdf.platform.adapters.auth import JwtAuthProvider
 from fidelpdf.platform.ids import new_uuid7
-from fidelpdf.platform.protocols import AuthError, AuthTokenClaims, Notifier, PlatformError
+from fidelpdf.platform.protocols import AuthError, AuthTokenClaims, Notifier, PlatformError, RateLimitExceededError
 
 
 @dataclass(frozen=True)
@@ -41,20 +43,55 @@ class AuthService:
         notifier: Notifier,
         admin_emails: tuple[str, ...] = (),
         refresh_ttl_days: int = 30,
+        otp_cooldown_seconds: int = 60,
+        otp_ip_hourly_limit: int = 10,
     ) -> None:
         self._sf = session_factory
         self._auth = auth_provider
         self._notifier = notifier
         self._admin_emails = frozenset(e.strip().lower() for e in admin_emails if e.strip())
         self._refresh_ttl_days = max(1, int(refresh_ttl_days))
+        self._otp_cooldown_seconds = max(0, int(otp_cooldown_seconds))
+        self._otp_ip_hourly_limit = max(1, int(otp_ip_hourly_limit))
+        self._otp_ip_hits: dict[str, deque[float]] = defaultdict(deque)
 
-    async def send_email_otp(self, email: str) -> None:
+    async def send_email_otp(self, email: str, *, client_ip_key: Optional[str] = None) -> None:
         clean_email = email.strip().lower()
         if "@" not in clean_email or "." not in clean_email.split("@")[-1]:
             raise PlatformError("Invalid email address", status_code=400)
+        if client_ip_key:
+            now_m = time.monotonic()
+            bucket = self._otp_ip_hits[client_ip_key]
+            while bucket and (now_m - bucket[0]) > 3600.0:
+                bucket.popleft()
+            if len(bucket) >= self._otp_ip_hourly_limit:
+                raise RateLimitExceededError(
+                    "Too many verification code requests from this IP; retry later.",
+                    code="ERR_OTP_IP_RATE_LIMIT",
+                )
+            bucket.append(now_m)
+
         code, code_hash = self._auth.generate_otp_code()
         async with self._sf() as sess:
             async with sess.begin():
+                if self._otp_cooldown_seconds > 0:
+                    recent = (
+                        await sess.execute(
+                            text(
+                                """
+                                SELECT 1 FROM email_otp_codes
+                                WHERE email = :em AND created_at >= now() - (:cd * INTERVAL '1 second')
+                                LIMIT 1
+                                """
+                            ),
+                            {"em": clean_email, "cd": self._otp_cooldown_seconds},
+                        )
+                    ).scalar_one_or_none()
+                    if recent is not None:
+                        raise RateLimitExceededError(
+                            f"Please wait {self._otp_cooldown_seconds}s before requesting another code.",
+                            code="ERR_OTP_COOLDOWN",
+                        )
                 await sess.execute(
                     text(
                         """

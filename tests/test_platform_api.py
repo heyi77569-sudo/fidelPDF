@@ -141,7 +141,8 @@ def _make_stub_container(tmp_path: Path, *, query_handler: Any = None, rate_bloc
     class _StubAuthSvc:
         OTP_TTL_MINUTES = 10
 
-        async def send_email_otp(self, email: str) -> None:
+        async def send_email_otp(self, email: str, *, client_ip_key: str = "") -> None:
+            _ = (email, client_ip_key)
             pass
 
         async def verify_email_otp(self, *, email: str, code: str, guest_id: Any = None) -> AuthenticatedSession:

@@ -439,3 +439,110 @@ class CreditLedgerService:
                     },
                 )
             return LedgerGrantResult(granted_credits=int(delta), balance_after=new_bal, already_processed=False)
+
+
+    async def process_order_refund(
+        self,
+        *,
+        order_id: Optional[uuid.UUID],
+        provider_order_id: str,
+        reason: str = "Creem refund/chargeback webhook",
+    ) -> LedgerGrantResult:
+        """Idempotently mark payment_orders='refunded' and claw back unspent credits (clamped at 0)."""
+        idem_key = f"refund_order:{provider_order_id}"
+        async with self._sf() as sess:
+            async with sess.begin():
+                if order_id is not None:
+                    ord_row = (
+                        await sess.execute(
+                            text(
+                                "SELECT id, user_id, credits_granted, status FROM payment_orders WHERE id = :oid FOR UPDATE"
+                            ),
+                            {"oid": order_id},
+                        )
+                    ).mappings().first()
+                else:
+                    ord_row = (
+                        await sess.execute(
+                            text(
+                                "SELECT id, user_id, credits_granted, status FROM payment_orders WHERE provider_order_id = :poid FOR UPDATE"
+                            ),
+                            {"poid": provider_order_id},
+                        )
+                    ).mappings().first()
+                if ord_row is None:
+                    raise PlatformError(f"Payment order not found for refund: {provider_order_id}", status_code=404)
+
+                oid: uuid.UUID = ord_row["id"]
+                user_id: uuid.UUID = ord_row["user_id"]
+                credits_granted = int(ord_row["credits_granted"])
+                bal = int(
+                    (
+                        await sess.execute(
+                            text("SELECT credits_balance FROM users WHERE id = :uid FOR UPDATE"),
+                            {"uid": user_id},
+                        )
+                    ).scalar_one()
+                )
+                if ord_row["status"] == "refunded":
+                    return LedgerGrantResult(granted_credits=0, balance_after=bal, already_processed=True)
+
+                existing = (
+                    await sess.execute(
+                        text("SELECT balance_after FROM credit_ledger WHERE idempotency_key = :ik"),
+                        {"ik": idem_key},
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    return LedgerGrantResult(granted_credits=0, balance_after=int(existing), already_processed=True)
+
+                clawback = min(bal, max(0, credits_granted)) if ord_row["status"] == "paid" else 0
+                new_bal = bal - clawback
+                if clawback > 0:
+                    await sess.execute(
+                        text("UPDATE users SET credits_balance = :bal, updated_at = now() WHERE id = :uid"),
+                        {"bal": new_bal, "uid": user_id},
+                    )
+                    await sess.execute(
+                        text(
+                            """
+                            INSERT INTO credit_ledger
+                                (user_id, delta, balance_after, tx_type, idempotency_key, ref_order_id, reason)
+                            VALUES (:uid, :delta, :bal, 'refund_order', :ik, :oid, :reason)
+                            """
+                        ),
+                        {
+                            "uid": user_id,
+                            "delta": -clawback,
+                            "bal": new_bal,
+                            "ik": idem_key,
+                            "oid": oid,
+                            "reason": reason[:250],
+                        },
+                    )
+                else:
+                    await sess.execute(
+                        text(
+                            """
+                            INSERT INTO audit_logs (actor_user_id, action, target_id, meta)
+                            VALUES (:uid, 'billing.refund_zero_clawback', :target, CAST(:meta AS jsonb))
+                            """
+                        ),
+                        {
+                            "uid": user_id,
+                            "target": str(oid),
+                            "meta": json.dumps(
+                                {
+                                    "provider_order_id": provider_order_id,
+                                    "prior_status": str(ord_row["status"]),
+                                    "balance": bal,
+                                    "reason": reason[:250],
+                                }
+                            ),
+                        },
+                    )
+                await sess.execute(
+                    text("UPDATE payment_orders SET status = 'refunded' WHERE id = :oid"),
+                    {"oid": oid},
+                )
+            return LedgerGrantResult(granted_credits=-clawback, balance_after=new_bal, already_processed=False)

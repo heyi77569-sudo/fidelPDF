@@ -308,6 +308,15 @@ async def test_pg_l3_auth_otp_5attempt_lockout_guest_claim_refresh_and_revoke(pg
                     ),
                     {"id": new_uuid7(), "gid": gid, "sha": "e" * 64, "ws": f"guest_{i}"},
                 )
+    # Immediate repeat OTP within 60s MUST be blocked by cooldown
+    with pytest.raises(RateLimitExceededError) as cool_exc:
+        await svc.send_email_otp("boss@fidelpdf.com")
+    assert cool_exc.value.code == "ERR_OTP_COOLDOWN"
+
+    # Backdate previous OTP past cooldown window, then request fresh OTP
+    async with pg_db.session() as sess:
+        async with sess.begin():
+            await sess.execute(text("UPDATE email_otp_codes SET created_at = now() - INTERVAL '2 minutes'"))
     await svc.send_email_otp("boss@fidelpdf.com")
     fresh_code = sent_codes[-1]
     sess_out = await svc.verify_email_otp(email="BOSS@FidelPDF.com", code=fresh_code, guest_id=gid)
@@ -460,3 +469,87 @@ async def test_pg_l3_admin_filtered_queries_and_graceful_nack(pg_db: Database, t
     assert r_paid_ord.status_code == 200 and len(r_paid_ord.json()["orders"]) == 1
     assert r_all_aud.status_code == 200 and len(r_all_aud.json()["logs"]) == 1
     assert r_flt_aud.status_code == 200 and len(r_flt_aud.json()["logs"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_pg_l3_refund_clawback_dead_letter_refund_and_db_bloat_purge(pg_db: Database) -> None:
+    """Real PG16 verification of order refund clawback (incl. 0-balance), dead-letter refund, and DB retention purge."""
+    from types import SimpleNamespace
+
+    from fidelpdf.platform.worker.__main__ import _purge_db_bloat, _refund_dead_letter_jobs
+
+    uid, jid = await _seed_user_and_job(pg_db, balance=10, page_costs=[2, 2, 1])
+    ledger = CreditLedgerService(pg_db.session_factory)
+
+    # 1) Paid order of 15 credits when user only has 10 remaining -> claws back 10 (clamped at 0), idempotent replay
+    oid1 = new_uuid7()
+    oid2 = new_uuid7()
+    async with pg_db.session() as sess:
+        async with sess.begin():
+            for oid, poid in ((oid1, "ord_ref_1"), (oid2, "ord_ref_2")):
+                await sess.execute(
+                    text(
+                        """
+                        INSERT INTO payment_orders (id, user_id, provider, provider_order_id, sku, amount_cents, currency, credits_granted, status)
+                        VALUES (:oid, :u, 'creem', :poid, 'pack_starter_15', 499, 'USD', 15, 'paid')
+                        """
+                    ),
+                    {"oid": oid, "u": uid, "poid": poid},
+                )
+    r1 = await ledger.process_order_refund(order_id=oid1, provider_order_id="ord_ref_1")
+    assert r1.granted_credits == -10 and r1.balance_after == 0 and r1.already_processed is False
+    r1_dup = await ledger.process_order_refund(order_id=oid1, provider_order_id="ord_ref_1")
+    assert r1_dup.granted_credits == 0 and r1_dup.balance_after == 0 and r1_dup.already_processed is True
+
+    # 2) Second refund when user balance is ALREADY 0 -> must NOT violate ck_ledger_delta_nonzero (delta <> 0)
+    r2 = await ledger.process_order_refund(order_id=oid2, provider_order_id="ord_ref_2")
+    assert r2.granted_credits == 0 and r2.balance_after == 0 and r2.already_processed is False
+
+    # 3) Dead-letter auto-refund: unlock pages 0 & 1 (cost=4), mark page 0 translated & page 1 pending -> refunds 2 pts
+    await ledger.admin_adjust_credits(
+        actor_admin_id=uid, target_user_id=uid, delta=10, reason="seed", idempotency_key="seed:dl:1"
+    )
+    await ledger.unlock_job_pages(user_id=uid, job_id=jid, selected_pages=[0, 1], dst_lang="zh", enqueue_full_job=False)
+    async with pg_db.session() as sess:
+        async with sess.begin():
+            await sess.execute(
+                text("UPDATE job_pages SET status = 'translated' WHERE job_id = :j AND page_index = 0"),
+                {"j": jid},
+            )
+    fake_ctr = SimpleNamespace(db=pg_db, ledger=ledger)
+    refunded_jobs = await _refund_dead_letter_jobs(fake_ctr, [jid])  # type: ignore[arg-type]
+    assert refunded_jobs == 1
+    assert await _refund_dead_letter_jobs(fake_ctr, [jid]) == 0  # idempotent!
+    async with pg_db.session() as sess:
+        bal = int((await sess.execute(text("SELECT credits_balance FROM users WHERE id = :u"), {"u": uid})).scalar_one())
+    assert bal == 8  # 10 - 4 + 2 = 8
+
+    # 4) DB retention bloat purge: deletes >7d job_events, succeeded/dead tasks, expired OTPs & revoked refresh tokens
+    async with pg_db.session() as sess:
+        async with sess.begin():
+            await sess.execute(
+                text(
+                    "INSERT INTO job_events (job_id, seq, event_type, payload, created_at) VALUES (:j, 1, 'old', '{}'::jsonb, now() - INTERVAL '10 days'), (:j, 2, 'new', '{}'::jsonb, now())"
+                ),
+                {"j": jid},
+            )
+            await sess.execute(
+                text(
+                    "INSERT INTO task_queue (queue_name, required_capability, job_id, task_type, status, updated_at) VALUES ('fast_preview', 'cpu_fast', :j, 't_old', 'succeeded', now() - INTERVAL '10 days'), ('fast_preview', 'cpu_fast', :j, 't_live', 'queued', now() - INTERVAL '10 days')"
+                ),
+                {"j": jid},
+            )
+            await sess.execute(
+                text(
+                    "INSERT INTO email_otp_codes (email, code_hash, expires_at) VALUES ('old@x.com', 'h1', now() - INTERVAL '2 days'), ('new@x.com', 'h2', now() + INTERVAL '5 minutes')"
+                )
+            )
+            await sess.execute(
+                text(
+                    "INSERT INTO refresh_tokens (user_id, token_hash, expires_at, revoked_at, created_at) VALUES (:u, 'r1', now() + INTERVAL '10 days', now(), now() - INTERVAL '10 days'), (:u, 'r2', now() + INTERVAL '10 days', NULL, now())"
+                ),
+                {"u": uid},
+            )
+    purged = await _purge_db_bloat(fake_ctr, retention_days=7)  # type: ignore[arg-type]
+    assert purged == {"job_events": 1, "task_queue": 1, "email_otp_codes": 1, "refresh_tokens": 1}
+

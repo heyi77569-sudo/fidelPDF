@@ -26,7 +26,7 @@ RUN if [ "$PREWARM_ONNX" = "1" ]; then \
       python -c "from fidelpdf.vision.ocr_inpaint import _get_ocr_engine; from fidelpdf.vision.layout_detector import _get_layout_engine; _get_ocr_engine(); _get_layout_engine(); print('ONNX models prewarmed')"; \
     fi
 
-RUN useradd --create-home --uid 10002 vision && chown -R vision:vision /app
+RUN useradd --create-home --uid 10002 vision && mkdir -p /data/logs && chown -R vision:vision /app /data/logs
 USER vision
 
 EXPOSE 8001

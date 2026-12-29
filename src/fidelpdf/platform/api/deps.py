@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
-from typing import Optional
+from typing import Optional, Sequence
 
 from fastapi import Request, Response
 
@@ -66,9 +67,46 @@ def parse_guest_id(request: Request) -> Optional[uuid.UUID]:
         return None
 
 
+def _is_trusted_proxy(peer_ip: str, cidrs: Sequence[str]) -> bool:
+    if not peer_ip:
+        return False
+    if peer_ip in ("testclient", "localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    for cidr in cidrs:
+        try:
+            if addr in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def resolve_client_ip(request: Request) -> str:
+    """Anti-spoofing client IP extraction: trust proxy headers ONLY from trusted reverse proxies."""
+    peer = (request.client.host if request.client else "").strip()
+    cidrs = get_container(request).settings.trusted_proxy_cidrs
+    if _is_trusted_proxy(peer, cidrs):
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
+        xff = request.headers.get("x-forwarded-for") or ""
+        if xff:
+            # Pick rightmost non-proxy hop so attacker-prepended XFF entries are ignored
+            hops = [h.strip() for h in xff.split(",") if h.strip()]
+            for hop in reversed(hops):
+                if not _is_trusted_proxy(hop, cidrs):
+                    return hop
+            if hops:
+                return hops[0]
+    return peer
+
+
 def client_ip_hash(request: Request) -> Optional[str]:
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    ip = fwd or (request.client.host if request.client else "")
+    ip = resolve_client_ip(request)
     if not ip:
         return None
     auth = get_container(request).auth

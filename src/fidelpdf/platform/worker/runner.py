@@ -135,6 +135,21 @@ class WorkerRunner:
 
         ws_dir = (self._workspace_root / ws_rel) if self._workspace_root else Path(tempfile.mkdtemp(prefix="fidel_"))
         ws_dir.mkdir(parents=True, exist_ok=True)
+
+        # Dedicated export handler: renders + strictly slices ONLY unlocked pages (never re-runs LLM!)
+        if task.task_type.startswith("export_"):
+            from fidelpdf.platform.services.preview_render import slice_pdf_to_unlocked_pages
+
+            mode = str(task.payload.get("mode") or "mono")
+            pages = [int(p) for p in (task.payload.get("pages") or [])]
+            fname = f"output_{dst_lang}_{mode}.pdf"
+            out_path = ws_dir / fname
+            await asyncio.to_thread(FidelPDFEngine().render, ws_dir, dst_lang, out_path, mode=mode)
+            if pages:
+                await asyncio.to_thread(slice_pdf_to_unlocked_pages, out_path, pages, mode)
+            await self._storage.upload_file(out_path, f"{ws_rel}/{fname}", content_type="application/pdf")
+            return "ready"
+
         local_pdf = ws_dir / "upload.pdf"
         if not local_pdf.is_file():
             await self._storage.download_file(f"{ws_rel}/upload.pdf", local_pdf)

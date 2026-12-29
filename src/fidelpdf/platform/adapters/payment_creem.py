@@ -117,7 +117,7 @@ class CreemGateway:
 
         if ev_name in ("checkout.completed", "order.paid", "payment.succeeded"):
             mapped = "paid"
-        elif ev_name in ("refund.created", "order.refunded"):
+        elif ev_name in ("refund.created", "order.refunded", "chargeback.created", "dispute.created"):
             mapped = "refunded"
         elif ev_name in ("payment.failed", "checkout.expired"):
             mapped = "failed"

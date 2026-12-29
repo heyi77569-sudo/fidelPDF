@@ -287,6 +287,11 @@ def configure_platform_logging(
         root.addHandler(file_handler)
         purge_old_logs(d, retention_days=retention_days, max_total_bytes=max(1, int(max_total_mb)) * 1024 * 1024)
 
+    # Re-enable fidelpdf loggers in case Alembic/uvicorn fileConfig ran with disable_existing_loggers=True
+    for name, lg in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(lg, logging.Logger) and (name == "fidelpdf" or name.startswith("fidelpdf.")):
+            lg.disabled = False
+
     # Quiet chatty third-party HTTP debug/info noise while keeping warnings/errors visible
     for noisy in ("httpx", "httpcore", "botocore", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

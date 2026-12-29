@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from fidelpdf.platform.api.deps import (
     REFRESH_COOKIE,
     clear_auth_cookies,
+    client_ip_hash,
     get_container,
     parse_guest_id,
     require_user,
@@ -41,7 +42,7 @@ def _is_secure_origin(origin: str) -> bool:
 @router.post("/otp/send")
 async def send_otp(body: OtpSendRequest, request: Request) -> dict[str, Any]:
     container = get_container(request)
-    await container.auth_service.send_email_otp(body.email)
+    await container.auth_service.send_email_otp(body.email, client_ip_key=client_ip_hash(request))
     return {"ok": True, "ttl_minutes": container.auth_service.OTP_TTL_MINUTES}
 
 

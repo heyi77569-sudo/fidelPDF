@@ -4,13 +4,22 @@
 {$FIDELPDF_DOMAIN::80} {
     encode zstd gzip
 
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
     request_body {
-        max_size 110MB
+        max_size {$FIDELPDF_CADDY_MAX_BODY:210MB}
     }
 
     # SSE progress streams: zero response buffering + active health check + 3s retry on rolling swap
     handle /api/v1/jobs/*/events {
         reverse_proxy api:8000 {
+            header_up X-Real-IP {remote_host}
             flush_interval -1
             health_uri /api/v1/healthz
             health_interval 2s
@@ -23,6 +32,7 @@
     # Commercial REST APIs: active draining + uri_hash sticky routing for live canvas cache
     handle /api/v1/* {
         reverse_proxy api:8000 {
+            header_up X-Real-IP {remote_host}
             health_uri /api/v1/healthz
             health_interval 2s
             health_timeout 2s

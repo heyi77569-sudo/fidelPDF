@@ -188,6 +188,19 @@ async def payment_webhook(request: Request) -> dict[str, Any]:
     container = get_container(request)
     raw_body = await request.body()
     event = container.payment.verify_and_parse_webhook(raw_body, dict(request.headers))
+    if event.event_type == "refunded":
+        res = await container.ledger.process_order_refund(
+            order_id=event.internal_order_id,
+            provider_order_id=event.provider_order_id,
+            reason=f"Creem refund webhook ({event.provider_order_id})",
+        )
+        return {
+            "ok": True,
+            "refunded": True,
+            "already_processed": res.already_processed,
+            "delta_credits": res.granted_credits,
+            "balance_after": res.balance_after,
+        }
     if event.event_type != "paid" or event.internal_order_id is None:
         return {"ok": True, "ignored": True, "event_type": event.event_type}
 

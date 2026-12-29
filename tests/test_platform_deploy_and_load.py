@@ -60,7 +60,11 @@ def test_compose_control_and_worker_invariants() -> None:
 
 def test_caddyfile_sse_zero_buffer_and_zero_502_draining() -> None:
     txt = (REPO_ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
-    assert "max_size 110MB" in txt
+    assert "max_size {$FIDELPDF_CADDY_MAX_BODY:210MB}" in txt
+    assert "Strict-Transport-Security" in txt
+    assert "X-Content-Type-Options" in txt
+    assert "X-Frame-Options" in txt
+    assert "header_up X-Real-IP {remote_host}" in txt
     assert "flush_interval -1" in txt
     assert "health_uri /api/v1/healthz" in txt
     assert "lb_try_duration 3s" in txt
@@ -72,15 +76,17 @@ def test_dockerfiles_and_rolling_deploy_script_invariants() -> None:
     vision_df = (REPO_ROOT / "deploy" / "Dockerfile.vision").read_text(encoding="utf-8")
     web_df = (REPO_ROOT / "web" / "Dockerfile").read_text(encoding="utf-8")
     rolling = (REPO_ROOT / "scripts" / "deploy_rolling.sh").read_text(encoding="utf-8")
+    backup = (REPO_ROOT / "scripts" / "backup_pg.sh").read_text(encoding="utf-8")
 
-    assert "fonts-noto-cjk" in backend_df and ".[saas]" in backend_df
-    assert "PREWARM_ONNX" in vision_df and ".[vision]" in vision_df
+    assert "fonts-noto-cjk" in backend_df and ".[saas]" in backend_df and "/data/logs" in backend_df
+    assert "PREWARM_ONNX" in vision_df and ".[vision]" in vision_df and "/data/logs" in vision_df
     assert "NEXT_STANDALONE=1" in web_df and ".next/standalone" in web_df
 
     assert "--no-recreate" in rolling
     assert "SIGTERM" in rolling
     assert 'svc" == "postgres"' in rolling or "postgres" in rolling
     assert "ROLLBACK" in rolling
+    assert "pg_dump" in backup and "-Fc" in backup and "RETENTION_DAYS" in backup
 
 
 def test_env_prod_example_loads_cleanly_in_standalone_and_cluster() -> None:

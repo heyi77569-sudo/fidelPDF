@@ -69,6 +69,18 @@ class PlatformSettings(BaseModel):
     max_queue_depth: int = 50
     guest_daily_preview_limit: int = 3
     user_max_concurrent_jobs: int = 2
+    max_upload_mb: int = 100
+    max_pdf_pages: int = 500
+    otp_cooldown_seconds: int = 60
+    otp_ip_hourly_limit: int = 10
+    db_retention_days: int = 7
+    trusted_proxy_cidrs: tuple[str, ...] = (
+        "127.0.0.1/32",
+        "::1/128",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+    )
 
     # Production logging (time + size slicing, gzip archiving, scheduled retention)
     log_dir: Optional[Path] = Field(default_factory=lambda: Path("./logs"))
@@ -156,4 +168,11 @@ def load_platform_settings(environ: Mapping[str, str] | None = None) -> Platform
         log_max_bytes_mb=max(1, int(env.get("FIDELPDF_LOG_MAX_MB") or 50)),
         log_retention_days=max(1, int(env.get("FIDELPDF_LOG_RETENTION_DAYS") or 14)),
         log_max_total_mb=max(10, int(env.get("FIDELPDF_LOG_MAX_TOTAL_MB") or 1024)),
+        max_upload_mb=max(1, int(env.get("FIDELPDF_MAX_UPLOAD_MB") or 100)),
+        max_pdf_pages=max(1, int(env.get("FIDELPDF_MAX_PDF_PAGES") or 500)),
+        max_queue_depth=max(1, int(env.get("FIDELPDF_MAX_QUEUE_DEPTH") or 50)),
+        user_max_concurrent_jobs=max(1, int(env.get("FIDELPDF_USER_MAX_CONCURRENT_JOBS") or 2)),
+        otp_cooldown_seconds=max(1, int(env.get("FIDELPDF_OTP_COOLDOWN_SECONDS") or 60)),
+        otp_ip_hourly_limit=max(1, int(env.get("FIDELPDF_OTP_IP_HOURLY_LIMIT") or 10)),
+        db_retention_days=max(1, int(env.get("FIDELPDF_DB_RETENTION_DAYS") or 7)),
     )

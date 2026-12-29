@@ -101,6 +101,8 @@ class AppContainer:
             notifier=notifier,
             admin_emails=settings.admin_emails,
             refresh_ttl_days=settings.jwt_refresh_ttl_days,
+            otp_cooldown_seconds=settings.otp_cooldown_seconds,
+            otp_ip_hourly_limit=settings.otp_ip_hourly_limit,
         )
 
         return cls(

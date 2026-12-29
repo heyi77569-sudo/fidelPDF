@@ -40,14 +40,28 @@ class Database:
         *,
         pool_size: int = 10,
         max_overflow: int = 10,
+        pool_recycle: int = 1800,
+        pool_timeout: int = 10,
+        statement_timeout_ms: int = 30_000,
+        idle_in_transaction_timeout_ms: int = 60_000,
         echo: bool = False,
     ) -> None:
         self.database_url = database_url
+        connect_args: dict[str, object] = {}
+        if database_url.startswith("postgresql+asyncpg://"):
+            connect_args["server_settings"] = {
+                "application_name": "fidelpdf",
+                "statement_timeout": str(int(statement_timeout_ms)),
+                "idle_in_transaction_session_timeout": str(int(idle_in_transaction_timeout_ms)),
+            }
         self.engine: AsyncEngine = create_async_engine(
             database_url,
             pool_size=pool_size,
             max_overflow=max_overflow,
+            pool_recycle=pool_recycle,
+            pool_timeout=pool_timeout,
             pool_pre_ping=True,
+            connect_args=connect_args,
             echo=echo,
         )
         self.session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
