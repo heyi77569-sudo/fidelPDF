@@ -71,7 +71,7 @@ flowchart TD
 
 ## 三、PostgreSQL 16 数据库设计（ER 关系与生产 DDL）
 
-> 统一使用 `TIMESTAMPTZ`（UTC 存储）、`UUID` 业务主键、`JSONB` 扩展遥测，迁移工具采用 **Alembic**，连接池使用 `asyncpg` + `SQLAlchemy 2.0 async`（`api` 池 `min=5, max=20`；每 `worker` 池 `min=1, max=4`）。
+> 统一使用 `TIMESTAMPTZ`（UTC 存储）、`JSONB` 扩展遥测；**主键分表策略**：对外暴露的业务主表（`users`/`jobs`/`payment_orders`/`glossaries`/`refresh_tokens`）统一用 **RFC 9562 `UUIDv7`**（应用层生成传入 + PG 16 兜底 `uuid_generate_v7()`，保证最右顺写不产生随机中间页劈裂），高频写入表（`credit_ledger`/`task_queue`/`job_events`/`audit_logs`）用 **`BIGINT` (`BIGSERIAL`)**。迁移采用 **Alembic**，连接池用 `asyncpg` + `SQLAlchemy 2.0 async`（`api` 池 `min=5, max=20`；每 `worker` 池 `min=1, max=4`）。
 
 ```mermaid
 erDiagram
@@ -89,9 +89,21 @@ erDiagram
 ### 核心建表 DDL（10 张生产表）
 
 ```sql
+-- 0. PG 16 兜底 RFC 9562 UUIDv7 生成函数（应用层优先生成传入，升级 PG 18+ 可直切内置 uuidv7()）
+CREATE OR REPLACE FUNCTION uuid_generate_v7() RETURNS uuid AS $$
+DECLARE
+  v_time BIGINT := (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT;
+  v_bytes BYTEA := decode(lpad(to_hex(v_time), 12, '0'), 'hex') || substring(uuid_send(gen_random_uuid()) FROM 7 FOR 10);
+BEGIN
+  v_bytes := set_byte(v_bytes, 6, (get_byte(v_bytes, 6) & 15) | 112); -- version 7 (0111xxxx)
+  v_bytes := set_byte(v_bytes, 8, (get_byte(v_bytes, 8) & 63) | 128); -- variant 10xxxxxx
+  RETURN encode(v_bytes, 'hex')::uuid;
+END;
+$$ LANGUAGE plpgsql VOLATILE;
+
 -- 1. 用户表（冗余余额非负约束 + JWT 强制吊销版本号）
 CREATE TABLE users (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id              UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     email           CITEXT NOT NULL UNIQUE,
     oauth_provider  VARCHAR(24),                       -- 'google' | 'magic_link'
     oauth_sub       VARCHAR(128),
@@ -105,7 +117,7 @@ CREATE TABLE users (
 
 -- 2. JWT 刷新令牌表（常规请求走无状态 Access JWT 不查此表，仅 15~30m 续签查一次）
 CREATE TABLE refresh_tokens (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id              UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash      CHAR(64) NOT NULL UNIQUE,
     expires_at      TIMESTAMPTZ NOT NULL,
@@ -116,7 +128,7 @@ CREATE INDEX idx_refresh_user ON refresh_tokens(user_id) WHERE revoked_at IS NUL
 
 -- 3. MoR 支付订单表（防 Webhook 重复回调）
 CREATE TABLE payment_orders (
-    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id                UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     user_id           UUID NOT NULL REFERENCES users(id),
     provider          VARCHAR(24) NOT NULL,            -- 'creem' | 'lemonsqueezy' | 'paddle'
     provider_order_id VARCHAR(128) UNIQUE,
@@ -153,7 +165,7 @@ CREATE INDEX idx_ledger_user_time ON credit_ledger(user_id, created_at DESC);
 
 -- 5. 文档翻译任务表
 CREATE TABLE jobs (
-    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id                UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     owner_user_id     UUID REFERENCES users(id),
     guest_id          UUID,                            -- 未登录游客 cookie ID，登录后认领
     client_ip_hash    CHAR(64),                        -- 游客 24h 防刷限流哈希（多 API 共享）
@@ -240,7 +252,7 @@ CREATE INDEX idx_job_events_lookup ON job_events(job_id, seq);
 
 -- 9. 术语表 & 审计日志（支撑用户复用术语与 /admin 合规审计）
 CREATE TABLE glossaries (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id              UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
     user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name            VARCHAR(80) NOT NULL DEFAULT 'default',
     entries         JSONB NOT NULL DEFAULT '[]'::jsonb,
