@@ -7,9 +7,9 @@ import { SiteHeader } from "@/components/marketing/SiteHeader";
 import type { ScenarioCategory } from "@/content/seo";
 import {
   extractLangPair,
-  getHeroFeaturedScenarios,
-  getPublishedScenarios,
   getScenarioCategory,
+  loadHeroFeaturedScenarios,
+  loadPublishedScenarios,
 } from "@/lib/contentStore";
 import { buildAlternates, localePath, normalizeLocale } from "@/lib/i18n";
 import { getMarketingCroCopy } from "@/lib/marketingCopy";
@@ -34,7 +34,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const m = getMessages(locale);
   const cro = getMarketingCroCopy(locale);
 
-  const scenarios = getPublishedScenarios();
+  const scenarios = await loadPublishedScenarios();
   const showcaseItems = scenarios.map((sc) => {
     const sample = sc.samples[0];
     const sampleLabel = sample?.label[locale] || sample?.label.en || sc.copy[locale].title;
@@ -51,7 +51,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     };
   });
 
-  const featuredScenarios = getHeroFeaturedScenarios();
+  const featuredScenarios = await loadHeroFeaturedScenarios();
   const heroTabs: HeroStageTab[] = [];
   for (const sc of featuredScenarios) {
     const found = showcaseItems.find((it) => it.id === sc.slug);

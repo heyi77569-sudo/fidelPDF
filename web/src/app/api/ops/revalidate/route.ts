@@ -1,5 +1,6 @@
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { NextRequest, NextResponse } from "next/server";
+import { SEO_CACHE_TAG } from "@/lib/contentStore";
 import { LOCALES } from "@/lib/i18n";
 
 export const dynamic = "force-dynamic";
@@ -28,9 +29,10 @@ export async function POST(request: NextRequest) {
   }
 
   const revalidated: string[] = [];
+  revalidateTag(SEO_CACHE_TAG);
   revalidatePath("/");
   revalidatePath("/sitemap.xml");
-  revalidated.push("/", "/sitemap.xml");
+  revalidated.push(`tag:${SEO_CACHE_TAG}`, "/", "/sitemap.xml");
   for (const loc of LOCALES) {
     revalidatePath(`/${loc}`);
     revalidated.push(`/${loc}`);

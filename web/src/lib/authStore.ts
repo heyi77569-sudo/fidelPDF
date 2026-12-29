@@ -1,14 +1,16 @@
 "use client";
 
+import { apiJson } from "@/lib/platformApi";
+
 /**
- * Progressive Auth & Guest Session Store (ready to swap in Supabase/Clerk/NextAuth).
- * Supports anonymous guest_id for zero-friction first-3-pages preview, and seamless
- * in-place job claiming upon login so canvas edits are never lost.
+ * Authenticated session model synchronized with FastAPI stateless JWT HttpOnly cookies.
+ * Zero signup free credits (new users start at 0 until they purchase a Credit Pack or get an admin grant).
  */
 export interface UserSession {
   id: string;
   email: string;
   name: string;
+  role: "user" | "admin";
   plan: "free" | "pro";
   credits: number;
 }
@@ -35,7 +37,16 @@ export function loadUserSession(): UserSession | null {
     const raw = localStorage.getItem(USER_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.email === "string") return parsed as UserSession;
+    if (parsed && typeof parsed.email === "string") {
+      return {
+        id: String(parsed.id || ""),
+        email: parsed.email,
+        name: String(parsed.name || parsed.email.split("@")[0] || "User"),
+        role: parsed.role === "admin" ? "admin" : "user",
+        plan: parsed.plan === "pro" || Number(parsed.credits) > 0 ? "pro" : "free",
+        credits: Number.isFinite(Number(parsed.credits)) ? Number(parsed.credits) : 0,
+      };
+    }
   } catch {
     return null;
   }
@@ -52,16 +63,60 @@ export function saveUserSession(session: UserSession | null): void {
   }
 }
 
-export function createDemoSession(email = "dev@fidelpdf.com"): UserSession {
-  const clean = (email || "dev@fidelpdf.com").trim();
-  const name = clean.split("@")[0] || "FidelPDF User";
+export function buildUserSession(params: {
+  id: string;
+  email: string;
+  role: "user" | "admin";
+  credits_balance: number;
+}): UserSession {
+  const clean = params.email.trim().toLowerCase();
+  const credits = Math.max(0, Number(params.credits_balance) || 0);
   const session: UserSession = {
-    id: `usr_${Math.random().toString(36).slice(2, 10)}`,
+    id: params.id,
     email: clean,
-    name,
-    plan: "pro",
-    credits: 120,
+    name: clean.split("@")[0] || "User",
+    role: params.role === "admin" ? "admin" : "user",
+    plan: credits > 0 ? "pro" : "free",
+    credits,
   };
   saveUserSession(session);
   return session;
+}
+
+/** Hydrate live session + credits_balance from backend HttpOnly JWT cookies (attempts 1 refresh on 401). */
+export async function fetchCurrentUserSession(fetchImpl: typeof fetch = fetch): Promise<UserSession | null> {
+  const fetchMe = async () =>
+    apiJson<{ id: string; email: string; role: "user" | "admin" }>("/api/v1/auth/me", { method: "GET" }, fetchImpl);
+
+  let me: { id: string; email: string; role: "user" | "admin" } | null = null;
+  try {
+    me = await fetchMe();
+  } catch {
+    try {
+      await apiJson("/api/v1/auth/refresh", { method: "POST" }, fetchImpl);
+      me = await fetchMe();
+    } catch {
+      saveUserSession(null);
+      return null;
+    }
+  }
+  if (!me) return null;
+
+  let credits = 0;
+  try {
+    const summary = await apiJson<{ credits_balance: number }>("/api/v1/billing/summary", { method: "GET" }, fetchImpl);
+    credits = Number(summary.credits_balance || 0);
+  } catch {
+    // keep 0 if billing endpoint unavailable
+  }
+  return buildUserSession({ id: me.id, email: me.email, role: me.role, credits_balance: credits });
+}
+
+export async function signOutServerSession(fetchImpl: typeof fetch = fetch): Promise<void> {
+  try {
+    await apiJson("/api/v1/auth/logout", { method: "POST" }, fetchImpl);
+  } catch {
+    // always clear local cache even if offline
+  }
+  saveUserSession(null);
 }

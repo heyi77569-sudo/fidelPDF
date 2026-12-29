@@ -1,12 +1,20 @@
 import type { MetadataRoute } from "next";
-import { getPublishedScenarios } from "@/lib/contentStore";
+import { loadPublishedScenarios } from "@/lib/contentStore";
 import { DEFAULT_LOCALE, LOCALES, LOCALE_META, absoluteUrl } from "@/lib/i18n";
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
   const entries: MetadataRoute.Sitemap = [];
+  const scenarios = await loadPublishedScenarios();
 
-  const paths = ["/", ...getPublishedScenarios().map((s) => `/${s.slug}`)];
+  const paths = [
+    "/",
+    "/pricing",
+    "/terms",
+    "/privacy",
+    "/refund",
+    ...scenarios.map((s) => `/${s.slug}`),
+  ];
 
   for (const subPath of paths) {
     const languages: Record<string, string> = {};
@@ -19,8 +27,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
       entries.push({
         url: absoluteUrl(loc, subPath),
         lastModified: now,
-        changeFrequency: subPath === "/" ? "weekly" : "monthly",
-        priority: subPath === "/" ? 1.0 : 0.85,
+        changeFrequency: subPath === "/" || subPath === "/pricing" ? "weekly" : "monthly",
+        priority: subPath === "/" ? 1.0 : subPath === "/pricing" ? 0.9 : subPath.startsWith("/translate-") ? 0.85 : 0.4,
         alternates: { languages },
       });
     }

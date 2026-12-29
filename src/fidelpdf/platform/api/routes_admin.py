@@ -45,7 +45,7 @@ def _validate_seo_payload(payload: dict[str, Any]) -> None:
         loc_copy = copy_map.get(loc)
         if not isinstance(loc_copy, dict) or not str(loc_copy.get("metaTitle") or "").strip():
             raise PlatformError(f"SEO payload missing non-empty copy.{loc}.metaTitle", status_code=400)
-        if not str(loc_copy.get("h1") or "").strip():
+        if not str(loc_copy.get("h1") or loc_copy.get("headline") or "").strip():
             raise PlatformError(f"SEO payload missing non-empty copy.{loc}.h1", status_code=400)
 
 

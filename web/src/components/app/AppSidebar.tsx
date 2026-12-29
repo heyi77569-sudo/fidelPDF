@@ -12,6 +12,7 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Shield,
 } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
 import { LOCALES, LOCALE_META, localePath, type Locale } from "@/lib/i18n";
@@ -139,6 +140,15 @@ export function AppSidebar({
             className="flex h-8 w-full items-center justify-center rounded-xl bg-[#f5f5f7] text-[10.5px] font-bold uppercase text-[#6e6e73] transition hover:text-[#0071e3]"
           >
             {locale}
+          </Link>
+        )}
+
+        {user?.role === "admin" && !collapsed && (
+          <Link
+            href={localePath(locale, "/admin")}
+            className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-[#0071e3]/25 bg-[#0071e3]/[0.07] text-[12px] font-semibold text-[#0071e3] transition hover:bg-[#0071e3] hover:text-white"
+          >
+            <Shield className="h-3.5 w-3.5" /> Admin Console
           </Link>
         )}
 

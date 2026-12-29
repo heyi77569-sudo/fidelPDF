@@ -24,10 +24,19 @@ import {
 } from "@/components/app/ConsolePanels";
 import { PipelineOverlayCard, StepperTimeline } from "@/components/app/PipelineStepperCard";
 import { ReviewDrawer, ReviewGuideBar } from "@/components/app/ReviewGuideBar";
-import { getOrCreateGuestId, loadUserSession, saveUserSession, type UserSession } from "@/lib/authStore";
+import { UnlockModal } from "@/components/app/UnlockModal";
+import {
+  fetchCurrentUserSession,
+  getOrCreateGuestId,
+  loadUserSession,
+  saveUserSession,
+  signOutServerSession,
+  type UserSession,
+} from "@/lib/authStore";
 import { getConsoleCopy } from "@/lib/consoleCopy";
 import type { Locale } from "@/lib/i18n";
 import { consumePendingUpload } from "@/lib/pendingFileStore";
+import { pollOrderUntilPaid, unlockJobPagesApi } from "@/lib/platformApi";
 import {
   WORKBENCH_TARGET_LANGS,
   collectReviewItems,
@@ -61,6 +70,8 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [user, setUser] = useState<UserSession | null>(null);
   const [authModal, setAuthModal] = useState<{ open: boolean; reason: AuthGateReason }>({ open: false, reason: "signin" });
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [checkoutBanner, setCheckoutBanner] = useState<string>("");
   const pendingAuthActionRef = useRef<(() => void) | null>(null);
 
   const [dstLang, setDstLang] = useState<string>(locale === "en" ? "zh" : locale);
@@ -549,6 +560,12 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       body: JSON.stringify({ lang: activeJobLang, mode: exportMode }),
     });
     if (!res.ok) {
+      if (res.status === 402) {
+        setStatusText(locale === "zh" ? "请先解锁页面后再导出无水印 PDF" : "Unlock pages before exporting watermark-free PDF");
+        setStatusTone("idle");
+        setUnlockModalOpen(true);
+        return;
+      }
       setStatusText(copy.exportFailed);
       setStatusTone("err");
       return;
@@ -626,7 +643,47 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   useEffect(() => {
     getOrCreateGuestId();
     setUser(loadUserSession());
+    void fetchCurrentUserSession().then((live) => {
+      if (live) setUser(live);
+    });
     void refreshHistory();
+
+    const qCheckout = searchParams.get("checkout");
+    const qOrderId = searchParams.get("order_id");
+    const qRefJob = searchParams.get("job");
+    const qRefPages = searchParams.get("pages") || undefined;
+    if (qCheckout === "success" && qOrderId) {
+      setCheckoutBanner(locale === "zh" ? "正在确认支付入账（最多轮询 30 秒）…" : "Confirming payment (polling up to 30s)…");
+      void pollOrderUntilPaid(qOrderId).then(async ({ paid, order }) => {
+        if (!paid || !order) {
+          setCheckoutBanner(locale === "zh" ? "支付确认超时，请在「充值与账单」刷新余额或联系客服。" : "Payment confirmation timed out. Refresh Billing to check your credits.");
+          return;
+        }
+        setUser((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, credits: order.credits_balance, plan: "pro" as const };
+          saveUserSession(next);
+          return next;
+        });
+        if (qRefJob) {
+          try {
+            const unlockRes = await unlockJobPagesApi(qRefJob, qRefPages);
+            setUser((prev) => {
+              if (!prev) return prev;
+              const next = { ...prev, credits: unlockRes.balance_after };
+              saveUserSession(next);
+              return next;
+            });
+            setCheckoutBanner(locale === "zh" ? `点数已到账并自动扣减 ${unlockRes.charged_credits} 点，正在续跑全文翻译！` : `Credits received! Auto-unlocked ${unlockRes.unlocked_pages.length} page(s) and resuming translation.`);
+            void openJob(qRefJob, activeJobLang);
+            return;
+          } catch {
+            // fall through to success banner
+          }
+        }
+        setCheckoutBanner(locale === "zh" ? `充值成功！当前可用余额 ${order.credits_balance} 点。` : `Payment confirmed! Available balance: ${order.credits_balance} pts.`);
+      });
+    }
 
     const qLang = searchParams.get("dst_lang");
     const qPreset = searchParams.get("preset");
@@ -758,7 +815,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         user={user}
         onOpenAuth={() => setAuthModal({ open: true, reason: "signin" })}
         onSignOut={() => {
-          saveUserSession(null);
+          void signOutServerSession();
           setUser(null);
         }}
         historyCount={historyJobs.length}
@@ -785,7 +842,19 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         )}
         {activeTab === "billing" && (
           <div className="flex-1 overflow-y-auto">
-            <BillingPanel locale={locale} user={user} onOpenAuth={() => setAuthModal({ open: true, reason: "signin" })} />
+            <BillingPanel
+              locale={locale}
+              user={user}
+              onOpenAuth={() => setAuthModal({ open: true, reason: "signin" })}
+              onBalanceSynced={(credits) =>
+                setUser((prev) => {
+                  if (!prev) return prev;
+                  const next = { ...prev, credits };
+                  saveUserSession(next);
+                  return next;
+                })
+              }
+            />
           </div>
         )}
         {activeTab === "usage" && (
@@ -994,6 +1063,15 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
               );
             })()}
 
+            {checkoutBanner && (
+              <div data-testid="checkout-status-banner" className="flex items-center justify-between gap-2 border-b border-[#0fb978]/30 bg-[#0fb978]/10 px-4 py-2 text-[12.5px] font-semibold text-[#166534]">
+                <span>{checkoutBanner}</span>
+                <button type="button" onClick={() => setCheckoutBanner("")} className="cursor-pointer text-[11.5px] underline">
+                  {locale === "zh" ? "关闭" : "Dismiss"}
+                </button>
+              </div>
+            )}
+
             {/* Dual-Pane Live Canvas */}
             <main
               onDragOver={(e) => {
@@ -1182,7 +1260,14 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                             suppressPaneClickRef.current = false;
                           }, 250);
                         }}
-                        onUnlockPaywall={() => setAuthModal({ open: true, reason: "unlock" })}
+                        onUnlockPaywall={() => {
+                          if (!user) {
+                            pendingAuthActionRef.current = () => setUnlockModalOpen(true);
+                            setAuthModal({ open: true, reason: "unlock" });
+                          } else {
+                            setUnlockModalOpen(true);
+                          }
+                        }}
                         onRetranslatePage={(pIdx) => void retranslatePage(pIdx)}
                       />
                     ))
@@ -1260,6 +1345,39 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         }}
         onRetranslatePage={(pIdx) => void retranslatePage(pIdx)}
       />
+
+      {jobId && (
+        <UnlockModal
+          open={unlockModalOpen}
+          locale={locale}
+          jobId={jobId}
+          pagesMeta={pagesMeta}
+          translateImages={translateImages}
+          currentBalance={user?.credits ?? 0}
+          initialPageRange={pagesSpec}
+          onClose={() => setUnlockModalOpen(false)}
+          onRequireAuth={() => {
+            setUnlockModalOpen(false);
+            pendingAuthActionRef.current = () => setUnlockModalOpen(true);
+            setAuthModal({ open: true, reason: "unlock" });
+          }}
+          onUnlocked={({ balanceAfter, chargedCredits }) => {
+            setUnlockModalOpen(false);
+            setUser((prev) => {
+              if (!prev) return prev;
+              const next = { ...prev, credits: balanceAfter };
+              saveUserSession(next);
+              return next;
+            });
+            setStatusText(
+              locale === "zh"
+                ? `已扣 ${chargedCredits} 点并解锁所选页面，正在续跑翻译…`
+                : `Charged ${chargedCredits} pts and unlocked selected pages!`
+            );
+            setStatusTone("done");
+          }}
+        />
+      )}
 
       <AuthModal
         open={authModal.open}

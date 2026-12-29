@@ -9,12 +9,16 @@ import { SiteFooter } from "@/components/marketing/SiteFooter";
 import { SiteHeader } from "@/components/marketing/SiteHeader";
 import {
   extractLangPair,
-  getPublishedScenarioBySlug,
   getPublishedScenarios,
+  loadPublishedScenarioBySlug,
+  loadPublishedScenarios,
 } from "@/lib/contentStore";
 import { LOCALES, buildAlternates, localePath, normalizeLocale } from "@/lib/i18n";
 import { getMarketingCroCopy } from "@/lib/marketingCopy";
 import { getMessages } from "@/messages";
+
+export const dynamicParams = true;
+export const revalidate = 300;
 
 export function generateStaticParams() {
   const out: { locale: string; slug: string }[] = [];
@@ -32,7 +36,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const p = await params;
   const locale = normalizeLocale(p.locale);
-  const sc = getPublishedScenarioBySlug(p.slug);
+  const sc = await loadPublishedScenarioBySlug(p.slug);
   if (!sc) return {};
   const copy = sc.copy[locale];
   return {
@@ -55,13 +59,13 @@ export default async function ScenarioSeoPage({
 }) {
   const p = await params;
   const locale = normalizeLocale(p.locale);
-  const sc = getPublishedScenarioBySlug(p.slug);
+  const sc = await loadPublishedScenarioBySlug(p.slug);
   if (!sc) notFound();
 
   const m = getMessages(locale);
   const cro = getMarketingCroCopy(locale);
   const copy = sc.copy[locale];
-  const others = getPublishedScenarios().filter((item) => item.slug !== sc.slug);
+  const others = (await loadPublishedScenarios()).filter((item) => item.slug !== sc.slug);
 
   const sampleCases = sc.samples.map((s) => {
     const lbl = s.label[locale] || s.label.en;

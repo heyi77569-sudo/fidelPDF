@@ -29,6 +29,9 @@ export function SiteHeader({ locale, messages, currentSubPath = "/" }: SiteHeade
           <Link href={`${localePath(locale, "/")}#features`} className="transition hover:text-[#0071e3]">
             {messages.nav.features}
           </Link>
+          <Link href={localePath(locale, "/pricing")} className="transition hover:text-[#0071e3]">
+            {locale === "zh" ? "价格" : locale === "ja" ? "料金" : locale === "de" ? "Preise" : "Pricing"}
+          </Link>
           <Link href={localePath(locale, "/app")} className="transition hover:text-[#0071e3]">
             {messages.nav.workbench}
           </Link>

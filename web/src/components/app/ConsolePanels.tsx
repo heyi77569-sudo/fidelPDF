@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { BookOpen, CheckCircle2, Code2, CreditCard, ExternalLink, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { BookOpen, Code2, CreditCard, ExternalLink, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { PricingCards } from "@/components/marketing/PricingCards";
 import type { UserSession } from "@/lib/authStore";
 import { getConsoleCopy } from "@/lib/consoleCopy";
 import type { Locale } from "@/lib/i18n";
+import { fetchBillingSummary, type BillingSummaryPayload } from "@/lib/platformApi";
 import type { JobHistoryItem } from "@/lib/workbenchTypes";
 import type { SiteMessages } from "@/messages";
 
@@ -221,62 +223,98 @@ export function BillingPanel({
   locale,
   user,
   onOpenAuth,
+  onBalanceSynced,
 }: {
   locale: Locale;
   user: UserSession | null;
   onOpenAuth: () => void;
+  onBalanceSynced?: (credits: number) => void;
 }) {
   const c = getConsoleCopy(locale);
+  const [summary, setSummary] = useState<BillingSummaryPayload | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const loadSummary = async () => {
+    if (!user) return;
+    setLoading(true);
+    try {
+      const data = await fetchBillingSummary();
+      setSummary(data);
+      onBalanceSynced?.(data.credits_balance);
+    } catch {
+      // ignore if offline
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (user) void loadSummary();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+
+  const liveCredits = summary ? summary.credits_balance : user?.credits ?? 0;
+
   return (
-    <div className="mx-auto max-w-4xl p-6">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-black/[0.08] bg-white p-6">
+    <div className="mx-auto max-w-5xl p-6 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-black/[0.08] bg-white p-6">
         <div>
           <div className="flex items-center gap-2 text-[12px] font-bold uppercase tracking-wider text-[#0071e3]">
             <CreditCard className="h-4 w-4" /> {c.billingEyebrow}
           </div>
           <h2 className="mt-1 text-[24px] font-extrabold text-[#1d1d1f]">
-            {user ? c.creditsRemaining(user.credits) : c.guestPreviewTitle}
+            {user ? c.creditsRemaining(liveCredits) : c.guestPreviewTitle}
           </h2>
           <p className="mt-1 text-[13px] text-[#6e6e73]">
-            {user ? c.signedInMeta(user.email, user.plan) : c.guestBillingSub}
+            {user ? c.signedInMeta(user.email, user.role) : c.guestBillingSub}
           </p>
         </div>
-        {!user && (
-          <button
-            type="button"
-            onClick={onOpenAuth}
-            className="h-10 cursor-pointer rounded-full bg-[#0071e3] px-5 text-[13px] font-semibold text-white hover:bg-[#0077ed]"
-          >
+        {!user ? (
+          <button type="button" onClick={onOpenAuth} className="h-10 cursor-pointer rounded-full bg-[#0071e3] px-5 text-[13px] font-semibold text-white hover:bg-[#0077ed]">
             {c.signInTopUp}
+          </button>
+        ) : (
+          <button type="button" disabled={loading} onClick={() => void loadSummary()} className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-black/10 bg-white px-4 text-[12.5px] font-semibold hover:bg-[#f5f5f7] disabled:opacity-50">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> {c.refresh}
           </button>
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {c.plans.map((pl) => (
-          <div key={pl.name} className="flex flex-col rounded-3xl border border-black/[0.08] bg-white p-6 shadow-xs">
-            <span className="w-fit rounded-full bg-[#0071e3]/10 px-2.5 py-0.5 text-[11px] font-bold text-[#0071e3]">
-              {pl.badge}
-            </span>
-            <div className="mt-3 text-[16px] font-bold text-[#1d1d1f]">{pl.name}</div>
-            <div className="mt-1 text-[28px] font-extrabold tracking-tight text-[#1d1d1f]">{pl.price}</div>
-            <ul className="mt-4 flex-1 space-y-2 text-[13px] text-[#6e6e73]">
-              {pl.feats.map((f) => (
-                <li key={f} className="flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0fb978]" /> {f}
-                </li>
-              ))}
-            </ul>
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="mt-5 h-9 w-full cursor-pointer rounded-full border border-black/15 bg-[#f5f5f7] text-[12.5px] font-semibold text-[#1d1d1f] transition hover:bg-[#0071e3] hover:text-white"
-            >
-              {c.checkoutBtn}
-            </button>
+      <PricingCards locale={locale} currentBalance={liveCredits} onRequireAuth={onOpenAuth} />
+
+      {user && summary && summary.ledger.length > 0 && (
+        <div className="rounded-3xl border border-black/[0.08] bg-white p-5">
+          <h3 className="mb-3 text-[15px] font-bold text-[#1d1d1f]">
+            {locale === "zh" ? "不可篡改点数账本流水" : "Credit Ledger History"}
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[12.5px]">
+              <thead className="border-b border-black/[0.08] text-[#86868b]">
+                <tr>
+                  <th className="py-2 pr-4">Type</th>
+                  <th className="py-2 pr-4">Delta</th>
+                  <th className="py-2 pr-4">Balance</th>
+                  <th className="py-2 pr-4">Reason</th>
+                  <th className="py-2">Time</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-black/[0.05]">
+                {summary.ledger.map((row) => (
+                  <tr key={row.id}>
+                    <td className="py-2 pr-4 font-mono text-[11.5px]">{row.tx_type}</td>
+                    <td className={`py-2 pr-4 font-bold ${row.delta > 0 ? "text-[#0fb978]" : "text-[#1d1d1f]"}`}>
+                      {row.delta > 0 ? `+${row.delta}` : row.delta}
+                    </td>
+                    <td className="py-2 pr-4 tabular-nums">{row.balance_after}</td>
+                    <td className="py-2 pr-4 text-[#6e6e73]">{row.reason || "-"}</td>
+                    <td className="py-2 text-[#86868b]">{new Date(row.created_at).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        ))}
-      </div>
+        </div>
+      )}
     </div>
   );
 }
