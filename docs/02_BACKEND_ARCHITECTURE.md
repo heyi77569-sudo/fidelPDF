@@ -38,19 +38,21 @@ flowchart TD
 | **1. 进程角色物理拆分** | `api` 容器设置 `FIDELPDF_VISION_OCR=0` / `FIDELPDF_VISION_LAYOUT=0`，**永不加载 ONNX 模型**（常驻内存 `< 300 MB`）；所有解析/OCR/翻译/整本导出全部入 PG 队列，由独立 `worker` 容器执行。 | `api`: 2 uvicorn workers<br>`worker-fast`: 2 独立进程<br>`worker-heavy`: 2 独立进程（8C16G 可扩至 4 进程） |
 | **2. 快慢双车道队列** | 任务队列分 `fast_preview`（Pass0-1 分诊 + 前 3 页带水印快启，最高优先级）与 `full_job`（付费解锁后的剩余页翻译与整本导出），确保 100 页大文件绝不阻塞新用户首屏体验。 | `worker-fast` 仅消费 `fast_preview`；<br>`worker-heavy` 优先消费 `full_job`，空闲时可兜底 `fast_preview` |
 | **3. 内存与线程天花板** | 每个 Worker 子进程独立持有一个 `PDFIUM_LOCK` 互不阻塞；强制限制 ONNX/OpenCV 线程数防止线程爆炸；每完成 `25` 个重任务自动优雅重启子进程回收内存碎片（`max_tasks_per_child=25`）。 | `OMP_NUM_THREADS=2`<br>`ORT_NUM_THREADS=2`<br>容器硬限 `mem_limit: 2.5g` / worker 服务 |
-| **4. 准入限流与背压** | ① 游客 IP / `guest_id` 每 24h 最多 **3 次**免费前 3 页预览；<br>② 单登录用户最多 **2 个**并发 `running` 重任务；<br>③ 队列积压 `> 50` 个任务时新提交返回 `HTTP 503 + Retry-After`；<br>④ 单个 Worker 内 LLM 并发由 `FIDELPDF_MAX_CONCURRENCY=6` 控制，配合指数退避应对上游 `429`。 | 单文件 ≤ `100 MB` / ≤ `300 页`；<br>画布单页渲染与改字重排仍在 `api` 快速路径（`< 150ms`，受单页 PNG 磁盘缓存保护） |
+| **4. 准入限流与背压** | ① 游客 `guest_id` / `client_ip_hash` 每 24h 最多 **3 次**免费前 3 页预览（**强制查 PG `jobs` 表计数，严禁放进程内存，确保多 `api` 一致**）；<br>② 单登录用户最多 **2 个**并发 `running` 重任务；<br>③ 队列积压 `> 50` 个任务时新提交返回 `HTTP 503 + Retry-After`；<br>④ 单个 Worker 内 LLM 并发由 `FIDELPDF_MAX_CONCURRENCY=6` 控制，配合指数退避应对上游 `429`。 | 单文件 ≤ `100 MB` / ≤ `300 页`；<br>画布单页渲染与改字重排仍在 `api` 快速路径（`< 150ms`，受单页 PNG 磁盘缓存保护） |
 
 ### 2.3 跨进程 SSE 多路复用推送（单连接 Fan-out Hub，不打爆 PG 连接数）
 - **严禁 1 浏览器 = 1 条 PG 连接**：每个 `api` worker 进程只维护 **1 条** 持久化直连 PG 的 `LISTEN fidel_job_events` 连接，进程内用 `dict[job_id, set[asyncio.Queue]]` 做内存广播（1,000 并发浏览器 SSE 流仅消耗 2 条 PG 连接）。
 - Worker 完成单页或阶段状态后，在事务内更新 `job_pages`/`jobs` 并写入 `job_events(seq BIGSERIAL, job_id, event_type, payload)`，随后执行 `SELECT pg_notify('fidel_job_events', json_build_object('job_id', job_id, 'seq', seq)::text)`；
 - `GET /api/v1/jobs/{job_id}/events` 建立连接时先查 `job_events WHERE job_id = $1 AND seq > $last_event_id` 补齐断线遗漏，再挂接内存队列实时转发，每 15 秒发送 `: ping` 保活，终态自动关闭。
 
-### 2.4 多机器多 Worker 水平扩展设计（V1.0 预留 4 个零重构抽象）
-为保证从 **Stage A（单机）→ Stage B（1 控制面 + N 台纯 Worker 机）→ Stage C（多 API 多活）** 平滑扩展且业务代码零重写，V1.0 必须固化以下 4 项约束：
-1. **文件存储抽象（`StorageBackend`）**：引擎与 API 严禁硬编码本地磁盘读写，统一走 `StorageBackend`（`put/get/presign/delete_prefix`）。单机用 `LocalStorage`（NVMe 共享卷）；多机改配 `STORAGE_BACKEND=s3`（推荐 **Cloudflare R2** 零下行流量费，或 MinIO/S3），大文件上传/下载走 **5 分钟 Presigned URL** 直出不占 API 带宽。
-2. **远程 Worker 本地暂存执行**：异地 Worker 抢单后将所需文件拉到本地 `/tmp/fidel_work/{job_id}` NVMe 跑完 OCR/PDFium/排版，回传 `clean_base.pdf` / `ir_{lang}.json` / 导出件至对象存储并立刻清空本地临时目录（严禁跨机挂载 NFS 跑 PDFium）。
-3. **多机下的活画布 `<150ms` 微调**：`api` 容器维护本地 NVMe LRU 读穿缓存（首改拉一次 `clean_base.pdf` + `ir.json`），修改时凭 `jobs.ir_version` 乐观锁轻量回写 `ir.json`；多 `api` 节点时在 Caddy/LB 按 `job_id` 做一致性哈希粘性路由。
-4. **内网安全与连接池隔离**：远程 Worker 机器**零公网入站端口**，仅经 **VPC 内网或 WireGuard/Tailscale** 主动连中心 PG + HTTPS 连 R2/LLM；超过 3 台 Worker 机时在 PG 前挂 **PgBouncer（Transaction 模式）** 收敛连接数（`api` 的单条 `LISTEN` 连接走直连通道绕过 PgBouncer）。
+### 2.4 多 API 与多机 Worker 水平扩展设计（V1.0 预留零重构抽象）
+为保证从 **Stage A（单机）→ Stage B（1 控制面 + N 台纯 Worker 机）→ Stage C（多 API 多活）** 平滑扩展且业务代码零重写，V1.0 必须固化以下 6 项约束：
+1. **无状态 JWT 鉴权（热路径 0 查库）**：登录签发短期 **Access JWT（15～30 分钟，`HttpOnly + Secure + SameSite=Lax` Cookie，含 `{sub, role, ver}`）** + 长期 **Refresh Token（30 天，哈希存 PG `refresh_tokens`）**；99% 的业务/画布/SSE 请求直接本地验签，改权限或封号通过删 Refresh 记录并递增 `users.token_version` 吊销。
+2. **文件存储抽象（`StorageBackend`）**：引擎与 API 统一走 `StorageBackend`（`put/get/presign/delete_prefix`）。单机用 `LocalStorage`；多 API 或多 Worker 切 `STORAGE_BACKEND=s3`（推荐 **Cloudflare R2** 零下行流量费，或 MinIO/S3），大文件上传/下载走 **5 分钟 Presigned URL** 直出不占 API 带宽。
+3. **远程 Worker 本地暂存 + 不可变代际目录**：异地 Worker 抢单后拉到本地 `/tmp/fidel_work/{job_id}` NVMe 跑全套引擎，产物只写入 `runs/{fence_token}/` 不可变路径（绝不覆写同一固定路径，防网络分区脑裂脏覆盖），完成后清空本地盘。
+4. **多 API 活画布 `<150ms` 微调**：`api` 维护本地 NVMe LRU 读穿缓存（首改从 R2 拉 `clean_base.pdf` + `ir.json`）+ `jobs.ir_version` 乐观锁回写 R2；多 `api` 节点时 Caddy/LB 对 `/api/v1/jobs/{job_id}/*` 按 `job_id` 做一致性哈希粘性路由。
+5. **调度粒度与跨页表格边界**：V1.0 严格按**文档（Job）派发给 1 个 Worker 进程**（跨机靠多文档并行，单文档内靠多线程并发调 LLM），完整保护 `_link_cross_page_tables`、`FlowLink` 跨页续段、`prescan_glossary` 与跨页全局字号（前 3 页→剩余页表头衔接由 [fast_start.py](file:///d:/personal-project/fidelPDF/src/fidelpdf/fast_start.py#L158-L174) 的 `_propagate_boundary_table_headers` 处理）；未来若需多机合力 20 秒加速 300 页扫描巨著，采用 **Map-Reduce 拆法**（只把无跨页依赖的 Pass 2 OCR/修图按页切片 Map 出去，Reduce 汇合单节点跑完 `finalize_cross_page_layout` 后再按 `FlowLink` 原子组并发翻译）。
+6. **内网安全与连接池隔离**：远程 Worker 机器**零公网入站端口**，仅经 **VPC 内网或 WireGuard/Tailscale** 主动连中心 PG + HTTPS 连 R2/LLM；超 3 台机在 PG 前挂 **PgBouncer（Transaction 模式）**，`api` 单条 `LISTEN` 连接走 `DATABASE_LISTEN_URL` 直连绕过 PgBouncer。
 
 ---
 
@@ -60,7 +62,7 @@ flowchart TD
 
 ```mermaid
 erDiagram
-    users ||--o{ user_sessions : "owns"
+    users ||--o{ refresh_tokens : "rotates"
     users ||--o{ credit_ledger : "entries"
     users ||--o{ payment_orders : "pays"
     users ||--o{ jobs : "owns"
@@ -71,31 +73,33 @@ erDiagram
     payment_orders ||--o| credit_ledger : "grants"
 ```
 
-### 核心建表 DDL（8 张主表 + 1 张事件表）
+### 核心建表 DDL（10 张生产表）
 
 ```sql
--- 1. 用户表（冗余余额 + 数据库级非负兜底约束）
+-- 1. 用户表（冗余余额非负约束 + JWT 强制吊销版本号）
 CREATE TABLE users (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email           CITEXT NOT NULL UNIQUE,
     oauth_provider  VARCHAR(24),                       -- 'google' | 'magic_link'
     oauth_sub       VARCHAR(128),
     role            VARCHAR(16) NOT NULL DEFAULT 'user' CHECK (role IN ('user','admin')),
+    token_version   INTEGER NOT NULL DEFAULT 1,        -- 递增即可吊销旧 Refresh/敏感操作态
     credits_balance INTEGER NOT NULL DEFAULT 0 CHECK (credits_balance >= 0),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (oauth_provider, oauth_sub)
 );
 
--- 2. 会话表（只存 token SHA-256 哈希）
-CREATE TABLE user_sessions (
+-- 2. JWT 刷新令牌表（常规请求走无状态 Access JWT 不查此表，仅 15~30m 续签查一次）
+CREATE TABLE refresh_tokens (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash      CHAR(64) NOT NULL UNIQUE,
     expires_at      TIMESTAMPTZ NOT NULL,
+    revoked_at      TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_sessions_user ON user_sessions(user_id);
+CREATE INDEX idx_refresh_user ON refresh_tokens(user_id) WHERE revoked_at IS NULL;
 
 -- 3. MoR 支付订单表（防 Webhook 重复回调）
 CREATE TABLE payment_orders (
@@ -139,6 +143,7 @@ CREATE TABLE jobs (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     owner_user_id     UUID REFERENCES users(id),
     guest_id          UUID,                            -- 未登录游客 cookie ID，登录后认领
+    client_ip_hash    CHAR(64),                        -- 游客 24h 防刷限流哈希（多 API 共享）
     source_slug       VARCHAR(80),                     -- SEO/社媒归因来源
     filename          VARCHAR(255) NOT NULL,
     file_sha256       CHAR(64) NOT NULL,
@@ -155,6 +160,7 @@ CREATE TABLE jobs (
                         'translating','ready','failed','purged')),
     unlocked_at       TIMESTAMPTZ,                     -- NULL=未解锁(仅带水印预览)，非NULL=可导出
     ir_version        INTEGER NOT NULL DEFAULT 1,      -- 活画布并发编辑乐观锁版本号（防多机覆盖）
+    active_run_token  INTEGER NOT NULL DEFAULT 0,      -- 当前生效产物代际指针（指向 runs/{token}/）
     workspace_relpath VARCHAR(128) NOT NULL,           -- 本地路径或对象存储前缀，例：job_<uuid>
     expires_at        TIMESTAMPTZ NOT NULL DEFAULT (now() + INTERVAL '24 hours'),
     purged_at         TIMESTAMPTZ,
@@ -162,7 +168,8 @@ CREATE TABLE jobs (
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_jobs_owner ON jobs(owner_user_id, created_at DESC) WHERE purged_at IS NULL;
-CREATE INDEX idx_jobs_guest ON jobs(guest_id) WHERE owner_user_id IS NULL AND purged_at IS NULL;
+CREATE INDEX idx_jobs_guest ON jobs(guest_id, created_at DESC) WHERE owner_user_id IS NULL;
+CREATE INDEX idx_jobs_ip_24h ON jobs(client_ip_hash, created_at DESC) WHERE owner_user_id IS NULL;
 CREATE INDEX idx_jobs_expire ON jobs(expires_at) WHERE purged_at IS NULL;
 ```
 
@@ -191,16 +198,19 @@ CREATE TABLE task_queue (
     priority            SMALLINT NOT NULL DEFAULT 10,  -- 越大越优先（fast_preview=100, full_job=10）
     status              VARCHAR(16) NOT NULL DEFAULT 'queued'
                         CHECK (status IN ('queued','running','succeeded','failed','dead')),
-    attempts            SMALLINT NOT NULL DEFAULT 0,
+    attempts            SMALLINT NOT NULL DEFAULT 0,   -- 同时充当单调递增 Fence Token（代际号）
     max_attempts        SMALLINT NOT NULL DEFAULT 3,
     locked_by           VARCHAR(64),
-    locked_until        TIMESTAMPTZ,                   -- Worker 每 30s 续约，崩溃后 5m 自动回收
+    locked_until        TIMESTAMPTZ,                   -- 服务端 90s 租约（Worker 每 20s 续约，暴毙 90s 内接管）
     run_after           TIMESTAMPTZ NOT NULL DEFAULT now(),
     payload             JSONB NOT NULL DEFAULT '{}'::jsonb,
     last_error          TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- 源头防重入：同一文档同类任务全集群同一时刻至多 1 条活任务
+CREATE UNIQUE INDEX uniq_active_task_per_job ON task_queue(job_id, task_type)
+    WHERE status IN ('queued','running');
 CREATE INDEX idx_queue_pop ON task_queue(queue_name, required_capability, priority DESC, id ASC)
     WHERE status = 'queued';
 CREATE INDEX idx_queue_lease ON task_queue(locked_until) WHERE status = 'running';
@@ -274,7 +284,7 @@ COMMIT;
 2. 事务内锁定订单：`SELECT * FROM payment_orders WHERE id = $order_id FOR UPDATE`；
 3. 若 `status = 'paid'` 直接返 `200 OK`；否则置 `status = 'paid'`、递增 `users.credits_balance`、插入 `credit_ledger(idempotency_key = 'order:' || provider_order_id)`；若订单绑定了待解锁 `ref_job_id` 且余额已够，前端轮询到 `paid` 后自动续跑解锁。
 
-### 4.3 多机异构 Worker 抢单、优雅下线与崩溃自愈
+### 4.3 多机 Worker 抢单、4 层防脑裂双跑与崩溃自愈
 ```sql
 WITH next_task AS (
   SELECT id FROM task_queue
@@ -287,12 +297,15 @@ WITH next_task AS (
 )
 UPDATE task_queue t
 SET status = 'running', attempts = attempts + 1,
-    locked_by = $worker_id, locked_until = now() + INTERVAL '5 minutes', updated_at = now()
+    locked_by = $worker_id, locked_until = now() + INTERVAL '90 seconds', updated_at = now()
 FROM next_task WHERE t.id = next_task.id
-RETURNING t.*;
+RETURNING t.*;   -- 返回的 t.attempts 即本次执行的唯一单调递增 fence_token
 ```
-- **心跳与僵死回收**：Worker 每 30 秒续约 `locked_until` 并 UPSERT `worker_heartbeats`；扫表器每 60 秒回收 `locked_until < now()` 的僵死任务，超 `max_attempts` 置 `dead` 并自动退点。
-- **零中断缩容（`SIGTERM` Drain）**：Worker 收到 `SIGTERM` 时立即置 `worker_heartbeats.status = 'draining'` 停止抢新单，等待当前执行中的页/任务落盘回传对象存储后（宽限 60s）安全退出；未完成任务主动交回 `queued`，实现多机滚动发布与按需开关机零报错。
+**4 层防脑裂双跑防线（解决网络短暂隔离导致两个 Worker 跑同一文档）**：
+1. **源头防重入**：`uniq_active_task_per_job` 部分唯一索引保证同一文档同类任务全集群至多 1 条活记录。
+2. **本地单调时钟自杀看门狗（砍掉 99% 僵尸双跑与 LLM 浪费）**：服务端租约 **90s**，Worker 每 **20s** 续约，并在本地用 `time.monotonic()` 设 **80s 死线**（少 10s 余量）；网络分区导致续约失败时，第 80s 本地直接 `cancel()` 翻译协程自停，远在新 Worker 第 90s 接手之前。
+3. **写库栅栏校验（DB Fencing）**：即使宿主机休眠复活绕过看门狗，Worker 更新进度/终态必带 `WHERE id = $tid AND locked_by = $me AND attempts = $my_token AND status = 'running'`；影响行数为 `0` 立即抛 `LeaseLostError` 中止。
+4. **对象存储不可变路径 + 指针原子切换**：Worker 只向 `runs/{fence_token}/` 写入产物，绝不覆盖公共路径；仅通过防线 3 校验后才在 PG 原子更新 `jobs.active_run_token = $my_token`。新接管 Worker 拉回完整 `base_ir.json` 并按 `job_pages` 跳过已译页实现**页级断点续传**；达 `max_attempts=3`（毒药 PDF）熔断置 `dead` 并自动事务退还失败页点数；收 `SIGTERM` 置 `draining` 完结当前页优雅交接。
 
 ---
 
@@ -300,7 +313,7 @@ RETURNING t.*;
 
 | 分组 | 新增 / 改造接口 | 核心职责 |
 | :--- | :--- | :--- |
-| **认证与认领** | `POST /api/v1/auth/magic-link` · `GET /api/v1/auth/google/callback` · `GET /api/v1/auth/me` · `POST /api/v1/auth/logout` | 会话 Cookie 鉴权；登录成功自动认领同 `guest_id` 下所有未归属任务 |
+| **认证与认领** | `POST /api/v1/auth/magic-link` · `GET /api/v1/auth/google/callback` · `POST /api/v1/auth/refresh` · `GET /api/v1/auth/me` · `POST /api/v1/auth/logout` | 无状态 Access JWT Cookie + Refresh 静默续签；登录成功自动认领同 `guest_id` 下所有未归属任务 |
 | **点数与支付** | `GET /api/v1/billing/summary` · `POST /api/v1/billing/checkout` · `POST /api/v1/webhooks/payment` | 查余额/流水、创建 MoR 收银台订单、Webhook 幂等入账 |
 | **任务商业改造** | `POST /api/v1/jobs`（改入 `fast_preview` 队列）· `POST /api/v1/jobs/{id}/unlock` · `GET /api/v1/jobs/{id}/pages/{p}/image`（未解锁强制叠印防截屏水印）· `POST /api/v1/jobs/{id}/export`（未解锁返 `402`） | 补齐水印防白嫖、原子扣点解锁、失败页自动退点与 `DELETE` 物理粉碎 |
 | **运维后台** | `GET/POST /api/v1/admin/orders` · `POST /api/v1/admin/users/{id}/credits` · `GET /api/v1/admin/funnel` | 仅 `role='admin'` 可调，全量写 `audit_logs` |
