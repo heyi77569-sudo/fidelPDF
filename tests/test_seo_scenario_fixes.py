@@ -195,3 +195,57 @@ def test_fix073_solid_banner_no_vertical_split_and_card_column_not_centered() ->
     seal_img[60:72, 80:180] = (220, 50, 55)   # top red arc
     seal_img[190:202, 80:180] = (220, 50, 55)  # bottom red arc
     assert _is_red_seal_box(seal_img, 70, 120, 190, 150, (220, 60, 65), "婚姻证件管理专用章") is True
+
+
+def test_fix089_ocr_bold_density_watermark_immune_and_no_median_inversion() -> None:
+    import numpy as np
+    from fidelpdf.passes.pass3_layout import _TextLine, _make_block
+    from fidelpdf.vision.ocr_inpaint import (
+        _compute_ocr_bold_threshold,
+        _estimate_ink_density,
+        _is_faint_watermark_line,
+    )
+
+    # 1. Identical thin text on pure white paper vs over a pale beige watermark must yield matching density.
+    white_img = np.full((50, 140, 3), 254, dtype=np.uint8)
+    wm_img = white_img.copy()
+    wm_img[4:46, 8:132] = (228, 221, 190)  # pale beige watermark spanning full patch height
+    for canvas in (white_img, wm_img):
+        for x in range(16, 124, 7):
+            canvas[16:32, x : x + 2] = (48, 48, 48)
+    d_white = _estimate_ink_density(white_img, 4, 2, 136, 48, fg_rgb=(48, 48, 48), bg_rgb=(254, 254, 254))
+    d_wm = _estimate_ink_density(wm_img, 4, 2, 136, 48, fg_rgb=(48, 48, 48), bg_rgb=(254, 254, 254))
+    assert abs(d_white - d_wm) < 0.03
+
+    # 2. Full-page dense scan (med=0.41) must NOT invert bold threshold below median (unlike old 0.40 cap).
+    dense_page = [
+        {"dens": 0.41, "fg": (50, 50, 50), "bg": (253, 253, 253), "clean": f"Regular clause line {i}"}
+        for i in range(40)
+    ]
+    thr_full = _compute_ocr_bold_threshold(dense_page)
+    assert thr_full > 0.45
+
+    # Compact ID card (<30 lines, ~50% bold values + ~50% regular gray labels) still recovers bold values.
+    id_card = [
+        {"dens": 0.34, "fg": (108, 112, 116), "bg": (235, 238, 240), "clean": f"Label {i}"}
+        for i in range(10)
+    ] + [
+        {"dens": 0.46, "fg": (25, 20, 20), "bg": (235, 238, 240), "clean": f"VALUE {i}"}
+        for i in range(10)
+    ]
+    thr_card = _compute_ocr_bold_threshold(id_card)
+    assert 0.38 < thr_card < 0.46
+
+    # 3. Pale beige paper watermark ("PODERJU"/"SUPREMA") locks while dark gray text stays unlocked.
+    assert _is_faint_watermark_line((228, 221, 190), (254, 253, 253), 340.0, 0.38) is True
+    assert _is_faint_watermark_line((189, 167, 173), (208, 195, 196), 200.0, 0.04) is True
+    assert _is_faint_watermark_line((112, 112, 112), (254, 254, 254), 340.0, 0.25) is False
+
+    # 4. Multi-line OCR block uses character-weighted majority for is_bold rather than lines[0].
+    lines = [
+        _TextLine([], "First noisy line of paragraph", (40, 100, 300, 112), 110, 10.6, "", "sans", True, False, (50, 50, 50), None),
+        _TextLine([], "Second regular line of the same paragraph", (40, 114, 300, 126), 124, 10.6, "", "sans", False, False, (50, 50, 50), None),
+        _TextLine([], "Third regular line of the same paragraph", (40, 128, 300, 140), 138, 10.6, "", "sans", False, False, (50, 50, 50), None),
+    ]
+    blk = _make_block(0, 1, lines, 40.0, 300.0, None, 10.6)
+    assert blk.style.is_bold is False

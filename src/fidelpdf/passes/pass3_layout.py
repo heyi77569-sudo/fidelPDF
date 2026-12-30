@@ -1234,10 +1234,15 @@ def _make_block(
             blk_rgb_rep = next((c for c in blk_nws if c.fill_rgb == blk_rgb), None)
             if blk_rgb_rep is not None:
                 blk_cmyk = blk_rgb_rep.fill_cmyk
+    blk_is_bold = rep.is_bold
+    if not all_chars and len(lines) >= 2:
+        total_w = sum(max(len(ln.text.strip()), 1) for ln in lines)
+        bold_w = sum(max(len(ln.text.strip()), 1) for ln in lines if ln.is_bold)
+        blk_is_bold = bold_w > total_w * 0.5
     style = BlockStyle(
         original_font_name=rep.font_name,
         font_family=rep.font_family,  # type: ignore[arg-type]
-        is_bold=rep.is_bold,
+        is_bold=blk_is_bold,
         is_italic=rep.is_italic,
         font_size=round(fs, 2),
         color_rgb=list(blk_rgb),

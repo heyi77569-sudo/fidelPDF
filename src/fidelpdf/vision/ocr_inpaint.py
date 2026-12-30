@@ -913,19 +913,112 @@ def _estimate_ink_density(
     py0: int,
     px1: int,
     py1: int,
+    *,
+    fg_rgb: Optional[tuple[int, int, int]] = None,
+    bg_rgb: Optional[tuple[int, int, int]] = None,
 ) -> float:
-    """Estimate stroke ink fill density within the tight glyph ink box (for bold detection)."""
+    """Estimate stroke ink fill density within the tight glyph ink box (for bold detection).
+
+    Uses a foreground-adaptive mid-contrast threshold (floored at 55.0) so faint background
+    watermarks and soft scan anti-aliasing halos do not inflate the tight box or regular text
+    density, and caps oversized blank column runs so justified/tracked headings stay accurate.
+    """
     if (py1 - py0) < 6 or (px1 - px0) < 8:
         return 0.0
     patch = rgb_arr[py0:py1, px0:px1].astype(np.float32)
-    bg_med, _ = _dominant_bg_color(patch.reshape(-1, 3))
+    if bg_rgb is not None:
+        bg_med = np.array(bg_rgb, dtype=np.float32)
+    else:
+        bg_med, _ = _dominant_bg_color(patch.reshape(-1, 3))
     d = np.sqrt(np.sum((patch - bg_med) ** 2, axis=2))
-    ink_rows = np.where(np.mean(d > 45.0, axis=1) >= 0.04)[0]
-    ink_cols = np.where(np.mean(d > 45.0, axis=0) >= 0.04)[0]
-    if ink_rows.size < 4 or ink_cols.size < 6:
+    if fg_rgb is not None:
+        contr = float(np.linalg.norm(np.array(fg_rgb, dtype=np.float32) - bg_med))
+    else:
+        contr = float(np.percentile(d, 96))
+    thr = max(55.0, contr * 0.50)
+    mask = d >= thr
+    ink_rows = np.where(np.mean(mask, axis=1) >= 0.03)[0]
+    ink_cols = np.where(np.mean(mask, axis=0) >= 0.03)[0]
+    if ink_rows.size < 4 or ink_cols.size < 4:
         return 0.0
-    tight = d[int(ink_rows[0]) : int(ink_rows[-1]) + 1, int(ink_cols[0]) : int(ink_cols[-1]) + 1]
-    return float(np.mean(tight > 55.0))
+    tight = mask[int(ink_rows[0]) : int(ink_rows[-1]) + 1, int(ink_cols[0]) : int(ink_cols[-1]) + 1]
+    th = int(tight.shape[0])
+    col_has = np.any(tight, axis=0)
+    max_gap = max(3, int(round(th * 0.25)))
+    n_cols = int(tight.shape[1])
+    keep = np.ones(n_cols, dtype=bool)
+    i = 0
+    while i < n_cols:
+        if not col_has[i]:
+            j = i
+            while j < n_cols and not col_has[j]:
+                j += 1
+            if (j - i) > max_gap:
+                keep[i + max_gap : j] = False
+            i = j
+        else:
+            i += 1
+    return float(np.mean(tight[:, keep]))
+
+
+def _is_faint_watermark_line(
+    fg_rgb: tuple[int, int, int],
+    bg_rgb: tuple[int, int, int],
+    page_med_contr: float,
+    dens: float,
+) -> bool:
+    """True for faint low-contrast security microtext or pale paper watermarks on high-contrast pages."""
+    c_contr = float(math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(fg_rgb, bg_rgb))))
+    if page_med_contr >= 120.0 and c_contr < 55.0 and dens <= 0.12:
+        return True
+    fg_luma = sum(fg_rgb) / 3.0
+    bg_luma = sum(bg_rgb) / 3.0
+    if (
+        page_med_contr >= 180.0
+        and bg_luma >= 225.0
+        and fg_luma >= 185.0
+        and (bg_luma - fg_luma) <= 60.0
+        and c_contr < page_med_contr * 0.35
+    ):
+        return True
+    return False
+
+
+def _compute_ocr_bold_threshold(non_sig_cands: list[dict[str, Any]]) -> float:
+    """Compute a page-adaptive ink-density threshold separating bold from regular OCR lines.
+
+    Compact cards (<30 lines, e.g. IDs/licenses where 40-50% of fields are bold) anchor on the
+    25th-percentile regular-label baseline; full-page prose/tabular documents anchor on the page
+    median so dense scans can never invert the threshold below regular body weight.
+    """
+    if len(non_sig_cands) < 10:
+        return 1.0
+    dens_vals = sorted(
+        float(c.get("dens", 0.0))
+        for c in non_sig_cands
+        if float(c.get("dens", 0.0)) > 0.05
+        and (
+            (sum(c["fg"]) / 3.0) < 140.0
+            or ((sum(c["fg"]) / 3.0) > 200.0 and (sum(c["bg"]) / 3.0) < 150.0)
+        )
+    )
+    if len(dens_vals) < 6:
+        return 1.0
+    p25 = dens_vals[int(len(dens_vals) * 0.25)]
+    med = statistics.median(dens_vals)
+    if len(dens_vals) < 30:
+        return max(0.26, min(max(p25 * 1.24, 0.35), med * 1.22))
+    cjk_lines = sum(
+        1
+        for c in non_sig_cands
+        if any(
+            ("\u3040" <= ch <= "\u30ff") or ("\u3400" <= ch <= "\u9fff") or ("\uac00" <= ch <= "\ud7af")
+            for ch in str(c.get("clean", ""))
+        )
+    )
+    cjk_frac = cjk_lines / max(len(non_sig_cands), 1)
+    mult = 1.24 if cjk_frac >= 0.45 else 1.16
+    return max(0.26, med * mult)
 
 
 def _harmonize_ocr_font_sizes(ocr_lines: list[Any]) -> None:
@@ -1782,7 +1875,7 @@ def extract_ocr_blocks_from_pil(
         fs_raw = h_cal * 0.76 if has_cjk_or_kana else min(h_true * 0.80, h_cal * 0.92)
         fs = round(max(6.0, min(fs_raw, max_fs)), 2)
         fg_rgb, bg_rgb = _estimate_fg_bg_rgb(rgb_arr, px0, py0, px1, py1)
-        dens = _estimate_ink_density(rgb_arr, px0, py0, px1, py1) if is_full_page else 0.0
+        dens = _estimate_ink_density(rgb_arr, px0, py0, px1, py1, fg_rgb=fg_rgb, bg_rgb=bg_rgb) if is_full_page else 0.0
         rot_deg = _quad_rotation_deg(quad, sx, sy) if is_full_page else 0.0
         cands.append(
             {
@@ -1824,10 +1917,11 @@ def extract_ocr_blocks_from_pil(
             locked_sigs.append(c)
             continue
         # Faint low-contrast decorative security microtext (e.g. EU driver's license 24-language
-        # pink background strip "DRIVING LICENCE · PERMIS DE CONDUIRE · FÜHRERSCHEIN...") on a
-        # page with crisp high-contrast main text must stay locked untouched.
-        c_contr = float(math.sqrt(sum((float(a) - float(b)) ** 2 for a, b in zip(c["fg"], c["bg"]))))
-        if is_full_page and len(cands) >= 6 and page_med_contr >= 120.0 and c_contr < 55.0 and float(c.get("dens", 0.0)) <= 0.12:
+        # pink background strip) and pale paper watermarks (e.g. beige "PODERJU"/"SUPREMA" on
+        # white paper) on a high-contrast page must stay locked untouched.
+        if is_full_page and len(cands) >= 6 and _is_faint_watermark_line(
+            c["fg"], c["bg"], page_med_contr, float(c.get("dens", 0.0))
+        ):
             locked_sigs.append(c)
             continue
         if is_full_page and len(cands) >= 6:
@@ -1848,15 +1942,7 @@ def extract_ocr_blocks_from_pil(
         non_sig_cands.append(c)
 
     non_sig_cands = _merge_fill_blank_ocr_lines(non_sig_cands, rgb_arr, sx, sy, page_w)
-    bold_dens_thresh = 1.0
-    if is_full_page and len(non_sig_cands) >= 10:
-        dens_vals = [
-            float(c.get("dens", 0.0))
-            for c in non_sig_cands
-            if float(c.get("dens", 0.0)) > 0.05 and sum(c["fg"]) / 3.0 < 120.0
-        ]
-        if len(dens_vals) >= 6:
-            bold_dens_thresh = min(0.40, max(0.22, statistics.median(dens_vals) * 1.26))
+    bold_dens_thresh = _compute_ocr_bold_threshold(non_sig_cands) if is_full_page else 1.0
     for c in non_sig_cands:
         fg_luma = sum(c["fg"]) / 3.0
         bg_luma = sum(c["bg"]) / 3.0

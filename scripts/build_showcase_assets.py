@@ -130,8 +130,8 @@ def render_assets(
     eng = FidelPDFEngine()
     print(f"Using model={cfg.model} base_url={cfg.base_url} tm={tm_path}")
 
-    # Group selected samples by (source_pdf, preset, translate_images) to parse each PDF once
-    groups: dict[tuple[str, str, bool], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    # Group selected samples by (source_pdf, preset, translate_images, src_lang) to parse each PDF once
+    groups: dict[tuple[str, str, bool, str], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
     sample_set = {x.strip() for x in sample_filter.split(",") if x.strip()} if sample_filter else None
     for sc in data.get("scenarios", []):
         slug = sc["slug"]
@@ -141,27 +141,32 @@ def render_assets(
         for smp in sc.get("samples", []):
             if sample_set and smp["id"] not in sample_set:
                 continue
-            key = (smp["source_pdf"], preset, bool(smp.get("translate_images", False)))
+            key = (
+                smp["source_pdf"],
+                preset,
+                bool(smp.get("translate_images", False)),
+                str(smp.get("src_lang") or "auto"),
+            )
             groups[key].append((slug, smp))
 
     if not groups:
         print("No matching showcase samples found.")
         return 1
 
-    for (pdf_rel, preset, translate_images), items in groups.items():
+    for (pdf_rel, preset, translate_images, src_lang), items in groups.items():
         pdf_path = _REPO_ROOT / pdf_rel
         if not pdf_path.is_file():
             print(f"ERROR: Missing PDF {pdf_rel}")
             return 1
         pages = sorted({int(smp["page"]) for _slug, smp in items})
         pages_spec = ",".join(str(p) for p in pages)
-        print(f"\n=== Parsing {pdf_rel} (pages={pages_spec}, preset={preset}, translate_images={translate_images}) ===")
+        print(f"\n=== Parsing {pdf_rel} (pages={pages_spec}, src={src_lang}, preset={preset}, translate_images={translate_images}) ===")
         with tempfile.TemporaryDirectory() as tmp:
             ws_dir = Path(tmp) / "ws"
             eng.parse(
                 pdf_path,
                 ws_dir,
-                src_lang="auto",
+                src_lang=src_lang,
                 preset=preset,
                 pages_spec=pages_spec,
                 translate_images=translate_images,
