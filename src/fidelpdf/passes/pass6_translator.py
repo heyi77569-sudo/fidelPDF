@@ -83,6 +83,24 @@ _NON_LATIN_LANG_BASES = frozenset({"zh", "ja", "ko", "ru", "ar", "he", "th", "hi
 _LATIN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'\-]*")
 _LOWER_LATIN_WORD_RE = re.compile(r"\b[A-Za-z]*[a-z][A-Za-z'\-]*\b")
 _URL_EMAIL_RE = re.compile(r"(?:https?://\S+|www\.\S+|\S+@\S+\.\S+)", re.IGNORECASE)
+# High-frequency Simplified-Chinese-only characters absent from JIS X 0208 (Shift_JIS),
+# used to catch Chinese-trained LLMs slipping into Simplified Chinese when target_lang="ja".
+_SIMPLIFIED_ZH_ONLY_RE = re.compile(
+    r"[为这岛们仅产动发变对导层开归录户拥换损时显术极样检测满热爱现电确种稳简紧红约级纯线组经结给统维编缩联节获蓝视观规译试详语误说请调质购账货资转软较输过运还进远连选错键长门问间阅队际隐页顺须预颜风飞马验龙齐两块纹顶见带实]"
+)
+
+
+def _looks_like_simplified_chinese_for_ja(clean_dst: str) -> bool:
+    """True when a Japanese translation leaked Simplified Chinese characters or pure-Hanzi prose."""
+    if not clean_dst:
+        return False
+    if _SIMPLIFIED_ZH_ONLY_RE.search(clean_dst):
+        return True
+    if not _KANA_RE.search(clean_dst):
+        cjk_n = len(_CJK_RE.findall(clean_dst))
+        if cjk_n >= 12 or ("，" in clean_dst and cjk_n >= 4):
+            return True
+    return False
 
 _PRESET_INSTRUCTIONS: dict[str, str] = {
     "general": "",
@@ -778,6 +796,8 @@ def validate_translation_detail(
         elif tgt_base == "ja":
             if _HANGUL_RE.search(clean_dst) or _CYRILLIC_RE.search(clean_dst) or _ARABIC_RE.search(clean_dst) or _has_partial_untranslated_english(clean_src, clean_dst):
                 return False, norm_dst, f"wrong target script: contains untranslated foreign text for target {target_lang}"
+            if _looks_like_simplified_chinese_for_ja(clean_dst):
+                return False, norm_dst, "wrong target script: contains Simplified Chinese instead of Japanese for target ja"
 
     # An echo is a *legal* placeholder/number match but not a translation. Checked after the
     # mechanical rules so a genuine placeholder error keeps its more specific reason, and

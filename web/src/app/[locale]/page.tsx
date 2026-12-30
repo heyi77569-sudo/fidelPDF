@@ -62,7 +62,30 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     const found = showcaseItems.find((it) => it.id === sc.slug);
     if (!found) continue;
     let variants: HeroStageTab["variants"];
-    if (sc.slug === "translate-large-pdf" && sc.samples.length >= 2) {
+    if (sc.slug === "translate-brochure" && sc.samples.length >= 4) {
+      const yushiPages: Array<{ idx: number; num: number }> = [
+        { idx: 0, num: 5 },
+        { idx: 1, num: 1 },
+        { idx: 2, num: 2 },
+        { idx: 3, num: 9 },
+      ];
+      variants = yushiPages.map(({ idx, num }) => {
+        const resolved = resolveSampleForLocale(sc.samples[idx], locale);
+        const item =
+          idx === 0
+            ? { ...found, title: resolved.label }
+            : {
+                ...found,
+                id: `${sc.slug}-p${num}`,
+                title: resolved.label,
+                langPair: resolved.langPair,
+                srcImg: resolved.srcImg,
+                dstImg: resolved.dstImg,
+              };
+        if (idx > 0) modalItems.push(item);
+        return { label: pageLabel(num), item };
+      });
+    } else if (sc.slug === "translate-large-pdf" && sc.samples.length >= 2) {
       const p06 = resolveSampleForLocale(sc.samples[0], locale);
       const p05 = resolveSampleForLocale(sc.samples[1], locale);
       const p05Item = {

@@ -164,3 +164,32 @@ def test_extract_embedded_image_prose_blocks_short_titles_toggle() -> None:
         kept = extract_embedded_image_prose_blocks(img, 0, 600.0, 400.0, ibs, [], allow_short_titles=True)
         assert len(kept) == 1
         assert kept[0].src_text == "工厂全貌"
+
+
+def test_validate_translation_rejects_simplified_chinese_leak_in_ja() -> None:
+    from fidelpdf.passes.pass6_translator import validate_translation_detail
+
+    # Simplified-Chinese-only characters leaked into Japanese must be rejected
+    for src, bad_ja in [
+        ("Two stone islands", "二石之岛"),
+        ("Fixed island — the light monolith", "固定岛台 — 光之巨石"),
+        ("Kitchen Islands — Ruchey, Dom 1", "厨房中岛 — Ruchey, Dom 1"),
+        (
+            "The whole body is translucent stone, lit from inside.",
+            "整体为半透明石材，内部发光；顶面与侧面浑然一体。",
+        ),
+    ]:
+        ok, _norm, reason = validate_translation_detail(src, bad_ja, target_lang="ja")
+        assert ok is False, f"Expected rejection for Simplified Chinese leak: {bad_ja}"
+        assert "Simplified Chinese" in reason
+
+    # Valid Japanese (both Kana+Kanji prose and pure JIS Kanji headings) must pass
+    for src, good_ja in [
+        ("Two stone islands", "2つのストーンアイランド"),
+        ("Fixed island — the light monolith", "固定式アイランド — 光のモノリス"),
+        ("Dimensions", "寸法"),
+        ("Lighting", "背面発光"),
+        ("Moving parts", "可動部品"),
+    ]:
+        ok, _norm, reason = validate_translation_detail(src, good_ja, target_lang="ja")
+        assert ok is True, f"False positive rejection for valid Japanese '{good_ja}': {reason}"

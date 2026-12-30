@@ -31,6 +31,54 @@
           }
         },
         {
+          "id": "yushi_p1",
+          "primary": false,
+          "source_pdf": "corpus/showcase/01_translate-brochure/yushi_stone_kitchen_islands_brochure_en.pdf",
+          "page": 1,
+          "printed_page": "1",
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-brochure/yushi_p1_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-brochure/yushi_p1_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/yushi_p1_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-brochure/yushi_p1_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-brochure/yushi_p1_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "yushi_p2",
+          "primary": false,
+          "source_pdf": "corpus/showcase/01_translate-brochure/yushi_stone_kitchen_islands_brochure_en.pdf",
+          "page": 2,
+          "printed_page": "2",
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-brochure/yushi_p2_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-brochure/yushi_p2_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/yushi_p2_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-brochure/yushi_p2_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-brochure/yushi_p2_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "yushi_p9",
+          "primary": false,
+          "source_pdf": "corpus/showcase/01_translate-brochure/yushi_stone_kitchen_islands_brochure_en.pdf",
+          "page": 9,
+          "printed_page": "9",
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-brochure/yushi_p9_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-brochure/yushi_p9_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/yushi_p9_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-brochure/yushi_p9_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-brochure/yushi_p9_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
           "id": "nanlite_p1",
           "primary": false,
           "source_pdf": "corpus/showcase/01_translate-brochure/nanlite_forza_150_spec_sheet_en.pdf",
