@@ -112,6 +112,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   const pendingReadyPagesRef = useRef<Map<number, IRDocument["pages"][number]>>(new Map());
   const uploadAbortRef = useRef<AbortController | null>(null);
   const suppressPaneClickRef = useRef(false);
+  const didBootInitRef = useRef(false);
 
   const computeFitZoom = useCallback((metas: PageMetaItem[]) => {
     if (!metas.length) return;
@@ -656,6 +657,17 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
   );
 
   useEffect(() => {
+    return () => {
+      if (esRef.current) {
+        esRef.current.close();
+        esRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (didBootInitRef.current) return;
+    didBootInitRef.current = true;
     getOrCreateGuestId();
     setUser(loadUserSession());
     void fetchCurrentUserSession().then((live) => {
@@ -732,9 +744,6 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
         // ignore invalid storage
       }
     }
-    return () => {
-      if (esRef.current) esRef.current.close();
-    };
     // Run once on initial mount for URL presets, pending upload handoff, and F5 restore.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -961,6 +970,26 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
               <div data-testid="checkout-status-banner" className="flex items-center justify-between gap-2 border-b border-[#0fb978]/30 bg-[#0fb978]/10 px-4 py-2 text-[12.5px] font-semibold text-[#166534]">
                 <span>{checkoutBanner}</span>
                 <button type="button" onClick={() => setCheckoutBanner("")} className="cursor-pointer text-[11.5px] underline">
+                  {locale === "zh" ? "关闭" : "Dismiss"}
+                </button>
+              </div>
+            )}
+
+            {statusTone === "err" && statusText && (
+              <div
+                role="alert"
+                data-testid="workbench-error-banner"
+                className="flex items-center justify-between gap-3 border-b border-red-500/25 bg-red-50/95 px-4 py-2 text-[12.5px] font-medium text-red-800"
+              >
+                <span className="min-w-0 truncate">{statusText}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusTone("idle");
+                    setStatusText(wb.statusIdle);
+                  }}
+                  className="shrink-0 cursor-pointer text-[11.5px] font-semibold underline hover:text-red-950"
+                >
                   {locale === "zh" ? "关闭" : "Dismiss"}
                 </button>
               </div>

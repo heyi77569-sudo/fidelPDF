@@ -129,7 +129,12 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps) {
           </button>
         )}
 
-        <div className="hidden min-w-0 items-center gap-1.5 text-[11.5px] text-[#6e6e73] xl:flex" title={props.statusText}>
+        <div
+          className={`min-w-0 items-center gap-1.5 text-[11.5px] text-[#6e6e73] ${
+            props.statusTone === "err" ? "hidden sm:flex" : "hidden xl:flex"
+          }`}
+          title={props.statusText}
+        >
           <span className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />
           <span className={`max-w-[220px] truncate ${props.statusTone === "err" ? "font-semibold text-red-600" : ""}`}>
             {props.statusText}
