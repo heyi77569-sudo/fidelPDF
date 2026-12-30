@@ -24,13 +24,25 @@ export const enMessages: SiteMessages = {
     translateImagesLabel: "Also translate text inside images",
     startFreeBtn: "Upload PDF · Free Preview",
     sampleBtn: "Browse Real Examples",
-    pillarsTitle: "Why FidelPDF does not break complex PDFs",
-    pillarsSub: "Engineered as a 9-pass compiler + visual layout fusion pipeline instead of naive PDF-to-Word conversion.",
+    pillarsTitle: "Why FidelPDF doesn't break complex PDFs",
+    pillarsSub: "No PDF-to-Word conversion, no ugly white patches — we swap text cleanly inside your original PDF so nothing shifts out of place.",
     pillars: [
-      { title: "Exact Tables, Numbers & Seals", desc: "Locks amounts, dates, IBANs, and formulas. Extracts red stamps and handwritten signatures onto a protected top layer." },
-      { title: "First 3 Pages Fast-Start", desc: "Long PDFs render and translate pages 1–3 immediately while remaining pages parse in parallel in the background." },
-      { title: "Live Editable Canvas", desc: "Never get stuck with a black-box export. Drag boxes, adjust font sizes, retranslate a single paragraph, or peek the original." },
-      { title: "Scans, Outlines & 19 Languages", desc: "Handles scanned documents, Canva/Figma outlined glyphs, RTL Arabic, and CJK typography with zero double-text ghosts." },
+      {
+        title: "Replaces text directly inside the original PDF",
+        desc: "Ordinary tools convert your PDF into Word or slap opaque white boxes over the old text, ruining backgrounds and table borders. FidelPDF lifts out only the original words and places the translation right back — keeping every graphic, color, border, and formula untouched.",
+      },
+      {
+        title: "Reads the layout first — built for scans, stamps & designs",
+        desc: "Recognizes columns, tables, photos, and seals before translating so text never collides or covers images. Eliminates double-text ghosts on Canva/Figma exports, preserves thin table lines and paper texture on scans, and keeps red stamps and signatures cleanly on top.",
+      },
+      {
+        title: "Fits longer translations cleanly with uniform font sizes",
+        desc: "Handles language expansion automatically — steering around images and page folds, trimming wording only when tight, and keeping headings and body text visually consistent instead of randomly shrunk. Exports a crisp, searchable, copyable real PDF.",
+      },
+      {
+        title: "Locks critical numbers — and lets you tweak the final 5%",
+        desc: "Amounts, dates, IBANs, model codes, and key terms stay locked against accidental edits. Never get stuck with an uneditable black-box file: what you see on the live canvas is pixel-identical to the export, ready to adjust and download in seconds.",
+      },
     ],
     scenariosTitle: "Real-world PDF benchmarks across 10 scenarios",
     scenariosSub: "Every page below shows real untouched before-and-after outputs produced by the FidelPDF engine.",

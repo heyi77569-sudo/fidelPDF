@@ -24,13 +24,25 @@ export const deMessages: SiteMessages = {
     translateImagesLabel: "Text in Bildern ebenfalls übersetzen",
     startFreeBtn: "PDF wählen · Gratis-Vorschau",
     sampleBtn: "Echte Beispiele ansehen",
-    pillarsTitle: "Warum FidelPDF komplexe Layouts nicht zerstört",
-    pillarsSub: "9-Pass-Compiler-Pipeline plus visuelle Layout-Analyse statt fehleranfälliger Word-Konvertierung.",
+    pillarsTitle: "Warum FidelPDF komplexe PDFs nicht zerschießt",
+    pillarsSub: "Keine Word-Umwandlung, keine hässlichen weißen Kästchen — wir tauschen den Text sauber direkt im Original-PDF aus.",
     pillars: [
-      { title: "Tabellen, Beträge & Siegel geschützt", desc: "Beträge, Daten, IBANs und Formeln bleiben gesperrt. Stempel und Unterschriften werden auf einer eigenen Ebene bewahrt." },
-      { title: "Schnellstart für die ersten 3 Seiten", desc: "Bei langen PDFs erscheinen Seiten 1–3 sofort, während die übrigen Seiten parallel im Hintergrund analysiert werden." },
-      { title: "Live-Canvas für die letzten 5%", desc: "Kein starrer Black-Box-Export: Textboxen ziehen, Schriftgröße feinjustieren, Absätze neu übersetzen oder Original einblenden." },
-      { title: "Scans, Pfade & 19 Sprachen", desc: "Meistert gescannte Belege, Canva/Figma-Pfade ohne Doppeltext-Geister, Arabisch-RTL und CJK-Typografie." },
+      {
+        title: "Text direkt im Original-PDF tauschen — statt Word-Chaos",
+        desc: "Herkömmliche Tools wandeln PDFs fehleranfällig in Word um oder kleben weiße Rechtecke über farbige Hintergründe und Linien. FidelPDF entfernt gezielt nur den alten Text und setzt die Übersetzung exakt ein — Grafiken, Tabellenlinien, Farben und Formeln bleiben 100 % erhalten.",
+      },
+      {
+        title: "Versteht erst das Layout — meistert Scans, Stempel & Design-PDFs",
+        desc: "Erkennt Spalten, Tabellen, Bilder und Siegel vor dem Übersetzen, sodass nichts verrutscht oder Grafiken verdeckt. Verhindert Doppeltext-Geister aus Canva/Figma, schützt feine Linien sowie Papierstruktur in Scans und hält Stempel und Unterschriften sauber im Vordergrund.",
+      },
+      {
+        title: "Auch längere Übersetzungen passen — mit einheitlichen Schriftgrößen",
+        desc: "Gleicht Textausdehnung (z. B. Englisch → Deutsch) automatisch aus, weicht Bildern und Buchfalzen aus und hält Überschriften sowie Fließtext optisch einheitlich statt wild verkleinert. Das Ergebnis bleibt ein gestochen scharfes, durchsuchbares Original-PDF.",
+      },
+      {
+        title: "Zahlen & Codes 100 % geschützt — letzte 5 % direkt anpassbar",
+        desc: "Beträge, Daten, IBANs, Artikelnummern und Fachbegriffe bleiben automatisch gesperrt. Keine starre Black-Box: Die Vorschau im Live-Canvas entspricht Pixel für Pixel dem fertigen PDF — einzelne Begriffe, Größen oder Boxen lassen sich sofort korrigieren.",
+      },
     ],
     scenariosTitle: "Echte PDF-Benchmarks aus 10 Branchen",
     scenariosSub: "Alle Beispiele sind unbearbeitete Original-Ausgaben der FidelPDF-Engine zum direkten Vergleich.",
