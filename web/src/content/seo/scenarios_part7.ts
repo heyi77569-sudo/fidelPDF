@@ -8,20 +8,37 @@ export const SCENARIOS_PART7: ScenarioSpec[] = [
     translateImagesDefault: true,
     samples: [
       {
-        id: "sds_tech",
-        srcImg: "/seo/translate-sds/sds_zh_src.webp",
-        dstImg: "/seo/translate-sds/sds_es_dst.webp",
+        id: "dji_p14",
+        srcImg: "/seo/translate-technical-manual/dji_p14_src.webp",
+        dstImg: "/seo/translate-technical-manual/dji_p14_en_dst.webp",
         label: {
-          en: "SGS Technical Compliance Manual · Embedded Footer Translated, Red Seal & QR Intact (EN → ES)",
-          zh: "SGS 工业技术说明书 · 底部免责图片同步译出、红章手签与二维码无损（英 → 中）",
-          ja: "SGS 工業技術シート・フッター画像も翻訳、印影＆QR完全保護（英 → 日）",
-          de: "SGS Technisches Datenblatt · Fußzeilen-Bild übersetzt, Siegel & QR intakt (EN → DE)",
+          en: "DJI Mavic 4 Pro User Manual · P14 Aircraft Exploded Diagram & 16 Callouts (ZH → EN)",
+          zh: "DJI Mavic 4 Pro 用户手册 · 第 14 页 飞行器拆解标注图与双栏部件表（中 → 英）",
+          ja: "DJI Mavic 4 Pro 取扱説明書・P14 機体構造図＆16部位リスト（中 → 日）",
+          de: "DJI Mavic 4 Pro Handbuch · Seite 14 Fluggerät-Explosionszeichnung (ZH → DE)",
         },
         byLocale: {
-          en: { dstImg: "/seo/translate-sds/sds_es_dst.webp", langPair: "EN → ES" },
-          zh: { dstImg: "/seo/translate-sds/sds_zh_dst.webp", langPair: "EN → ZH" },
-          de: { dstImg: "/seo/translate-sds/sds_de_dst.webp", langPair: "EN → DE" },
-          ja: { dstImg: "/seo/translate-sds/sds_ja_dst.webp", langPair: "EN → JA" },
+          en: { dstImg: "/seo/translate-technical-manual/dji_p14_en_dst.webp", langPair: "ZH → EN" },
+          zh: { dstImg: "/seo/translate-technical-manual/dji_p14_en_dst.webp", langPair: "中 → 英" },
+          de: { dstImg: "/seo/translate-technical-manual/dji_p14_de_dst.webp", langPair: "ZH → DE" },
+          ja: { dstImg: "/seo/translate-technical-manual/dji_p14_ja_dst.webp", langPair: "ZH → JA" },
+        },
+      },
+      {
+        id: "dji_p15",
+        srcImg: "/seo/translate-technical-manual/dji_p15_src.webp",
+        dstImg: "/seo/translate-technical-manual/dji_p15_en_dst.webp",
+        label: {
+          en: "DJI Mavic 4 Pro User Manual · P15 RC Pro 2 Controller & 22 Callouts (ZH → EN)",
+          zh: "DJI Mavic 4 Pro 用户手册 · 第 15 页 RC Pro 2 遥控器 22 项标注图（中 → 英）",
+          ja: "DJI Mavic 4 Pro 取扱説明書・P15 RC Pro 2 送信機 22部位図（中 → 日）",
+          de: "DJI Mavic 4 Pro Handbuch · Seite 15 RC Pro 2 Fernsteuerung (ZH → DE)",
+        },
+        byLocale: {
+          en: { dstImg: "/seo/translate-technical-manual/dji_p15_en_dst.webp", langPair: "ZH → EN" },
+          zh: { dstImg: "/seo/translate-technical-manual/dji_p15_en_dst.webp", langPair: "中 → 英" },
+          de: { dstImg: "/seo/translate-technical-manual/dji_p15_de_dst.webp", langPair: "ZH → DE" },
+          ja: { dstImg: "/seo/translate-technical-manual/dji_p15_ja_dst.webp", langPair: "ZH → JA" },
         },
       },
       {

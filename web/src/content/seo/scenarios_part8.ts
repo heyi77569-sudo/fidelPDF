@@ -12,10 +12,10 @@ export const SCENARIOS_PART8: ScenarioSpec[] = [
         srcImg: "/seo/translate-brochure/google_p7_src.webp",
         dstImg: "/seo/translate-brochure/google_p7_es_dst.webp",
         label: {
-          en: "Google.org 2025 Impact Report · Page 7 · 3-Color Bento Grid (EN → ES)",
-          zh: "Google.org 2025 年度报告 · 第 7 页 · 三色 Bento 数据卡（英 → 中）",
-          ja: "Google.org 2025 レポート・P7・3色 Bento グリッド（英 → 日）",
-          de: "Google.org 2025 Impact Report · Seite 7 · 3-Farben-Bento (EN → DE)",
+          en: "Google.org 2025 Impact Report · Page 06 · 3-Color Bento Grid (EN → ES)",
+          zh: "Google.org 2025 年度报告 · 第 06 页 · 三色 Bento 数据卡（英 → 中）",
+          ja: "Google.org 2025 レポート・P06・3色 Bento グリッド（英 → 日）",
+          de: "Google.org 2025 Impact Report · Seite 06 · 3-Farben-Bento (EN → DE)",
         },
         byLocale: {
           en: { dstImg: "/seo/translate-brochure/google_p7_es_dst.webp", langPair: "EN → ES" },
@@ -29,10 +29,10 @@ export const SCENARIOS_PART8: ScenarioSpec[] = [
         srcImg: "/seo/translate-brochure/google_p6_src.webp",
         dstImg: "/seo/translate-brochure/google_p6_es_dst.webp",
         label: {
-          en: "Google.org 2025 Impact Report · Page 6 · Growth Chart & Support (EN → ES)",
-          zh: "Google.org 2025 年度报告 · 第 6 页 · 趋势图与数据卡（英 → 中）",
-          ja: "Google.org 2025 レポート・P6・推移グラフ＆データカード（英 → 日）",
-          de: "Google.org 2025 Impact Report · Seite 6 · Wachstumschart (EN → DE)",
+          en: "Google.org 2025 Impact Report · Page 05 · Growth Chart & Support (EN → ES)",
+          zh: "Google.org 2025 年度报告 · 第 05 页 · 趋势图与数据卡（英 → 中）",
+          ja: "Google.org 2025 レポート・P05・推移グラフ＆データカード（英 → 日）",
+          de: "Google.org 2025 Impact Report · Seite 05 · Wachstumschart (EN → DE)",
         },
         byLocale: {
           en: { dstImg: "/seo/translate-brochure/google_p6_es_dst.webp", langPair: "EN → ES" },

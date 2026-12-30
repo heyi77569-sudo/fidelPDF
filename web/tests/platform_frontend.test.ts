@@ -254,9 +254,12 @@ test("uploadPdfAdaptive routes small files directly and chunks large files with 
   assert.equal(memStore.size, 0); // resume key cleaned on completion
 });
 
-test("Locale-aware showcases keep English primary cards free of EN->ZH and all WebP assets exist", () => {
+test("Locale-aware showcases keep English primary cards free of EN->ZH, unique covers, and zero unused WebPs", () => {
   const pubRoot = path.resolve(process.cwd(), "public");
   assert.equal(HERO_FEATURED_SLUGS.length, 5);
+
+  const primarySrcs = new Map<string, string>();
+  const referenced = new Set<string>();
 
   for (const sc of ALL_SCENARIOS) {
     assert.ok(sc.samples.length > 0, `scenario ${sc.slug} must have samples`);
@@ -266,12 +269,40 @@ test("Locale-aware showcases keep English primary cards free of EN->ZH and all W
       `English primary showcase for ${sc.slug} must not target Chinese, got ${enPrimary.langPair}`
     );
 
+    const prevOwner = primarySrcs.get(sc.samples[0].srcImg);
+    assert.equal(
+      prevOwner,
+      undefined,
+      `Duplicate primary cover ${sc.samples[0].srcImg} between ${prevOwner} and ${sc.slug}`
+    );
+    primarySrcs.set(sc.samples[0].srcImg, sc.slug);
+
+    if (sc.slug === "translate-technical-manual") {
+      assert.equal(sc.samples[0].id, "dji_p14", "Technical manual must lead with DJI Mavic 4 Pro manual, not SDS");
+    }
+
     for (const s of sc.samples) {
       for (const loc of ["en", "zh", "de", "ja"] as const) {
         const resolved = resolveSampleForLocale(s, loc);
+        referenced.add(path.resolve(pubRoot, resolved.srcImg.replace(/^\/+/, "")));
+        referenced.add(path.resolve(pubRoot, resolved.dstImg.replace(/^\/+/, "")));
         assert.ok(fs.existsSync(path.join(pubRoot, resolved.srcImg)), `missing srcImg ${resolved.srcImg}`);
         assert.ok(fs.existsSync(path.join(pubRoot, resolved.dstImg)), `missing dstImg ${resolved.dstImg}`);
       }
     }
   }
+
+  // Ensure zero orphan WebP files remain under public/seo
+  const seoRoot = path.join(pubRoot, "seo");
+  const diskWebps: string[] = [];
+  const walk = (dir: string) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith(".webp")) diskWebps.push(full);
+    }
+  };
+  walk(seoRoot);
+  const orphans = diskWebps.filter((p) => !referenced.has(p));
+  assert.deepEqual(orphans, [], `Unused orphan WebP files found: ${orphans.join(", ")}`);
 });

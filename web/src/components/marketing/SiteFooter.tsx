@@ -5,8 +5,21 @@ import { LOCALES, LOCALE_META, localePath, type Locale } from "@/lib/i18n";
 import type { SiteMessages } from "@/messages";
 
 export function SiteFooter({ locale, messages }: { locale: Locale; messages: SiteMessages }) {
+  const legalHeading =
+    locale === "zh" ? "价格与合规" : locale === "ja" ? "料金と規約" : locale === "de" ? "Preise & Rechtliches" : "Legal & Pricing";
+  const pricingLbl =
+    locale === "zh" ? "点数包定价" : locale === "ja" ? "クレジット料金" : locale === "de" ? "Preise" : "Pricing";
+  const termsLbl =
+    locale === "zh" ? "服务条款" : locale === "ja" ? "利用規約" : locale === "de" ? "Nutzungsbedingungen" : "Terms of Service";
+  const privacyLbl =
+    locale === "zh" ? "隐私政策（24h 销毁）" : locale === "ja" ? "プライバシー（24h自動削除）" : locale === "de" ? "Datenschutz (24h-Löschung)" : "Privacy Policy";
+  const refundLbl =
+    locale === "zh" ? "退款政策" : locale === "ja" ? "返金ポリシー" : locale === "de" ? "Erstattungsrichtlinie" : "Refund Policy";
+  const langHeading =
+    locale === "zh" ? "语言版本" : locale === "ja" ? "表示言語" : locale === "de" ? "Sprachen" : "Languages";
+
   return (
-    <footer className="mt-20 border-t border-black/[0.08] bg-white py-12 text-[13px] text-[#6e6e73]">
+    <footer className="border-t border-black/[0.08] bg-white py-12 text-[13px] text-[#6e6e73]">
       <div className="mx-auto grid max-w-[1180px] grid-cols-1 gap-8 px-6 md:grid-cols-4">
         <div className="space-y-3">
           <BrandLogo />
@@ -33,24 +46,24 @@ export function SiteFooter({ locale, messages }: { locale: Locale; messages: Sit
 
         <div>
           <div className="mb-3 text-[12px] font-bold uppercase tracking-wider text-[#1d1d1f]">
-            {locale === "zh" ? "价格与合规" : "Legal & Pricing"}
+            {legalHeading}
           </div>
           <div className="mb-5 flex flex-col gap-2">
             <Link href={localePath(locale, "/pricing")} className="transition hover:text-[#0071e3]">
-              {locale === "zh" ? "点数包定价" : "Pricing"}
+              {pricingLbl}
             </Link>
             <Link href={localePath(locale, "/terms")} className="transition hover:text-[#0071e3]">
-              {locale === "zh" ? "服务条款" : "Terms of Service"}
+              {termsLbl}
             </Link>
             <Link href={localePath(locale, "/privacy")} className="transition hover:text-[#0071e3]">
-              {locale === "zh" ? "隐私政策（24h 销毁）" : "Privacy Policy"}
+              {privacyLbl}
             </Link>
             <Link href={localePath(locale, "/refund")} className="transition hover:text-[#0071e3]">
-              {locale === "zh" ? "退款政策" : "Refund Policy"}
+              {refundLbl}
             </Link>
           </div>
           <div className="mb-2 text-[12px] font-bold uppercase tracking-wider text-[#1d1d1f]">
-            Languages
+            {langHeading}
           </div>
           <div className="flex flex-wrap gap-3">
             {LOCALES.map((loc) => (

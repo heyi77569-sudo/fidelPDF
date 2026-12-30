@@ -50,7 +50,7 @@ export function QuickUploadAction({
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const cro = getMarketingCroCopy(locale);
-  const [dstLang, setDstLang] = useState(defaultDstLang || (locale === "en" ? "zh" : locale));
+  const [dstLang, setDstLang] = useState(defaultDstLang || (locale === "en" ? "es" : locale));
   const [dragActive, setDragActive] = useState(false);
 
   const launchWithFile = (file: File | null | undefined) => {

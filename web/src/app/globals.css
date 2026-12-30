@@ -4,12 +4,14 @@
   --bg: #f5f5f7;
   --surface: #ffffff;
   --elevated: #e8e8ed;
+  --tray: #eceef2;
   --ink: #1d1d1f;
   --muted: #6e6e73;
   --line: rgba(0, 0, 0, 0.07);
   --line-strong: rgba(0, 0, 0, 0.13);
   --brand: #0071e3;
   --brand-hover: #0077ed;
+  --brand-emerald: #0fb978;
 }
 
 html {

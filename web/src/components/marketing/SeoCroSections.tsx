@@ -5,11 +5,11 @@ import { getMarketingCroCopy } from "@/lib/marketingCopy";
 export function TrustStrip({ locale }: { locale: Locale }) {
   const cro = getMarketingCroCopy(locale);
   return (
-    <div className="border-y border-black/[0.06] bg-white py-4">
+    <div className="border-y border-black/[0.06] bg-[#fafafa] py-4">
       <div className="mx-auto flex max-w-[1180px] flex-wrap items-center justify-center gap-x-7 gap-y-2 px-6 text-[13px] font-medium text-[#6e6e73]">
         {cro.trustBadges.map((b) => (
           <span key={b} className="inline-flex items-center gap-1.5">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-[#0071e3]" />
+            <ShieldCheck className="h-4 w-4 shrink-0 text-[#0fb978]" />
             {b}
           </span>
         ))}

@@ -33,13 +33,13 @@ export function MacHeroStage({
   beforeLabel,
   afterLabel,
 }: MacHeroStageProps) {
-  const isLandscapeId = (id: string) =>
-    id === "nanlite_p1" || id === "coral" || id === "apc" || id === "shandong";
+  const isLandscapeItem = (c: CompareCaseItem) =>
+    /(?:nanlite_p1|coral_zh|apc_zh|shandong_en)/.test(c.srcImg || c.id);
 
   const [activeTabId, setActiveTabId] = useState(tabs?.[0]?.id || item.id);
   const [variantIdx, setVariantIdx] = useState(0);
   const [viewMode, setViewMode] = useState<"split" | "curtain">(() =>
-    isLandscapeId(tabs?.[0]?.item.id || item.id) ? "curtain" : "split"
+    isLandscapeItem(tabs?.[0]?.item || item) ? "curtain" : "split"
   );
   const [splitPct, setSplitPct] = useState(50);
   const [modalIdx, setModalIdx] = useState<number | null>(null);
@@ -70,7 +70,7 @@ export function MacHeroStage({
                   setActiveTabId(tab.id);
                   setVariantIdx(0);
                   const firstItem = tab.variants?.[0]?.item || tab.item;
-                  setViewMode(isLandscapeId(firstItem.id) ? "curtain" : "split");
+                  setViewMode(isLandscapeItem(firstItem) ? "curtain" : "split");
                   setSplitPct(50);
                 }}
                 className={`cursor-pointer rounded-full px-4 py-1.5 text-[13.5px] font-semibold transition ${
@@ -116,7 +116,7 @@ export function MacHeroStage({
                     type="button"
                     onClick={() => {
                       setVariantIdx(idx);
-                      setViewMode(isLandscapeId(v.item.id) ? "curtain" : "split");
+                      setViewMode(isLandscapeItem(v.item) ? "curtain" : "split");
                       setSplitPct(50);
                     }}
                     className={`cursor-pointer rounded-full px-2.5 py-0.5 font-semibold transition ${
@@ -157,7 +157,7 @@ export function MacHeroStage({
         {viewMode === "split" ? (
           <div
             onClick={openModalForActive}
-            className="grid cursor-pointer grid-cols-1 gap-4 bg-[#f5f5f7] p-4 sm:p-5 md:grid-cols-2"
+            className="grid cursor-pointer grid-cols-1 gap-4 bg-[#eceef2] p-4 sm:p-6 md:grid-cols-2"
           >
             <div className="flex flex-col items-center">
               <div className="mb-2 flex w-full items-center justify-between px-1 text-[11.5px] font-semibold text-[#6e6e73]">
@@ -169,25 +169,25 @@ export function MacHeroStage({
                 src={activeItem.srcImg}
                 alt={`${activeItem.title} ${beforeLabel}`}
                 draggable={false}
-                className="max-h-[600px] w-auto max-w-full rounded-xl border border-black/[0.07] bg-white object-contain shadow-[0_8px_28px_rgba(0,0,0,0.08)]"
+                className="max-h-[600px] w-auto max-w-full rounded-xl border border-black/[0.08] bg-white object-contain shadow-[0_10px_28px_rgba(0,0,0,0.09)]"
               />
             </div>
             <div className="flex flex-col items-center">
               <div className="mb-2 flex w-full items-center justify-between px-1 text-[11.5px] font-semibold text-[#0071e3]">
                 <span className="inline-flex items-center gap-1.5">
-                  <i className="h-2 w-2 rounded-full bg-[#0071e3]" /> {afterLabel}
+                  <i className="h-2 w-2 rounded-full bg-[#0fb978]" /> {afterLabel}
                 </span>
               </div>
               <img
                 src={activeItem.dstImg}
                 alt={`${activeItem.title} ${afterLabel}`}
                 draggable={false}
-                className="max-h-[600px] w-auto max-w-full rounded-xl border border-[#0071e3]/20 bg-white object-contain shadow-[0_8px_28px_rgba(0,113,227,0.10)]"
+                className="max-h-[600px] w-auto max-w-full rounded-xl border border-[#0071e3]/25 bg-white object-contain shadow-[0_10px_28px_rgba(0,113,227,0.12)]"
               />
             </div>
           </div>
         ) : (
-          <div className="flex flex-col items-center bg-[#f5f5f7] p-4 sm:p-5">
+          <div className="flex flex-col items-center bg-[#eceef2] p-4 sm:p-6">
             <div className="relative inline-block overflow-hidden rounded-xl border border-black/[0.08] bg-white shadow-[0_12px_36px_rgba(0,0,0,0.10)] select-none">
               <img
                 src={activeItem.dstImg}
@@ -313,17 +313,17 @@ export function MacSplitGallery({
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-[22px] sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {visibleItems.map((card) => {
           const globalIdx = items.findIndex((x) => x.id === card.id);
           return (
             <article
               key={card.id}
               onClick={() => setModalIdx(globalIdx >= 0 ? globalIdx : 0)}
-              className="group flex cursor-pointer flex-col overflow-hidden rounded-[18px] border border-black/[0.08] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.04)] transition duration-200 hover:-translate-y-1 hover:border-[#0071e3]/35 hover:shadow-[0_16px_40px_rgba(0,0,0,0.09)]"
+              className="group flex cursor-pointer flex-col overflow-hidden rounded-[20px] border border-black/[0.08] bg-white shadow-[0_4px_24px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.04)] transition duration-200 hover:-translate-y-1 hover:border-[#0071e3]/35 hover:shadow-[0_16px_40px_rgba(0,0,0,0.09)]"
             >
-              <div className="relative grid aspect-[16/10] grid-cols-2 overflow-hidden border-b border-black/[0.08] bg-white">
-                <div className="overflow-hidden border-r border-black/[0.14]">
+              <div className="relative grid aspect-[16/10] grid-cols-2 gap-2.5 overflow-hidden border-b border-black/[0.08] bg-[#eceef2] p-3">
+                <div className="overflow-hidden rounded-lg border border-black/[0.08] bg-white shadow-[0_4px_12px_rgba(0,0,0,0.07)]">
                   <img
                     src={card.srcImg}
                     alt={`${card.title} ${beforeLabel}`}
@@ -331,7 +331,7 @@ export function MacSplitGallery({
                     className="block h-full w-full object-cover object-top"
                   />
                 </div>
-                <div className="overflow-hidden">
+                <div className="overflow-hidden rounded-lg border border-[#0071e3]/20 bg-white shadow-[0_4px_12px_rgba(0,113,227,0.09)]">
                   <img
                     src={card.dstImg}
                     alt={`${card.title} ${afterLabel}`}
@@ -339,10 +339,11 @@ export function MacSplitGallery({
                     className="block h-full w-full object-cover object-top"
                   />
                 </div>
-                <span className="absolute bottom-2 left-2 rounded-md border border-black/[0.08] bg-white/92 px-2 py-0.5 text-[10.5px] font-semibold text-[#1d1d1f] shadow-xs backdrop-blur-md">
+                <span className="absolute bottom-4 left-4 rounded-md border border-black/[0.08] bg-white/94 px-2 py-0.5 text-[10.5px] font-semibold text-[#1d1d1f] shadow-xs backdrop-blur-md">
                   {beforeLabel}
                 </span>
-                <span className="absolute bottom-2 right-2 rounded-md border border-[#0071e3]/15 bg-white/92 px-2 py-0.5 text-[10.5px] font-semibold text-[#0071e3] shadow-xs backdrop-blur-md">
+                <span className="absolute bottom-4 right-4 inline-flex items-center gap-1 rounded-md border border-[#0071e3]/20 bg-white/94 px-2 py-0.5 text-[10.5px] font-semibold text-[#0071e3] shadow-xs backdrop-blur-md">
+                  <i className="h-1.5 w-1.5 rounded-full bg-[#0fb978]" />
                   {afterLabel}
                 </span>
               </div>

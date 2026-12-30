@@ -1,0 +1,395 @@
+{
+  "version": 1,
+  "description": "FidelPDF Portal & Scenario Showcase Asset Library (1:1 mapped to web/src/content/seo/ without modifying the 28 golden_manifest.json regression files).",
+  "render_defaults": {
+    "target_width_px": 1280,
+    "webp_quality": 88,
+    "webp_method": 6
+  },
+  "scenarios": [
+    {
+      "order": 1,
+      "slug": "translate-brochure",
+      "hero_slot": 1,
+      "folder": "corpus/showcase/01_translate-brochure",
+      "preset": "brochure_manual",
+      "samples": [
+        {
+          "id": "yushi_p5",
+          "primary": true,
+          "source_pdf": "corpus/showcase/01_translate-brochure/yushi_stone_kitchen_islands_brochure_en.pdf",
+          "page": 5,
+          "printed_page": "5",
+          "src_lang": "en",
+          "translate_images": true,
+          "src_webp": "web/public/seo/translate-brochure/yushi_p5_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-brochure/yushi_p5_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/yushi_p5_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-brochure/yushi_p5_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-brochure/yushi_p5_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "nanlite_p1",
+          "primary": false,
+          "source_pdf": "corpus/showcase/01_translate-brochure/nanlite_forza_150_spec_sheet_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-brochure/nanlite_p1_src.webp",
+          "renders": {
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/nanlite_p1_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        },
+        {
+          "id": "coral",
+          "primary": false,
+          "source_pdf": "corpus/showcase/01_translate-brochure/coral_partner_brand_guidelines_en.pdf",
+          "page": 34,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-brochure/coral_zh_src.webp",
+          "renders": {
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/coral_zh_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 2,
+      "slug": "translate-large-pdf",
+      "hero_slot": 2,
+      "folder": "corpus/showcase/02_translate-large-pdf",
+      "preset": "general",
+      "samples": [
+        {
+          "id": "google_p7",
+          "primary": true,
+          "source_pdf": "corpus/showcase/02_translate-large-pdf/google_org_impact_report_2025_en.pdf",
+          "page": 7,
+          "printed_page": "06",
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-brochure/google_p7_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-brochure/google_p7_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/google_p7_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-brochure/google_p7_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-brochure/google_p7_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "google_p6",
+          "primary": false,
+          "source_pdf": "corpus/showcase/02_translate-large-pdf/google_org_impact_report_2025_en.pdf",
+          "page": 6,
+          "printed_page": "05",
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-brochure/google_p6_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-brochure/google_p6_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-brochure/google_p6_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-brochure/google_p6_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-brochure/google_p6_ja_dst.webp", "locales": ["ja"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 3,
+      "slug": "translate-technical-manual",
+      "hero_slot": 3,
+      "folder": "corpus/showcase/03_translate-technical-manual",
+      "preset": "brochure_manual",
+      "samples": [
+        {
+          "id": "dji_p14",
+          "primary": true,
+          "source_pdf": "corpus/showcase/03_translate-technical-manual/DJI_Mavic_4_Pro_User_Manual_v1.4_zh-cn.pdf",
+          "page": 14,
+          "printed_page": "14",
+          "src_lang": "zh",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-technical-manual/dji_p14_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-technical-manual/dji_p14_en_dst.webp", "locales": ["en", "zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-technical-manual/dji_p14_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-technical-manual/dji_p14_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "dji_p15",
+          "primary": false,
+          "source_pdf": "corpus/showcase/03_translate-technical-manual/DJI_Mavic_4_Pro_User_Manual_v1.4_zh-cn.pdf",
+          "page": 15,
+          "printed_page": "15",
+          "src_lang": "zh",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-technical-manual/dji_p15_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-technical-manual/dji_p15_en_dst.webp", "locales": ["en", "zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-technical-manual/dji_p15_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-technical-manual/dji_p15_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "apc",
+          "primary": false,
+          "source_pdf": "corpus/showcase/03_translate-technical-manual/apc_mge_rack_enclosure_engineering_drawing_A3_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-technical-manual/apc_zh_src.webp",
+          "renders": {
+            "zh": { "dst_webp": "web/public/seo/translate-technical-manual/apc_zh_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        },
+        {
+          "id": "cwdz_spec",
+          "primary": false,
+          "source_pdf": "corpus/showcase/03_translate-technical-manual/cwdz71cy_temperature_transmitter_catalog_en.pdf",
+          "page": 2,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-technical-manual/cwdz_p2_src.webp",
+          "renders": {
+            "zh": { "dst_webp": "web/public/seo/translate-technical-manual/cwdz_p2_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 4,
+      "slug": "translate-legal-document",
+      "hero_slot": 4,
+      "folder": "corpus/showcase/04_translate-legal-document",
+      "preset": "contract_finance",
+      "samples": [
+        {
+          "id": "mexico",
+          "primary": true,
+          "source_pdf": "corpus/showcase/04_translate-legal-document/mexico_scjn_contract_2017_es.pdf",
+          "page": 1,
+          "src_lang": "es",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-legal-document/mexico_scjn_en_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-legal-document/mexico_scjn_en_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-legal-document/mexico_scjn_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-legal-document/mexico_scjn_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-legal-document/mexico_scjn_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "psbc",
+          "primary": false,
+          "source_pdf": "corpus/showcase/04_translate-legal-document/psbc_loan_agreement_zh.pdf",
+          "page": 1,
+          "src_lang": "zh",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-legal-document/psbc_loan_en_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-legal-document/psbc_loan_en_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 5,
+      "slug": "translate-diploma",
+      "hero_slot": 5,
+      "folder": "corpus/showcase/05_translate-diploma",
+      "preset": "contract_finance",
+      "samples": [
+        {
+          "id": "syracuse",
+          "primary": true,
+          "source_pdf": "corpus/showcase/05_translate-diploma/syracuse_official_transcript_2018_en.pdf",
+          "page": 2,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-diploma/syracuse_es_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-diploma/syracuse_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-diploma/syracuse_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-diploma/syracuse_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-diploma/syracuse_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "shandong",
+          "primary": false,
+          "source_pdf": "corpus/showcase/05_translate-diploma/shandong_college_transcript_zh.pdf",
+          "page": 1,
+          "src_lang": "zh",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-diploma/shandong_en_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-diploma/shandong_en_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        },
+        {
+          "id": "derby",
+          "primary": false,
+          "source_pdf": "corpus/showcase/05_translate-diploma/derby_honours_degree_2014_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-diploma/derby_fr_src.webp",
+          "renders": {
+            "fr": { "dst_webp": "web/public/seo/translate-diploma/derby_fr_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 6,
+      "slug": "translate-medical-record",
+      "hero_slot": null,
+      "folder": "corpus/showcase/06_translate-medical-record",
+      "preset": "contract_finance",
+      "samples": [
+        {
+          "id": "austria",
+          "primary": true,
+          "source_pdf": "corpus/showcase/06_translate-medical-record/austria_clinical_lab_report_de.pdf",
+          "page": 1,
+          "src_lang": "de",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-medical-record/austria_en_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-medical-record/austria_en_dst.webp", "locales": ["en", "de", "ja"] }
+          }
+        },
+        {
+          "id": "labcorp",
+          "primary": false,
+          "source_pdf": "corpus/showcase/06_translate-medical-record/labcorp_cd4_immunology_2025_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-medical-record/labcorp_cd4_zh_src.webp",
+          "renders": {
+            "zh": { "dst_webp": "web/public/seo/translate-medical-record/labcorp_cd4_zh_dst.webp", "locales": ["zh"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 7,
+      "slug": "translate-bank-statement",
+      "hero_slot": null,
+      "folder": "corpus/showcase/07_translate-bank-statement",
+      "preset": "contract_finance",
+      "samples": [
+        {
+          "id": "ccb",
+          "primary": true,
+          "source_pdf": "corpus/showcase/07_translate-bank-statement/ccb_bank_statement_zh.pdf",
+          "page": 1,
+          "src_lang": "zh",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-bank-statement/ccb_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-bank-statement/ccb_dst.webp", "locales": ["en", "de", "ja"] }
+          }
+        },
+        {
+          "id": "truist",
+          "primary": false,
+          "source_pdf": "corpus/showcase/07_translate-bank-statement/truist_business_statement_2025_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-bank-statement/truist_src.webp",
+          "renders": {
+            "zh": { "dst_webp": "web/public/seo/translate-bank-statement/truist_dst.webp", "locales": ["zh"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 8,
+      "slug": "translate-scanned-document",
+      "hero_slot": null,
+      "folder": "corpus/showcase/08_translate-scanned-document",
+      "preset": "contract_finance",
+      "samples": [
+        {
+          "id": "scanned_sbi",
+          "primary": true,
+          "source_pdf": "corpus/showcase/08_translate-scanned-document/sbi_netbank_statement_scan_ja.pdf",
+          "page": 1,
+          "src_lang": "ja",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-bank-statement/sbi_src.webp",
+          "renders": {
+            "en": { "dst_webp": "web/public/seo/translate-bank-statement/sbi_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 9,
+      "slug": "translate-sds",
+      "hero_slot": null,
+      "folder": "corpus/showcase/09_translate-sds",
+      "preset": "contract_finance",
+      "samples": [
+        {
+          "id": "sds_zh",
+          "primary": true,
+          "source_pdf": "corpus/showcase/09_translate-sds/sgs_sds_cr_target_2026_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": true,
+          "src_webp": "web/public/seo/translate-sds/sds_zh_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-sds/sds_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-sds/sds_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-sds/sds_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-sds/sds_ja_dst.webp", "locales": ["ja"] }
+          }
+        }
+      ]
+    },
+    {
+      "order": 10,
+      "slug": "translate-research-paper",
+      "hero_slot": null,
+      "folder": "corpus/showcase/10_translate-research-paper",
+      "preset": "academic",
+      "samples": [
+        {
+          "id": "ieee",
+          "primary": true,
+          "source_pdf": "corpus/showcase/10_translate-research-paper/ieee_stereo_matching_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-research-paper/ieee_zh_src.webp",
+          "renders": {
+            "es": { "dst_webp": "web/public/seo/translate-research-paper/ieee_es_dst.webp", "locales": ["en"] },
+            "zh": { "dst_webp": "web/public/seo/translate-research-paper/ieee_zh_dst.webp", "locales": ["zh"] },
+            "de": { "dst_webp": "web/public/seo/translate-research-paper/ieee_de_dst.webp", "locales": ["de"] },
+            "ja": { "dst_webp": "web/public/seo/translate-research-paper/ieee_ja_dst.webp", "locales": ["ja"] }
+          }
+        },
+        {
+          "id": "bitcoin",
+          "primary": false,
+          "source_pdf": "corpus/showcase/10_translate-research-paper/bitcoin_whitepaper_en.pdf",
+          "page": 1,
+          "src_lang": "en",
+          "translate_images": false,
+          "src_webp": "web/public/seo/translate-research-paper/bitcoin_zh_src.webp",
+          "renders": {
+            "zh": { "dst_webp": "web/public/seo/translate-research-paper/bitcoin_zh_dst.webp", "locales": ["en", "zh", "de", "ja"] }
+          }
+        }
+      ]
+    }
+  ]
+}

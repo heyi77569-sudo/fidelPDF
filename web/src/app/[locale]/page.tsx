@@ -55,7 +55,7 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const heroTabs: HeroStageTab[] = [];
   const modalItems = [...showcaseItems];
 
-  const pageLabel = (num: number) =>
+  const pageLabel = (num: string | number) =>
     locale === "zh" ? `第 ${num} 页` : locale === "ja" ? `P${num}` : locale === "de" ? `Seite ${num}` : `Page ${num}`;
 
   for (const sc of featuredScenarios) {
@@ -63,20 +63,36 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
     if (!found) continue;
     let variants: HeroStageTab["variants"];
     if (sc.slug === "translate-large-pdf" && sc.samples.length >= 2) {
-      const p7 = resolveSampleForLocale(sc.samples[0], locale);
-      const p6 = resolveSampleForLocale(sc.samples[1], locale);
-      const p6Item = {
+      const p06 = resolveSampleForLocale(sc.samples[0], locale);
+      const p05 = resolveSampleForLocale(sc.samples[1], locale);
+      const p05Item = {
         ...found,
         id: `${sc.slug}-p6`,
-        title: p6.label,
-        langPair: p6.langPair,
-        srcImg: p6.srcImg,
-        dstImg: p6.dstImg,
+        title: p05.label,
+        langPair: p05.langPair,
+        srcImg: p05.srcImg,
+        dstImg: p05.dstImg,
       };
-      modalItems.push(p6Item);
+      modalItems.push(p05Item);
       variants = [
-        { label: pageLabel(7), item: { ...found, title: p7.label } },
-        { label: pageLabel(6), item: p6Item },
+        { label: pageLabel("06"), item: { ...found, title: p06.label } },
+        { label: pageLabel("05"), item: p05Item },
+      ];
+    } else if (sc.slug === "translate-technical-manual" && sc.samples.length >= 2) {
+      const p14 = resolveSampleForLocale(sc.samples[0], locale);
+      const p15 = resolveSampleForLocale(sc.samples[1], locale);
+      const p15Item = {
+        ...found,
+        id: `${sc.slug}-p15`,
+        title: p15.label,
+        langPair: p15.langPair,
+        srcImg: p15.srcImg,
+        dstImg: p15.dstImg,
+      };
+      modalItems.push(p15Item);
+      variants = [
+        { label: pageLabel(14), item: { ...found, title: p14.label } },
+        { label: pageLabel(15), item: p15Item },
       ];
     }
     heroTabs.push({
