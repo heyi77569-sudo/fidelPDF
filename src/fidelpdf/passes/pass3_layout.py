@@ -853,6 +853,40 @@ def _should_merge_lines(
             return False
     curr_s = curr.text.strip()
     prev_s = prev.text.strip()
+    # Keep independent centered letterhead lines separate (e.g. "SYRACUSE UNIVERSITY" /
+    # "Office of the Registrar" / "Academic Transcript") instead of flattening into one
+    # space-joined title block that wraps awkwardly mid-word after translation.
+    c_prev = (prev.bbox[0] + prev.bbox[2]) * 0.5
+    c_curr = (curr.bbox[0] + curr.bbox[2]) * 0.5
+    if (
+        (vr_label in ("doc_title", "title", "header") or fs >= 12.0)
+        and abs(c_prev - c_curr) <= fs * 0.75
+        and abs(prev.bbox[0] - curr.bbox[0]) >= 3.0
+        and abs(prev.bbox[2] - curr.bbox[2]) >= 3.0
+        and prev_s
+        and curr_s
+        and len(prev_s) <= 36
+        and len(curr_s) <= 36
+    ):
+        prev_alpha = [ch for ch in prev_s if ch.isalpha()]
+        prev_all_caps = len(prev_alpha) >= 4 and prev_s == prev_s.upper()
+        curr_has_lower = any(ch.islower() for ch in curr_s)
+        if prev_all_caps and curr_has_lower and not prev_s.endswith(("-", "—", "–", ",", ":")):
+            return False
+        _minor_words = frozenset({"of", "the", "and", "for", "to", "in", "on", "at", "by", "de", "del", "la", "des", "der", "und"})
+        prev_words = [w.strip(".,;:()[]") for w in prev_s.split() if w.strip(".,;:()[]")]
+        curr_words = [w.strip(".,;:()[]") for w in curr_s.split() if w.strip(".,;:()[]")]
+        prev_open_tail = bool(
+            prev_s.endswith((",", "-", "—", "–", "&", "/", ":"))
+            or (prev_words and prev_words[-1].lower() in _minor_words)
+        )
+        curr_title_case = bool(
+            curr_words
+            and curr_words[0][0].isupper()
+            and all(w[0].isupper() for w in curr_words if w.lower() not in _minor_words and w[0].isalpha())
+        )
+        if not prev_open_tail and curr_title_case and not _SENTENCE_END_RE.search(prev_s):
+            return False
     if _LIST_START_RE.match(curr_s):
         return False
     if _ALPHA_DOT_LIST_RE.match(curr_s) and (
@@ -1919,15 +1953,17 @@ def _detect_centered_titles(blocks: list[BlockIR], page_w: float) -> None:
             continue
         # Never center a left-aligned form/card column field whose center happens to cross page_w/2
         # (e.g. ID-card fields to the right of a portrait photo sharing the same left margin x0).
-        same_left_non_centered = sum(
-            1
-            for o in blocks
-            if o is not b
-            and abs(o.src_bbox[0] - bx0) <= 5.0
-            and abs((o.src_bbox[0] + o.src_bbox[2]) * 0.5 - pcx) > page_w * 0.06
-        )
-        if same_left_non_centered >= 2:
-            continue
+        # Skip for explicit title/header blocks so a centered page header is never blocked by a table column below.
+        if b.block_type not in ("title", "header"):
+            same_left_non_centered = sum(
+                1
+                for o in blocks
+                if o is not b
+                and abs(o.src_bbox[0] - bx0) <= 5.0
+                and abs((o.src_bbox[0] + o.src_bbox[2]) * 0.5 - pcx) > page_w * 0.06
+            )
+            if same_left_non_centered >= 2:
+                continue
         has_y_sibling = any(
             o is not b
             and (min(by1, o.src_bbox[3]) - max(by0, o.src_bbox[1])) > min(bh, max(o.src_bbox[3] - o.src_bbox[1], 1.0)) * 0.35

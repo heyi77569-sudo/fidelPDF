@@ -249,3 +249,55 @@ def test_fix089_ocr_bold_density_watermark_immune_and_no_median_inversion() -> N
     ]
     blk = _make_block(0, 1, lines, 40.0, 300.0, None, 10.6)
     assert blk.style.is_bold is False
+
+
+def test_syracuse_letterhead_watermark_align_and_cjk_institution_dnt() -> None:
+    from fidelpdf.passes.pass2_parser import StreamGlyph, _PdfiumChar, _align_chars
+    from fidelpdf.passes.pass3_layout import _TextLine, _detect_centered_titles, _make_block, _should_merge_lines
+    from fidelpdf.passes.pass6_translator import _sanitize_do_not_translate
+
+    # 1. 60pt diagonal watermark 'C' must NOT steal an 8pt body 'C' stream glyph in _align_chars
+    wm_pc = _PdfiumChar("C", (70.0, 114.5, 130.3, 173.5), 173.0, 60.0, "Helvetica", "sans", False, False, 0, (200, 200, 200))
+    body_pc = _PdfiumChar("C", (75.8, 167.5, 80.5, 172.8), 172.8, 8.0, "Courier-Bold", "mono", True, False, 0, (0, 0, 0))
+    body_sg = StreamGlyph(
+        stream_id="main", op_index=10, elem_index=0, code_index=0, bytes_per_char=1, code=67,
+        unicode_guess="C", vx=76.0, vy=172.8, advance_pt=4.8, width_raw=600.0, em_scale=1000.0,
+        font_key="/F1", font_name="Courier-Bold", font_size=8.0, tr=0, fill_rgb=(0, 0, 0),
+        fill_cmyk=None, fill_alpha=1.0,
+    )
+    wm_sg = StreamGlyph(
+        stream_id="main", op_index=2, elem_index=0, code_index=0, bytes_per_char=1, code=67,
+        unicode_guess="C", vx=71.0, vy=173.0, advance_pt=40.0, width_raw=600.0, em_scale=1000.0,
+        font_key="/F2", font_name="Helvetica", font_size=60.0, tr=0, fill_rgb=(180, 180, 180),
+        fill_cmyk=None, fill_alpha=0.1,
+    )
+    aligned = _align_chars([wm_pc, body_pc], [wm_sg, body_sg])
+    assert len(aligned) == 1
+    assert aligned[0].font_size == 8.0
+    assert aligned[0].src_bbox[3] - aligned[0].src_bbox[1] < 10.0
+
+    # 2. Centered letterhead lines stay split; wrapped lowercase continuation centered title stays merged
+    l1 = _TextLine([], "SYRACUSE UNIVERSITY", (213.1, 17.1, 400.8, 29.0), 28.0, 16.0, "", "sans", False, False, (0, 0, 0), None)
+    l2 = _TextLine([], "Office of the Registrar", (226.7, 35.1, 381.4, 50.1), 49.0, 16.0, "", "sans", False, False, (0, 0, 0), None)
+    l3 = _TextLine([], "Academic Transcript", (230.4, 53.3, 375.2, 68.0), 67.0, 16.0, "", "sans", False, False, (0, 0, 0), None)
+    assert _should_merge_lines(l1, l2, 200.0, vr_label="doc_title") is False
+    assert _should_merge_lines(l2, l3, 200.0, vr_label="doc_title") is False
+
+    w1 = _TextLine([], "Real-Time Temporal Stereo Matching", (110.0, 40.0, 490.0, 56.0), 54.0, 16.0, "", "serif", True, False, (0, 0, 0), None)
+    w2 = _TextLine([], "using Iterative Adaptive Support Weights", (95.0, 59.0, 505.0, 75.0), 73.0, 16.0, "", "serif", True, False, (0, 0, 0), None)
+    assert _should_merge_lines(w1, w2, 420.0, vr_label="doc_title") is True
+
+    # 3. 16pt centered title is NOT blocked by 8pt table cells sharing x0 below it
+    hdr = _make_block(0, 1, [l1], 213.1, 400.8, None, 10.0)
+    hdr.block_type = "title"
+    cell1 = _make_block(0, 2, [_TextLine([], "CIS600 3.0 A", (212.7, 176.0, 271.4, 182.0), 181.0, 8.0, "", "mono", False, False, (0, 0, 0), None)], 212.7, 271.4, None, 10.0)
+    cell2 = _make_block(0, 3, [_TextLine([], "CIS655 3.0 A", (212.7, 185.0, 271.4, 191.0), 190.0, 8.0, "", "mono", False, False, (0, 0, 0), None)], 212.7, 271.4, None, 10.0)
+    _detect_centered_titles([hdr, cell1, cell2], 612.0)
+    assert hdr.style.align == "center"
+
+    # 4. CJK DNT drops translatable institutional names while preserving brands/models
+    doc_txt = "Syracuse University Office of the Registrar DJI Mavic 4 Pro USB-C"
+    dnt_zh = _sanitize_do_not_translate(["Syracuse University", "University Registrar", "DJI Mavic 4 Pro", "USB-C"], doc_txt, None, target_lang="zh")
+    assert "Syracuse University" not in dnt_zh
+    assert "University Registrar" not in dnt_zh
+    assert "DJI Mavic 4 Pro" in dnt_zh and "USB-C" in dnt_zh

@@ -1307,6 +1307,14 @@ def _sanitize_do_not_translate(
             continue
         if latin_tgt and _NON_LATIN_SCRIPT_RE.search(term):
             continue
+        # For CJK targets, never lock translatable institutional/academic names (e.g. "Syracuse University",
+        # "University Registrar") in DNT — otherwise transcripts mix raw English university titles into Chinese/Japanese.
+        if target_lang and is_cjk_target(target_lang) and re.search(
+            r"\b(?:university|college|registrar|hospital|ministry|department|faculty|school|transcript|office|court|committee|academy)\b",
+            term,
+            re.IGNORECASE,
+        ):
+            continue
         low = term.casefold()
         if low in _DNT_STOP_WORDS or low in user_keys or low in seen:
             continue

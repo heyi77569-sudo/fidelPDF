@@ -29,6 +29,7 @@ if str(_REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src"))
 
 import pypdfium2 as pdfium  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 
 from fidelpdf.config import LLMConfig  # noqa: E402
 from fidelpdf.passes.pass6_translator import OpenAICompatibleProvider  # noqa: E402
@@ -64,6 +65,82 @@ def _render_pdf_page_webp(
             bmp.close()
     finally:
         doc.close()
+
+
+def _apply_redactions_to_image(
+    img_path: Path,
+    redactions: list[dict[str, Any]],
+    *,
+    lang_key: str = "src",
+    quality: int = 88,
+    method: int = 6,
+) -> int:
+    """Apply clean, repeatable privacy masks (dark pill bars or frosted mosaic) onto a showcase WebP."""
+    if not redactions or not img_path.is_file():
+        return 0
+    im = Image.open(img_path).convert("RGB")
+    w, h = im.size
+    draw = ImageDraw.Draw(im)
+    applied = 0
+    for rule in redactions:
+        by_lang = rule.get("by_lang") or {}
+        frac = by_lang.get(lang_key) or rule.get("bbox_frac")
+        if not frac or len(frac) != 4:
+            continue
+        x0 = max(0, int(round(frac[0] * w)))
+        y0 = max(0, int(round(frac[1] * h)))
+        x1 = min(w, int(round(frac[2] * w)))
+        y1 = min(h, int(round(frac[3] * h)))
+        if x1 <= x0 + 2 or y1 <= y0 + 2:
+            continue
+        style = str(rule.get("style", "bar")).lower()
+        if style == "mosaic":
+            region = im.crop((x0, y0, x1, y1))
+            rw, rh = region.size
+            cell = max(8, min(14, min(rw, rh) // 8))
+            small = region.resize((max(2, rw // cell), max(2, rh // cell)), Image.Resampling.BILINEAR)
+            mosaic = small.resize((rw, rh), Image.Resampling.NEAREST).filter(ImageFilter.GaussianBlur(radius=1.8))
+            im.paste(mosaic, (x0, y0))
+        else:
+            radius = max(3, min(8, (y1 - y0) // 4))
+            draw.rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=(29, 29, 31))
+        applied += 1
+    if applied:
+        im.save(img_path, format="WEBP", quality=quality, method=method)
+    return applied
+
+
+def apply_manifest_redactions(
+    manifest_path: Path,
+    *,
+    scenario_filter: str | None = None,
+    sample_filter: str | None = None,
+) -> int:
+    data = _load_manifest(manifest_path)
+    defaults = data.get("render_defaults") or {}
+    quality = int(defaults.get("webp_quality", 88))
+    method = int(defaults.get("webp_method", 6))
+    sample_set = {x.strip() for x in sample_filter.split(",") if x.strip()} if sample_filter else None
+    total_files = 0
+    for sc in data.get("scenarios", []):
+        slug = sc["slug"]
+        if scenario_filter and slug != scenario_filter:
+            continue
+        for smp in sc.get("samples", []):
+            if sample_set and smp["id"] not in sample_set:
+                continue
+            redactions = smp.get("redactions") or []
+            if not redactions:
+                continue
+            n_src = _apply_redactions_to_image(_REPO_ROOT / smp["src_webp"], redactions, lang_key="src", quality=quality, method=method)
+            print(f"  [REDACT] {slug}/{smp['id']}:src -> {smp['src_webp']} ({n_src} masks)")
+            total_files += 1
+            for lang, rec in (smp.get("renders") or {}).items():
+                n_dst = _apply_redactions_to_image(_REPO_ROOT / rec["dst_webp"], redactions, lang_key=lang, quality=quality, method=method)
+                print(f"  [REDACT] {slug}/{smp['id']}:{lang} -> {rec['dst_webp']} ({n_dst} masks)")
+                total_files += 1
+    print(f"Redaction complete: {total_files} showcase WebP file(s) masked.")
+    return 0
 
 
 def check_assets(manifest_path: Path) -> int:
@@ -178,6 +255,8 @@ def render_assets(
                 sz = _render_pdf_page_webp(
                     ws_dir / "source_ref.pdf", p_idx, src_out, target_width_px=target_w, quality=quality, method=method
                 )
+                if smp.get("redactions"):
+                    _apply_redactions_to_image(src_out, smp["redactions"], lang_key="src", quality=quality, method=method)
                 print(f"  [SRC] {slug}/{smp['id']} P{smp['page']} -> {smp['src_webp']} ({sz[0]}x{sz[1]})")
 
             # Collect all needed target languages across these samples
@@ -225,6 +304,8 @@ def render_assets(
                     sz = _render_pdf_page_webp(
                         out_pdf, p_idx, dst_out, target_width_px=target_w, quality=quality, method=method
                     )
+                    if smp.get("redactions"):
+                        _apply_redactions_to_image(dst_out, smp["redactions"], lang_key=lang, quality=quality, method=method)
                     print(f"  [DST] {slug}/{smp['id']}:{lang} -> {rec['dst_webp']} ({sz[0]}x{sz[1]})")
     return 0
 
@@ -234,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--manifest", type=Path, default=Path("corpus/showcase/manifest.json"))
     ap.add_argument("--check", action="store_true", help="Verify PDFs, WebPs, and zero duplicate covers")
     ap.add_argument("--render", action="store_true", help="Render selected showcase samples via FidelPDFEngine")
+    ap.add_argument("--redact", action="store_true", help="Apply manifest privacy redactions to existing WebPs")
     ap.add_argument("--scenario", default=None, help="Filter by scenario slug")
     ap.add_argument("--sample", default=None, help="Filter by sample id")
     ap.add_argument("--langs", default=None, help="Comma-separated target language codes (e.g. en,de,ja)")
@@ -254,7 +336,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         if rc != 0:
             return rc
-    if args.check or not args.render:
+    if args.redact:
+        rc = apply_manifest_redactions(
+            manifest_path,
+            scenario_filter=args.scenario,
+            sample_filter=args.sample,
+        )
+        if rc != 0:
+            return rc
+    if args.check or (not args.render and not args.redact):
         return check_assets(manifest_path)
     return 0
 

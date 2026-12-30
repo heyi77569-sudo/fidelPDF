@@ -775,6 +775,9 @@ def _align_chars(
                     sg = sglyphs[s_idx]
                     if sg.tr == 3:
                         continue
+                    pc_h = max(pc.src_bbox[3] - pc.src_bbox[1], 0.0)
+                    if pc_h > 22.0 and sg.font_size > 1.5 and pc_h > sg.font_size * 2.5:
+                        continue
                     dx = abs(sg.vx - pc.src_bbox[0])
                     dy = abs(sg.vy - pc.baseline_y)
                     if dy > y_tol or dx > x_tol:
@@ -801,6 +804,9 @@ def _align_chars(
                             continue
                         sg = sglyphs[s_idx]
                         if sg.tr == 3:
+                            continue
+                        pc_h = max(pc.src_bbox[3] - pc.src_bbox[1], 0.0)
+                        if pc_h > 22.0 and sg.font_size > 1.5 and pc_h > sg.font_size * 2.5:
                             continue
                         dx = abs(sg.vx - pc.src_bbox[0])
                         dy = abs(sg.vy - pc.baseline_y)

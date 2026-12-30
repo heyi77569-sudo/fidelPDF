@@ -394,6 +394,55 @@
           "src_lang": "en",
           "translate_images": true,
           "src_webp": "web/public/seo/translate-sds/sds_zh_src.webp",
+          "redactions": [
+            {
+              "name": "report_no",
+              "style": "bar",
+              "bbox_frac": [0.418, 0.098, 0.638, 0.118],
+              "by_lang": {
+                "zh": [0.436, 0.098, 0.638, 0.118],
+                "ja": [0.430, 0.098, 0.638, 0.118],
+                "de": [0.414, 0.098, 0.630, 0.118],
+                "es": [0.418, 0.098, 0.638, 0.118]
+              }
+            },
+            {
+              "name": "sgs_job_no",
+              "style": "bar",
+              "bbox_frac": [0.377, 0.144, 0.515, 0.160]
+            },
+            {
+              "name": "applicant_company",
+              "style": "bar",
+              "bbox_frac": [0.377, 0.181, 0.745, 0.199]
+            },
+            {
+              "name": "supersedes_no",
+              "style": "bar",
+              "bbox_frac": [0.278, 0.440, 0.464, 0.458],
+              "by_lang": {
+                "zh": [0.174, 0.428, 0.375, 0.446],
+                "es": [0.286, 0.440, 0.464, 0.458],
+                "de": [0.264, 0.440, 0.444, 0.458],
+                "ja": [0.343, 0.440, 0.510, 0.458]
+              }
+            },
+            {
+              "name": "engineer_signature",
+              "style": "mosaic",
+              "bbox_frac": [0.100, 0.710, 0.246, 0.764]
+            },
+            {
+              "name": "engineer_name",
+              "style": "bar",
+              "bbox_frac": [0.092, 0.769, 0.200, 0.786]
+            },
+            {
+              "name": "verify_qr_code",
+              "style": "mosaic",
+              "bbox_frac": [0.778, 0.709, 0.893, 0.795]
+            }
+          ],
           "renders": {
             "es": { "dst_webp": "web/public/seo/translate-sds/sds_es_dst.webp", "locales": ["en"] },
             "zh": { "dst_webp": "web/public/seo/translate-sds/sds_zh_dst.webp", "locales": ["zh"] },
