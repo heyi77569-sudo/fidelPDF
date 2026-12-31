@@ -517,7 +517,9 @@ async def get_page_preview_image(
         )
 
     active_lang = lang or str(job.get("dst_lang") or "zh")
+    live_attempted = False
     if ws_dir.is_dir() and JobWorkspace(ws_dir).lang_ir_path(active_lang).is_file():
+        live_attempted = True
         live_png = await asyncio.to_thread(
             render_live_page_png,
             ws_dir,
@@ -550,13 +552,13 @@ async def get_page_preview_image(
         if await container.storage.exists(clean_key):
             clean_bytes = await container.storage.get_bytes(clean_key)
             data = clean_bytes if unlocked else stamp_preview_watermark(clean_bytes)
-        elif ws_dir.is_dir():
+        elif not live_attempted and ws_dir.is_dir():
             live_png = await asyncio.to_thread(
                 render_live_page_png,
                 ws_dir,
                 page_index=page_index,
                 variant="translated",
-                lang=lang or str(job.get("dst_lang") or "zh"),
+                lang=active_lang,
                 scale=scale,
             )
             if live_png is None:

@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -67,11 +68,29 @@ class JobWorkspace:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)
-            os.replace(tmp, path)
+            for attempt in range(6):
+                try:
+                    os.replace(tmp, path)
+                    return
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(min(0.15, 0.015 * (2**attempt)))
         except BaseException:
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
+
+    @staticmethod
+    def _read_text_with_retry(path: Path) -> str:
+        for attempt in range(6):
+            try:
+                return path.read_text(encoding="utf-8")
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(min(0.15, 0.015 * (2**attempt)))
+        return path.read_text(encoding="utf-8")
 
     def save_base_ir(self, ir: IRDocument) -> Path:
         self._atomic_write_text(self.base_ir_path, ir.model_dump_json())
@@ -80,7 +99,7 @@ class JobWorkspace:
     def load_base_ir(self) -> IRDocument:
         if not self.base_ir_path.exists():
             raise FidelPDFError(ERR_JOB_NOT_FOUND, f"base_ir.json not found in {self.root}", 404)
-        return IRDocument.model_validate_json(self.base_ir_path.read_text(encoding="utf-8"))
+        return IRDocument.model_validate_json(self._read_text_with_retry(self.base_ir_path))
 
     def save_lang_ir(
         self,
@@ -90,7 +109,7 @@ class JobWorkspace:
     ) -> Path:
         path = self.lang_ir_path(lang)
         if expected_revision is not None and path.exists():
-            current = json.loads(path.read_text(encoding="utf-8")).get("ir_revision", 1)
+            current = json.loads(self._read_text_with_retry(path)).get("ir_revision", 1)
             if current != expected_revision:
                 raise FidelPDFError(
                     ERR_IR_CONFLICT,
@@ -105,4 +124,4 @@ class JobWorkspace:
         path = self.lang_ir_path(lang)
         if not path.exists():
             raise FidelPDFError(ERR_JOB_NOT_FOUND, f"ir_{lang}.json not found in {self.root}", 404)
-        return IRDocument.model_validate_json(path.read_text(encoding="utf-8"))
+        return IRDocument.model_validate_json(self._read_text_with_retry(path))

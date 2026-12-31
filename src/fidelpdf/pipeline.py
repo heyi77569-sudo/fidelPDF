@@ -610,6 +610,7 @@ class FidelPDFEngine:
             typeset_page_with_layout(ir.pages[p_idx])
             typeset_done_pages.add(p_idx)
             if on_event:
+                ws.save_lang_ir(target_lang, ir)
                 on_event(
                     "page_ready",
                     {"page_index": p_idx, "lang": target_lang, "page": serialize_page_for_ui(ir.pages[p_idx])},
@@ -773,9 +774,12 @@ class FidelPDFEngine:
                                 touched_pages.add(p_m.page_index)
 
                     await asyncio.gather(*(_shorten_group(grp) for grp in unique_groups))
-                    for p_idx in sorted(touched_pages):
+                    sorted_touched = sorted(touched_pages)
+                    for p_idx in sorted_touched:
                         typeset_page_with_layout(ir.pages[p_idx])
-                        if on_event:
+                    if sorted_touched and on_event:
+                        ws.save_lang_ir(target_lang, ir)
+                        for p_idx in sorted_touched:
                             on_event(
                                 "page_ready",
                                 {"page_index": p_idx, "lang": target_lang, "page": serialize_page_for_ui(ir.pages[p_idx])},

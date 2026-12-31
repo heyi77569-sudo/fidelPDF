@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Lock, RefreshCw } from "lucide-react";
 import type { BlockIR, PageIR, PageMetaItem } from "@/lib/workbenchTypes";
 import type { SiteMessages } from "@/messages";
@@ -50,17 +50,81 @@ export function CanvasPageCard({
 }: CanvasPageCardProps) {
   const [dragState, setDragState] = useState<{ id: string; bbox: number[] } | null>(null);
   const [imgRetry, setImgRetry] = useState(0);
+  const [loadedTranslated, setLoadedTranslated] = useState<{ key: string; url: string } | null>(null);
+  const [translatedLoadFailed, setTranslatedLoadFailed] = useState<string | null>(null);
+  const [inView, setInView] = useState(meta.page_index < 3);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const wPx = Math.round(meta.width * scale);
   const hPx = Math.round(meta.height * scale);
   const imgScale = scale > 1.35 ? 2 : 1.5;
 
-  const variant = side === "left" || peekingOriginal ? "source" : "translated";
-  const baseImgUrl = `/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${meta.page_index}/image?variant=${variant}&lang=${encodeURIComponent(dstLang)}&scale=${imgScale}&t=${imageStamp}`;
-  const imgUrl = imgRetry > 0 ? `${baseImgUrl}&r=${imgRetry}` : baseImgUrl;
+  const cardKey = `${jobId}::${dstLang}::${meta.page_index}`;
+  const sourceBaseUrl = `/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${meta.page_index}/image?variant=source&lang=${encodeURIComponent(dstLang)}&scale=${imgScale}&t=1`;
+  const translatedBaseUrl = `/api/v1/jobs/${encodeURIComponent(jobId)}/pages/${meta.page_index}/image?variant=translated&lang=${encodeURIComponent(dstLang)}&scale=${imgScale}&t=${imageStamp}`;
+  const activeTranslatedUrl = loadedTranslated?.key === cardKey ? loadedTranslated.url : null;
+  const sourceImgUrl = imgRetry > 0 ? `${sourceBaseUrl}&r=${imgRetry}` : sourceBaseUrl;
 
   useEffect(() => {
     setImgRetry(0);
-  }, [baseImgUrl]);
+  }, [sourceBaseUrl]);
+
+  useEffect(() => {
+    if (inView || typeof IntersectionObserver === "undefined" || !cardRef.current) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: "600px 0px" }
+    );
+    obs.observe(cardRef.current);
+    return () => obs.disconnect();
+  }, [inView]);
+
+  useEffect(() => {
+    if (side !== "right" || lockedPaywall || isTranslating || !inView) return;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    let attempt = 0;
+
+    const loadTranslated = () => {
+      if (cancelled) return;
+      const candidateUrl = attempt === 0 ? translatedBaseUrl : `${translatedBaseUrl}&r=${attempt}`;
+      const preloader = new window.Image();
+      preloader.onload = () => {
+        if (cancelled) return;
+        setLoadedTranslated({ key: cardKey, url: candidateUrl });
+        setTranslatedLoadFailed(null);
+      };
+      preloader.onerror = () => {
+        if (cancelled) return;
+        if (attempt < 4) {
+          attempt += 1;
+          const delay = [350, 700, 1200, 2000][attempt - 1] ?? 1500;
+          retryTimer = window.setTimeout(loadTranslated, delay);
+        } else {
+          setTranslatedLoadFailed(cardKey);
+        }
+      };
+      preloader.src = candidateUrl;
+    };
+
+    loadTranslated();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+  }, [side, lockedPaywall, isTranslating, inView, cardKey, translatedBaseUrl]);
+
+  const awaitingFirstTranslated =
+    side === "right" && !lockedPaywall && !peekingOriginal && !activeTranslatedUrl && translatedLoadFailed !== cardKey;
+  const showRightShimmer = side === "right" && !lockedPaywall && (isTranslating || awaitingFirstTranslated);
+  const displayImgUrl =
+    side === "left" || lockedPaywall || peekingOriginal
+      ? sourceImgUrl
+      : activeTranslatedUrl || (translatedLoadFailed === cardKey ? sourceImgUrl : null);
 
   const startPointer = (e: React.PointerEvent, b: BlockIR, mode: "move" | "se") => {
     if (side !== "right" || b.locked || b.erased || e.button !== 0) return;
@@ -107,6 +171,7 @@ export function CanvasPageCard({
 
   return (
     <div
+      ref={cardRef}
       data-page-index={meta.page_index}
       className="relative mx-auto my-6 rounded-md bg-white shadow-[0_8px_28px_rgba(0,0,0,0.08),0_0_0_1px_rgba(0,0,0,0.06)]"
       style={{ width: wPx, height: hPx }}
@@ -128,18 +193,20 @@ export function CanvasPageCard({
         )}
       </div>
 
-      <img
-        src={imgUrl}
-        alt={`Page ${meta.page_index + 1}`}
-        loading={meta.page_index < 3 ? "eager" : "lazy"}
-        draggable={false}
-        onError={() => {
-          if (imgRetry < 2) {
-            window.setTimeout(() => setImgRetry((n) => (n < 2 ? n + 1 : n)), 900 * (imgRetry + 1));
-          }
-        }}
-        className={`block h-full w-full rounded-md object-contain select-none ${lockedPaywall ? "blur-md opacity-45" : ""}`}
-      />
+      {displayImgUrl && (
+        <img
+          src={displayImgUrl}
+          alt={`Page ${meta.page_index + 1}`}
+          loading={meta.page_index < 3 ? "eager" : "lazy"}
+          draggable={false}
+          onError={() => {
+            if ((side === "left" || lockedPaywall || peekingOriginal) && imgRetry < 2) {
+              window.setTimeout(() => setImgRetry((n) => (n < 2 ? n + 1 : n)), 900 * (imgRetry + 1));
+            }
+          }}
+          className={`block h-full w-full rounded-md object-contain select-none ${lockedPaywall ? "blur-md opacity-45" : ""}`}
+        />
+      )}
 
       {/* Interactive Hotspots */}
       {!lockedPaywall && page && (
@@ -186,9 +253,9 @@ export function CanvasPageCard({
         </div>
       )}
 
-      {/* Per-page shimmer while translating */}
-      {side === "right" && isTranslating && !lockedPaywall && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center rounded-md bg-white/70 backdrop-blur-[2px]">
+      {/* Per-page shimmer while translating or loading first translated PNG */}
+      {showRightShimmer && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center rounded-md bg-white/75 backdrop-blur-[2px]">
           <span className="rounded-full border border-[#0071e3]/20 bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[#0071e3] shadow">
             {translatingLabel}
           </span>

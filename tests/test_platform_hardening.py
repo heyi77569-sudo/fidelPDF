@@ -394,3 +394,68 @@ async def test_event_bus_publish_concurrency_bounded_and_worker_loop_survives_db
     finally:
         asyncio.sleep = old  # type: ignore[assignment]
     assert calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_page_ready_persists_lang_ir_and_preview_never_flashes_untranslated_source(tmp_path: Path) -> None:
+    import pikepdf
+
+    from fidelpdf.ir.schema import PagePreflight
+    from fidelpdf.ir.workspace import JobWorkspace
+    from fidelpdf.pipeline import FidelPDFEngine, build_provider
+    from fidelpdf.platform.services.preview_render import render_live_page_png
+
+    # Build a 2-page synthetic English PDF
+    pdf_path = tmp_path / "en_two_page.pdf"
+    pdf = pikepdf.Pdf.new()
+    for pno in range(2):
+        page = pdf.add_blank_page(page_size=(595, 842))
+        font = pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica)
+        page.Resources = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=pdf.make_indirect(font)))
+        page.Contents = pdf.make_stream(
+            f"BT /F1 16 Tf 72 720 Td (Hello World Page {pno + 1} Contract Summary) Tj ET".encode("ascii")
+        )
+    pdf.save(pdf_path)
+
+    ws_dir = tmp_path / "ws"
+    engine = FidelPDFEngine()
+    base_ir = engine.parse(pdf_path, ws_dir, src_lang="en")
+    ws = JobWorkspace(ws_dir)
+
+    # 1) Before ir_zh.json exists: source works, translated MUST return None (never English fallback)
+    src_png = render_live_page_png(ws_dir, page_index=0, variant="source", lang="zh", scale=1.0)
+    assert src_png is not None and src_png.startswith(b"\x89PNG")
+    assert render_live_page_png(ws_dir, page_index=0, variant="translated", lang="zh", scale=1.0) is None
+
+    # 2) Untranslated ir_zh.json (typeset_result=None) MUST still return None
+    untranslated = base_ir.derive_for_language("zh")
+    ws.save_lang_ir("zh", untranslated)
+    assert render_live_page_png(ws_dir, page_index=0, variant="translated", lang="zh", scale=1.0) is None
+
+    # 3) Skeleton pending_parse page MUST return None even with 0 blocks
+    skel_ir = untranslated.model_copy(deep=True)
+    skel_ir.pages[1].blocks = []
+    skel_ir.pages[1].preflight = PagePreflight(
+        page_type="native", route_channel="bypass_clean", warnings=["pending_parse"]
+    )
+    ws.save_lang_ir("zh", skel_ir)
+    assert render_live_page_png(ws_dir, page_index=1, variant="translated", lang="zh", scale=1.0) is None
+
+    # 4) During translate_lang_async: the moment page_ready fires, ir_zh.json on disk MUST already
+    #    have typeset_result and render_live_page_png MUST immediately return a translated PNG != source!
+    seen_ready: list[int] = []
+
+    def _on_ev(ev_name: str, ev_data: dict[str, Any]) -> None:
+        if ev_name == "page_ready":
+            pidx = int(ev_data["page_index"])
+            seen_ready.append(pidx)
+            on_disk = ws.load_lang_ir("zh").pages[pidx]
+            assert any(b.typeset_result is not None for b in on_disk.blocks)
+            tr_png = render_live_page_png(ws_dir, page_index=pidx, variant="translated", lang="zh", scale=1.0)
+            assert tr_png is not None and tr_png.startswith(b"\x89PNG")
+            p_src = render_live_page_png(ws_dir, page_index=pidx, variant="source", lang="zh", scale=1.0)
+            assert tr_png != p_src
+
+    prov = build_provider(provider_name="mock", target_lang="zh")
+    await engine.translate_lang_async(ws_dir, "zh", prov, on_event=_on_ev)
+    assert sorted(seen_ready) == [0, 1]

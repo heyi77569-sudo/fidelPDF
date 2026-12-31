@@ -306,3 +306,27 @@ test("Locale-aware showcases keep English primary cards free of EN->ZH, unique c
   const orphans = diskWebps.filter((p) => !referenced.has(p));
   assert.deepEqual(orphans, [], `Unused orphan WebP files found: ${orphans.join(", ")}`);
 });
+
+test("CanvasPageCard & WorkbenchShell prevent untranslated source flash before translated PNG loads", () => {
+  const cardSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/components/app/CanvasPageCard.tsx"),
+    "utf-8"
+  );
+  const shellSrc = fs.readFileSync(
+    path.resolve(process.cwd(), "src/components/app/WorkbenchShell.tsx"),
+    "utf-8"
+  );
+
+  // CanvasPageCard must gate variant=translated behind !isTranslating, double-buffer via Image(),
+  // keep shimmer until first translated PNG loads, and use sourceImgUrl for paywall-locked pages
+  assert.match(cardSrc, /if \(side !== "right" \|\| lockedPaywall \|\| isTranslating \|\| !inView\) return;/);
+  assert.match(cardSrc, /new window\.Image\(\)/);
+  assert.match(cardSrc, /const awaitingFirstTranslated =/);
+  assert.match(cardSrc, /side === "left" \|\| lockedPaywall \|\| peekingOriginal/);
+
+  // WorkbenchShell left pane must use fixed stamp=1 (never re-fetch source on page_ready),
+  // and job_completed must only clear setRunning(false) in finally after fetching /ir
+  assert.match(shellSrc, /side="left"\s+scale=\{zoom\}\s+imageStamp=\{1\}/);
+  assert.match(shellSrc, /const readySnapshot = new Map\(pendingReadyPagesRef\.current\)/);
+  assert.match(shellSrc, /finally\s*\{\s*setRunning\(false\);\s*\}/);
+});

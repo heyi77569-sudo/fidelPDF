@@ -68,10 +68,17 @@ def _page_sig(page_ir: PageIR, clean_base_path: Path) -> str:
                 b.id,
                 bool(b.locked),
                 bool(getattr(b, "erased", False)),
+                bool(getattr(b, "user_edited", False)),
                 list(b.layout_bbox),
                 b.dst_text,
                 b.style.font_family,
                 b.style.font_size,
+                bool(b.style.is_bold),
+                bool(b.style.is_italic),
+                bool(getattr(b.style, "is_underline", False)),
+                list(b.style.color_rgb),
+                list(b.style.bg_color_rgb) if getattr(b.style, "bg_color_rgb", None) else None,
+                b.spans or None,
                 b.typeset_result.fitted_font_size if b.typeset_result else None,
                 list(b.typeset_result.lines) if b.typeset_result else None,
             ]
@@ -98,29 +105,48 @@ def render_live_page_png(
         return render_page_png(pdf_path, page_index, scale, cache_dir) if pdf_path.is_file() else None
 
     active_lang = lang or "zh"
-    if ws.lang_ir_path(active_lang).is_file():
-        ir = ws.load_lang_ir(active_lang)
-        page_ir = next((p for p in ir.pages if p.page_index == page_index), None)
-        if page_ir is not None:
-            if getattr(page_ir, "page_bypass_original", False) and ws.source_ref_path.is_file():
-                return render_page_png(ws.source_ref_path, page_index, scale, cache_dir)
-            clean_base = ws.active_clean_base_path(ir)
-            if not clean_base.is_file():
-                clean_base = ws.shared_clean_base_path
-            has_content = any(
-                (not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None)
-                for b in page_ir.blocks
-            ) or bool(page_ir.foreground_overlays)
-            if clean_base.is_file() and has_content and page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
-                sig = _page_sig(page_ir, clean_base)
-                safe_lang = re.sub(r"[^A-Za-z0-9_-]+", "_", active_lang)
-                preview_pdf = cache_dir / f"tr_{safe_lang}_p{page_index}_{sig}.pdf"
-                if not preview_pdf.is_file():
-                    render_single_page_pdf(clean_base, page_ir.model_copy(deep=True), preview_pdf)
-                return render_page_png(preview_pdf, 0, scale, cache_dir)
+    if not ws.lang_ir_path(active_lang).is_file():
+        # Never masquerade untranslated source PDF as variant="translated" before translation exists.
+        return None
 
-    # While still translating (no lang IR yet), always fall back to immutable source_ref.pdf
-    # rather than shared_clean_base.pdf to avoid Windows overwrite locks during Pass 5.
+    ir = ws.load_lang_ir(active_lang)
+    page_ir = next((p for p in ir.pages if p.page_index == page_index), None)
+    if page_ir is None:
+        return None
+
+    if "pending_parse" in (page_ir.preflight.warnings or []):
+        return None
+
+    if getattr(page_ir, "page_bypass_original", False) and ws.source_ref_path.is_file():
+        return render_page_png(ws.source_ref_path, page_index, scale, cache_dir)
+
+    has_untranslated_blocks = any(
+        (not b.locked and not getattr(b, "erased", False) and b.typeset_result is None)
+        for b in page_ir.blocks
+    )
+    if has_untranslated_blocks:
+        # Page still has translatable blocks awaiting Pass 6/7; never flash English source as translated.
+        return None
+
+    clean_base = ws.active_clean_base_path(ir)
+    if not clean_base.is_file():
+        clean_base = ws.shared_clean_base_path
+    has_content = any(
+        (not b.locked and not getattr(b, "erased", False) and b.typeset_result is not None)
+        for b in page_ir.blocks
+    ) or bool(page_ir.foreground_overlays)
+    if clean_base.is_file() and has_content and page_ir.preflight.route_channel in ("native_vector", "ocr_inpainted"):
+        sig = _page_sig(page_ir, clean_base)
+        safe_lang = re.sub(r"[^A-Za-z0-9_-]+", "_", active_lang)
+        preview_pdf = cache_dir / f"tr_{safe_lang}_p{page_index}_{sig}.pdf"
+        if not preview_pdf.is_file():
+            render_single_page_pdf(clean_base, page_ir.model_copy(deep=True), preview_pdf)
+        return render_page_png(preview_pdf, 0, scale, cache_dir)
+
+    if clean_base.is_file() and any(getattr(b, "erased", False) for b in page_ir.blocks):
+        return render_page_png(clean_base, page_index, scale, cache_dir)
+
+    # Genuinely zero translatable blocks on this parsed page (blank / pure photo / all-locked / out-of-range).
     return render_page_png(ws.source_ref_path, page_index, scale, cache_dir) if ws.source_ref_path.is_file() else None
 
 

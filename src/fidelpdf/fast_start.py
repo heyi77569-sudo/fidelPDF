@@ -69,7 +69,9 @@ def inspect_source_pages_meta(source_ref_path: Path | str) -> tuple[list[dict[st
                     media_box=mbox,
                     crop_box=cbox,
                     page_rotation=rot,
-                    preflight=PagePreflight(page_type="native", route_channel="bypass_clean"),
+                    preflight=PagePreflight(
+                        page_type="native", route_channel="bypass_clean", warnings=["pending_parse"]
+                    ),
                     blocks=[],
                 )
             )

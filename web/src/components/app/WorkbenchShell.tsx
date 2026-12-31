@@ -231,8 +231,8 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
       es.addEventListener("job_completed", async () => {
         es.close();
         esRef.current = null;
+        const readySnapshot = new Map(pendingReadyPagesRef.current);
         pendingReadyPagesRef.current.clear();
-        setRunning(false);
         setFirstPageReady(true);
         setPopoverOpen(false);
         setSteps((prev) => {
@@ -242,6 +242,13 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
           }
           return next;
         });
+        const pageSig = (pg: IRDocument["pages"][number]) =>
+          pg.blocks
+            .map(
+              (b) =>
+                `${b.id}:${b.locked ? 1 : 0}:${b.erased ? 1 : 0}:${b.dst_text ?? ""}:${b.typeset_result?.fitted_font_size ?? ""}:${(b.typeset_result?.lines ?? []).join("|")}`
+            )
+            .join("\n");
         try {
           const r = await fetch(`/api/v1/jobs/${encodeURIComponent(targetJobId)}/ir?lang=${encodeURIComponent(targetLang)}`);
           if (r.ok) {
@@ -249,12 +256,20 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
             setIrDoc(full);
             setDonePages(new Set(full.pages.map((p) => p.page_index)));
             const now = Date.now();
-            const stamps: Record<number, number> = {};
-            full.pages.forEach((p) => { stamps[p.page_index] = now; });
-            setImgStamps(stamps);
+            setImgStamps((prev) => {
+              const next: Record<number, number> = { ...prev };
+              for (const p of full.pages) {
+                const prevReady = readySnapshot.get(p.page_index);
+                const unchanged = Boolean(prevReady && prev[p.page_index] && pageSig(prevReady) === pageSig(p));
+                if (!unchanged) next[p.page_index] = now;
+              }
+              return next;
+            });
           }
         } catch {
           // ignore
+        } finally {
+          setRunning(false);
         }
         rememberLastJob(targetJobId, targetLang);
         setReviewBarVisible(true);
@@ -1063,7 +1078,7 @@ export function WorkbenchShell({ locale, messages }: { locale: Locale; messages:
                         page={irDoc?.pages.find((p) => p.page_index === m.page_index)}
                         side="left"
                         scale={zoom}
-                        imageStamp={imgStamps[m.page_index] || 1}
+                        imageStamp={1}
                         showBoxes={showBoxes}
                         peekingOriginal={false}
                         isTranslating={false}
